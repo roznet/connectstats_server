@@ -61,7 +61,7 @@ if( isset( $_GET['token_id'] ) ){
 
 
     if( isset( $paging->cs_user_id ) && $paging->cs_user_id > 0 ){
-        $data = $process->query_file( $paging->cs_user_id, $activity_id, $file_id );
+        $data = $process->query_file( $paging );
         if( $data ){
             if( isset( $_GET['debug'] ) && $_GET['debug'] == 1 ){
                 printf( 'fit file with %lu bytes'.PHP_EOL, strlen( $data ) );
