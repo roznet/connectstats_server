@@ -137,10 +137,49 @@ Garmin push POST /api/garmin/health/{type}   (one URL per type in the endpoint t
 - [ ] Deregistration and cleanup also delete health rows
 - [ ] Storage estimate per user per year before enabling for everyone
 
-### FIT detail
+### FIT detail: the `fitjson` contract
 
-- [ ] Decide when to parse: **at import** (run `fitjson` in `runfitextract`, store a compact JSON per file) or **on demand** in the MCP tool, cached. Leaning on demand with a cache: most files are never asked for, and old files work without reprocessing
-- [ ] JSON shape: session, laps, splits with `split_type`, time in zone, sensors from `device_info`, sport, and streams as parallel arrays (`t` offsets in s, `hr`, `alt`, `speed`, `dist`, plus `cadence` and running dynamics when present). Add downsampling for MCP answers, with the real timestamps kept
+The server needs exactly one thing from FitFileParser: a command-line tool that turns a FIT file into a stable JSON document. Everything specific to MCP stays in the MCP server, so the library stays generic.
+
+| `fitjson` (FitFileParser repo) | MCP server (this repo) |
+|---|---|
+| FIT decoding: message and field names, units, scale, enum names, developer fields, timestamps | Choosing the fields, time range and resolution per request |
+| Faithful output of every known message, unknown and unnamed fields on request | Derived metrics: climb rate over time, HR artifact flags, our own load model |
+| Versioned schema (`"schema": 1`) | Caching, auth, response size |
+
+Modes:
+- `fitjson activity <file>`: the contract below.
+- `fitjson dump <file>`: the raw generic output of every message and field, for debugging and the before/after tests.
+- `--include-unknown` adds unnamed fields and messages.
+
+The file can come from a path or stdin. Errors go to stderr with a non-zero exit code.
+
+```json
+{
+  "schema": 1,
+  "file":    {"manufacturer": "garmin", "product": "...", "time_created": 1795000000},
+  "sport":   {"sport": "alpine_skiing", "sub_sport": "backcountry", "name": "Backcountry Ski"},
+  "devices": [{"index": 4, "type": "whr", "source_type": "local", "manufacturer": "garmin"}],
+  "session": {"total_ascent": 258, "total_training_effect": 3.6, "training_load_peak": 146.7},
+  "laps": [], "splits": [{"split_type": "ascent_split", "total_ascent": 250, "avg_vert_speed": 0.057}],
+  "time_in_zone": [{"ref": "session", "index": 0, "bounds": [119,143,161,183,201], "seconds": []}],
+  "events": [], "sets": [], "workout_steps": [],
+  "units": {"session": {"total_ascent": "m"}, "records": {"heart_rate": "bpm", "enhanced_altitude": "m"}},
+  "records": {"columns": {"timestamp": [], "heart_rate": [], "enhanced_altitude": [], "position_lat": [], "position_long": []}}
+}
+```
+
+- Records go column by column: one array per field, with `null` where a record lacks the field. That's compact, and Python can downsample it in one line. The real timestamps are always kept (smart recording means irregular gaps).
+- Timestamps are UTC epoch seconds. Values have scale and offset applied, and units are stated once in `units`, not on every value.
+- Each field is passed through as FIT names it: no renaming, no derived values.
+
+Callers:
+- **The MCP server, on demand**, cached per file. `get_activity` gets the document without `records`, and `get_activity_streams` gets selected columns. At about 8 ms per parse, no import-time preprocessing is needed, and old files work as they are.
+- **Later, optionally, `runfitextract`**: it could fill `fitsession` from `fitjson` and retire phpFITFileAnalysis. Not needed for MCP.
+
+- [ ] `fitjson` executable target in FitFileParser (`activity` and `dump` modes), built as a static Linux binary
+- [ ] Freeze schema 1 against the ski-touring sample, plus a run, a strength workout and a strap activity
+- [ ] Ship the binary in the app image; the MCP container calls it, or shares the image
 
 ### MCP server
 
