@@ -174,8 +174,31 @@ The file can come from a path or stdin. Errors go to stderr with a non-zero exit
 - Each field is passed through as FIT names it: no renaming, no derived values.
 
 Callers:
-- **The MCP server, on demand**, cached per file. `get_activity` gets the document without `records`, and `get_activity_streams` gets selected columns. At about 8 ms per parse, no import-time preprocessing is needed, and old files work as they are.
-- **Later, optionally, `runfitextract`**: it could fill `fitsession` from `fitjson` and retire phpFITFileAnalysis. Not needed for MCP.
+- **At import, for stats**: `runfitextract` runs `fitjson`, then a step computes one compact row per activity into `activity_metrics`. It can also fill `fitsession` and retire phpFITFileAnalysis.
+- **The MCP server, on demand**, for detail, cached per file. `get_activity` gets the document without `records`, and `get_activity_streams` gets selected columns.
+
+### Stats over time
+
+The app computes its stats on the device. For MCP, stats over time (monthly totals, trends, bands, best efforts) move to the server. They are **aggregates over stored per-activity and per-day rows**, in SQL or Python (pandas). They never parse FIT files at query time, and they don't need the Swift tool.
+
+| Stat | Input |
+|---|---|
+| Weekly/monthly distance, time, ascent, count by sport | `activities` (Garmin summaries) |
+| Resting HR, HRV, sleep trends; HRV baseline band (rolling mean ± SD, our own, not Garmin's) | `health_daily` |
+| Training effect and load over time, own acute/chronic load | `fitsession` / `activity_metrics` |
+| Climb rate per tour, split totals, time in HR zones per period, HR sensor per activity | `activity_metrics` (from FIT at import) |
+| Best efforts / rolling bests (e.g. best 10 min climb rate, best 20 min HR or pace) | Per-activity best-effort curve, computed at import from the streams and stored in `activity_metrics` |
+
+- [ ] `activity_metrics` table: per activity, filled at import from `fitjson`:
+  - sport and sub-sport
+  - HR sensor (wrist or strap)
+  - training effect, training load
+  - ascent/descent split totals and vertical speeds
+  - time in HR zones
+  - best-effort curve (JSON)
+- [ ] One-time reprocessing of stored FIT files to fill it for past activities (about 8 ms per file)
+- [ ] Stats tools: `get_trends(metric, period, group_by)`, `get_bands(metric, window)`, `get_best_efforts(metric, sport, range)`
+- [ ] Don't port the app's stats code (tied to its Objective-C/Swift frameworks). Where results should match the app (best-effort definitions, band widths), write the definitions here and reimplement them
 
 - [ ] `fitjson` executable target in FitFileParser (`activity` and `dump` modes), built as a static Linux binary
 - [ ] Freeze schema 1 against the ski-touring sample, plus a run, a strength workout and a strap activity
