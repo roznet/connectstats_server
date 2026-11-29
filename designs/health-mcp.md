@@ -158,6 +158,7 @@ Modes:
 - `fitjson activity <file>`: the contract below.
 - `fitjson dump <file>`: the raw generic output of every message and field, for debugging and the before/after tests.
 - `--include-unknown` adds unnamed fields and messages.
+- `--no-records` leaves out `records`: only summaries, for the import step.
 
 The file can come from a path or stdin. Errors go to stderr with a non-zero exit code.
 
