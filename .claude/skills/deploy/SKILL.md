@@ -68,8 +68,10 @@ Each Bash call is a fresh zsh: carry `SERVER_SHA`, `TARGET_SHA`, `SINCE` as lite
    ssh brice@connectstats.app 'cd ~/connectstats_server && for s in app worker; do echo "--- $s"; docker compose exec -T $s sh -c "ps -eo pid,etime,args | grep -E \"[p]hp \" | grep -v apache2"; done'
    ```
    Normal: nothing in `app`, and in `worker` only the `queue_count` (5) `php runqueue.php N`
-   processes, which stop gracefully. Anything else (a cleanup, an exchange) → ask before
-   killing it.
+   processes, which will stop gracefully **at the switch** (nothing is stopped in pre-flight).
+   Anything else (a cleanup, an exchange) → ask before killing it. In the `queue.queues`
+   table only `running` rows with a recent heartbeat are live workers (`/api/status/health`
+   counts them); `dead:stopped` rows are the workers of earlier restarts, normal history.
    Also avoid the cron windows (UTC): 02:15 refresh-oauth2, 03:33 cleanup, 04:44 Saturday
    maintenance, 05:22 / 05:55 on the 1st (S3 and inactive cleanups, can run for hours),
    07:35 / 19:35 check-status.
@@ -82,9 +84,10 @@ The local stack bind-mounts the working tree, so test **the tree that deploys**:
 checkout at `TARGET_SHA` (no uncommitted changes, `git status` empty, `HEAD == origin/master`).
 
 - Docs only → no tests needed, say so.
-- PHP changes → `php -l` on each changed `.php` file (there's no PHP on the Mac, use the image:
-  `docker run --rm -v "$PWD":/w -w /w php:8.5-cli php -l FILE`; `bash -n` for changed shell
-  scripts), then the full suite:
+- PHP changes → `php -l` on each changed `.php` file (Homebrew PHP: `/opt/homebrew/bin/php`,
+  not always on the agent's PATH; or the image the server runs:
+  `docker run --rm -v "$PWD":/w -w /w php:8.5-cli php -l FILE`); `bash -n` for changed shell
+  scripts; then the full suite:
   ```bash
   docker compose up -d --wait && docker compose run --rm tests full
   ```
