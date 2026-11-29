@@ -233,13 +233,50 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 
 ## Order
 
-1. [ ] Now: ask Garmin about license terms for AI / third-party (MCP) access
-2. [ ] Finish the OAuth 2.0 migration
-3. [ ] FitFileParser on Linux + `fitjson` (separate repo, can run in parallel; golden tests first)
-4. [ ] Health ingestion, then enable Daily Health Stats in the portal, then the permission check on our own account
-5. [ ] MCP server and auth, tested with our own account
-6. [ ] Open to users, once Garmin has answered
+The server work runs in parallel with the [FitFileParser](https://github.com/roznet/FitFileParser) port (separate repo: Linux port and the `fitjson` tool, safety-net tests first). Nothing reaches prod until the OAuth 2.0 migration is done.
+
+**Now, local only (no deploy)**
+1. [ ] Ask Garmin about license terms for AI / third-party (MCP) access
+2. [ ] Health ingestion, built and tested on the local compose stack:
+   - schema bump: `cache_health`, `health_summaries`, `health_daily`
+   - `POST /api/garmin/health/{type}`: save raw JSON, answer 200, queue the processing
+   - upsert keyed by (`userId`, type, `startTimeInSeconds`), and fill `health_daily`
+   - deregistration and cleanup delete health rows
+   - tests in `connectstats_test` from the spec's payload examples
+3. [ ] MCP service skeleton:
+   - Python container in the compose stack, with a read-only MySQL user
+   - `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first `get_trends`
+   - a fixed dev token for Claude Code, no OAuth yet
+
+**After the OAuth 2.0 migration is complete**
+4. [ ] Deploy health ingestion, enable Daily Health Stats and set the endpoint URLs:
+   - permission check on our own account: does health appear, or is a new login needed?
+   - backfill our own account (1 month per request)
+   - storage estimate per user per year
+5. [ ] MCP auth:
+   - authorization server in the Python service (metadata, client registration, `/authorize`, `/token` with PKCE, refresh)
+   - Garmin login used only to learn `userId`
+   - check the second Garmin authorization doesn't break the download refresh token
+   - test as a Claude.ai custom connector on our own account
+   - domain, e.g. `mcp.connectstats.app`
+6. [ ] Health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV / resting HR bands
+
+**When `fitjson` schema 1 lands**
+7. [ ] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` and remove the PHP parser
+8. [ ] `activity_metrics` and a one-time reprocessing of stored files; then `get_activity_streams`, `get_best_efforts`, split and zone stats
+
+**Before opening to users**
+9. [ ] GDPR: health data is a special category, so it needs explicit opt-in consent. Also a privacy policy update, deletion on deregistration, and a statement of what is shared with the MCP client
+10. [ ] Opt-in (app or MCP login). Per-user rate limits and usage logging on MCP tools (`usage` pattern)
+11. [ ] Garmin's answer, then a gradual rollout
+
+**Decisions to settle early**
+- [ ] MCP service: Python in the same compose stack (recommended) or separate
+- [ ] How the MCP service reads FIT files: the S3 cache directly, or a small PHP endpoint
+- [ ] Opt-in per user, or on by default
+- [ ] `health_daily` columns (before writing the ingestion code)
 
 ## Progress log
 
 - 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above). Decided to port FitFileParser to Linux (Apple-only code measured: mostly generated, about 560 hand-written lines).
+- 2026-11-29: `fitjson` stays in the FitFileParser repo as a dependency-free executable target. phpFITFileAnalysis is to be retired. The order was rewritten as local work now, deploys after the migration, and `fitjson`-dependent work later.
