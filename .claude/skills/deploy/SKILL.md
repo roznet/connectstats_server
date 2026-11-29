@@ -6,9 +6,10 @@ disable-model-invocation: true
 
 # Deploy connectstats_server to production
 
-First version (2026-11-29), modelled on flyfun-weather's deploy skill. The checks are manual
-commands for now; the "Robustness backlog" at the end lists what to turn into a
-`deploy.py preflight / verify` script as this matures.
+First version (2026-11-29), modelled on flyfun-weather's deploy skill, first run the same day
+(`b4112d9` → `cac859d`, notes folded in below). The checks are manual commands for now; the
+"Robustness backlog" at the end lists what to turn into a `deploy.py preflight / verify`
+script as this matures.
 
 Production: `brice@connectstats.app`, checkout `~/connectstats_server` on `master`, Docker
 compose with `db`, `app`, `worker`, `caddy`. The code is baked into the `app`/`worker` image, so
@@ -52,14 +53,23 @@ Each Bash call is a fresh zsh: carry `SERVER_SHA`, `TARGET_SHA`, `SINCE` as lite
    - `docker/mysql/` or anything that would rebuild `db` → **not a routine deploy**: MySQL
      updates go in a deploy of their own, at a quiet time (`docker/README.md`).
    - `docker-compose*.yml`, `Dockerfile`, `docker/worker/` → read it, check which services
-     would be recreated.
+     would be recreated. Scripts in `docker/worker/` (`check_status.sh`, `cronjob.sh`) are
+     copied into the image at build time, so a change only applies after the rebuild, and
+     cron runs the new version next time without anyone watching: plan to run the changed
+     script by hand in Verify.
+   - Code that needs **data** on prod to work (e.g. the smoke account, a seed row) → note the
+     setup command to run in Verify, and say in the report what fails until it has run (the
+     first run: `check_status.sh` would have alerted at 19:35 without the smoke account).
    - Code that needs a config key that isn't on the server yet → config first.
 4. **Nothing long-running would be killed.** Recreating `app` kills scripts started with
    `docker compose exec` (deregistration, token exchange, cleanups run by hand); recreating
    `worker` stops queue workers (graceful, see `docker/worker/entrypoint.sh`) and cron jobs.
    ```bash
-   ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T app sh -c "ps -eo pid,etime,args | grep -E \"[p]hp .*(\.php)\" | grep -v apache2"'
+   ssh brice@connectstats.app 'cd ~/connectstats_server && for s in app worker; do echo "--- $s"; docker compose exec -T $s sh -c "ps -eo pid,etime,args | grep -E \"[p]hp \" | grep -v apache2"; done'
    ```
+   Normal: nothing in `app`, and in `worker` only the `queue_count` (5) `php runqueue.php N`
+   processes, which stop gracefully. Anything else (a cleanup, an exchange) → ask before
+   killing it.
    Also avoid the cron windows (UTC): 02:15 refresh-oauth2, 03:33 cleanup, 04:44 Saturday
    maintenance, 05:22 / 05:55 on the 1st (S3 and inactive cleanups, can run for hours),
    07:35 / 19:35 check-status.
@@ -72,7 +82,9 @@ The local stack bind-mounts the working tree, so test **the tree that deploys**:
 checkout at `TARGET_SHA` (no uncommitted changes, `git status` empty, `HEAD == origin/master`).
 
 - Docs only → no tests needed, say so.
-- PHP changes → `php -l` on each changed `.php` file, then the full suite:
+- PHP changes → `php -l` on each changed `.php` file (there's no PHP on the Mac, use the image:
+  `docker run --rm -v "$PWD":/w -w /w php:8.5-cli php -l FILE`; `bash -n` for changed shell
+  scripts), then the full suite:
   ```bash
   docker compose up -d --wait && docker compose run --rm tests full
   ```
@@ -118,25 +130,46 @@ ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && do
   ```bash
   ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker sh -c "cd /var/www/html/prod/api/connectstats && php smoke_test.php --revision=TARGET_SHA"'
   ```
-  → `smoke OK`. If it says the account is missing: `php smoke_account.php --execute` in the
-  same directory (once per database), then run it again.
+  → `smoke OK`. The account was created on prod on 2026-11-29 (`cs_user_id` 32153). If it
+  says the account is missing (database restored or rebuilt): `php smoke_account.php
+  --execute` in the same directory, then run it again; mention it in the summary.
+- `docker/worker/` script changed in the range → run it by hand now rather than finding out
+  from the next cron, e.g. `docker compose exec -T worker connectstats-check-status` →
+  `status OK`, exit 0.
 - `curl -s https://connectstats.app/prod/api/status/api` → `{"status":1...}` (what the app
   checks first).
 - Schema change → `SELECT MAX(version) FROM \`schema\`` in the `garmin` DB equals the new
   version (after the first request), and `AUTO_INCREMENT` still on the primary keys.
-- After a few minutes: Garmin webhooks still answered 200
-  (`docker compose logs --since 10m app | grep "POST /prod/api/garmin/"`), new rows in
-  `activities` / `fitfiles`, FIT files of active users downloaded (`asset_id` set), no new
-  `error_*` rows beyond the usual, no `PHP Fatal` / `Uncaught` in
-  `docker compose logs --since 10m app worker`.
+- After a few minutes: Garmin webhooks still answered 200, no `PHP Fatal` / `Uncaught`:
+  ```bash
+  ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose logs --since 10m app | grep "POST /prod/api/garmin/" | grep -oE "HTTP/1.1\" [0-9]+" | sort | uniq -c; docker compose logs --since 10m app worker | grep -E "PHP Fatal|Uncaught" | head'
+  ```
+- New rows in `activities` / `fitfiles`, FIT files downloaded (`asset_id` set), no new
+  `error_*` rows. **Gotchas from the first run:**
+  - Nested quoting through ssh → `docker compose exec` → `sh -c` → `mysql -e` breaks. Write
+    the SQL to a file in `$CLAUDE_JOB_DIR/tmp` and pipe it in:
+    `ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T db sh -c "timeout 60 mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" garmin"' < FILE.sql`
+    (`timeout` so a bad query can't keep running on prod).
+  - `ts` is **not indexed** on `activities` / `fitfiles` (only the primary key,
+    `startTimeInSeconds`, `summaryId`, `cs_user_id`): `WHERE ts > SINCE` scans the whole table,
+    took over 2 minutes on prod. Look at the newest rows by primary key instead (~1 s):
+    ```sql
+    SELECT COUNT(*) new_activities FROM (SELECT ts FROM activities ORDER BY activity_id DESC LIMIT 500) a WHERE ts > 'SINCE';
+    SELECT COUNT(*) new_fit, SUM(asset_id IS NOT NULL) with_asset FROM (SELECT ts, asset_id FROM fitfiles ORDER BY file_id DESC LIMIT 500) f WHERE ts > 'SINCE';
+    ```
+    A FIT file or two without `asset_id` yet is normal (download queued).
+  - The `error_*` tables are small, `WHERE ts > 'SINCE'` is fine there:
+    `error_activities`, `error_assets`, `error_cache_activities`, `error_cache_fitfiles`,
+    `error_fitfiles`, `error_users` (list them with `information_schema.tables` if new ones
+    appear).
 
 Any failure → not deployed: diagnose or roll back. Never report success on a partial check.
 
 ## Track and roll back
 
-- Record what runs: `git push origin $TARGET_SHA:refs/heads/prod` only after Verify passed
-  (fast-forward only; `prod` was last used on the old box and is far behind master until
-  the first run of this skill moves it).
+- Record what runs: `git push origin $TARGET_SHA:refs/heads/prod` only after Verify passed,
+  fast-forward only (check `git merge-base --is-ancestor origin/prod $TARGET_SHA` first).
+  `prod` = `cac859d` after the first run.
 - Roll back: on the server `git checkout $SERVER_SHA` (detached) + the same build/up as above,
   then Verify. Schema upgrades are **not** undone by checking out old code: added
   columns/tables are harmless to old code; a changed column type isn't. Return to `master`
@@ -155,6 +188,8 @@ Turn these into a `scripts/ops/deploy.py` (preflight / verify / mark-prod) as in
   nightly dump) before deploying, as flyfun-weather rehearses migrations.
 - Done 2026-11-29: `/api/status/health` (db, queue, webhooks, revision), `smoke_test.php`
   with the synthetic account `cs-smoke-test` (also what the twice-daily check-status runs).
+- Verify DB checks as one script on the server (new rows by primary key, error rows since a
+  time), so nobody hand-writes a query on the big tables again.
 - Smoke test from outside the droplet (needs the smoke token's secret off the server).
 - Config drift check: keys the code reads (`api_config[...]`) vs keys on the server.
 - Notify / close GitHub issues linked to deployed commits.
