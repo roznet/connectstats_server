@@ -97,11 +97,21 @@ Benchmarks (`fit-benchmarks`, M2 Max, 2026), sample run / 12 h ultra:
 - FitFileParser `.generic`: 0.059 / 0.449 s
 - PHP: 0.057 / 3.110 s
 
-**Leaning: port FitFileParser to Linux** and ship a command-line tool `fitjson <file> → JSON`. The Garmin C SDK core (`fit_convert`, `fit_crc`) is already plain C. The work:
+**Decision (2026-11-29): port FitFileParser to Linux**, keeping the iOS/macOS API, and ship a command-line tool `fitjson <file> → JSON`. Why ours over an external library: besides speed, it parses generically and **we control importing the FIT profile** (`python/fitsdkparser.py` reads `Profile.xlsx`), so new fields and products are ours to add.
 
-- [ ] Replace CoreLocation with our own coordinate struct (`#if canImport(CoreLocation)` keeps the type for app callers)
-- [ ] Rewrite the Objective-C parts (generic interpreter, developer fields, generated maps) in C or Swift. The generated maps come from `python/fitsdkparser.py`, so changing the generator to emit C/Swift is the bulk of it
-- [ ] Linux CI (Docker `swift:` image), and check speed holds up
+Where the Apple-only code is (measured):
+- **Generated, the bulk of it**: `rzfit_objc_map.m` (10.4k lines) and `rzfit_objc_reference_mesg.m` (1.9k) are C switch tables that return `NSString *` (`@"..."` literals). Make the generator emit `const char *` and they become pure C. A few template lines in `fitsdkparser.py`, never hand edits.
+- **SDK core**: `fit_convert`, `fit` and `fit_crc` are C in `.m` files (only an `@import Foundation` in `fit_convert`). Rename to `.c`.
+- **Hand-written Objective-C, about 560 lines**: `FitInterpretMesg` (289; `NSObject` around a C struct, `NSArray` of strings) and `FitDevDataParser` (268; returns `NSDictionary`). Rewrite in C, or move into the Swift layer, which has Foundation on Linux.
+- **CoreLocation**: one use, `FitValue.coordinate(CLLocationCoordinate2D)`. Keep it under `#if canImport(CoreLocation)` and define a struct with the same name and fields on Linux, so the source API is the same.
+
+The ConnectStats app only uses the Swift API (`FitFile`, `FitMessage`, `FitFieldValue`); nothing outside the package references the Objective-C target. If that API is unchanged, the app doesn't change.
+
+- [ ] **Golden tests first**: dump every message and field (as `fitjson` would) for a set of files with today's macOS build: the app's test samples, the benchmark files, and a ski tour. The port must give identical output on macOS and Linux
+- [ ] Generator emits C (`const char *`) instead of Objective-C; regenerate
+- [ ] `.m` → `.c` for the SDK core; `FitInterpretMesg` / `FitDevDataParser` in C or Swift
+- [ ] Coordinate type under `#if canImport(CoreLocation)`
+- [ ] Linux job in CI (Docker `swift:` image) next to macOS; check the benchmarks hold up
 - [ ] Build a static binary (`swift build --swift-sdk` for static Linux / musl) and copy it into the PHP image, so no Swift runtime is needed in prod
 - [ ] Update the FIT SDK profile (unknown product 5134, unnamed fields above)
 - [ ] Fix the scale on `training_load_peak` in `.generic`
@@ -155,11 +165,11 @@ Garmin push POST /api/garmin/health/{type}   (one URL per type in the endpoint t
 
 1. [ ] Now: ask Garmin about license terms for AI / third-party (MCP) access
 2. [ ] Finish the OAuth 2.0 migration
-3. [ ] FitFileParser on Linux + `fitjson` (can run in parallel: it's a separate repo)
+3. [ ] FitFileParser on Linux + `fitjson` (separate repo, can run in parallel; golden tests first)
 4. [ ] Health ingestion, then enable Daily Health Stats in the portal, then the permission check on our own account
 5. [ ] MCP server and auth, tested with our own account
 6. [ ] Open to users, once Garmin has answered
 
 ## Progress log
 
-- 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above).
+- 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above). Decided to port FitFileParser to Linux (Apple-only code measured: mostly generated, about 560 hand-written lines).
