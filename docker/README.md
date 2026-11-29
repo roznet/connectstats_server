@@ -52,7 +52,7 @@ Reset the local database: `docker compose down && rm -rf data/mysql`.
 
 ## Deploying
 
-On the droplet, from master: `git pull --ff-only && docker compose build && docker compose up -d`. Compose only recreates containers whose image or settings changed:
+On the droplet, from master: `git pull --ff-only && git rev-parse HEAD > REVISION && docker compose build && docker compose up -d` (`REVISION` is baked into the image and reported by `/api/status/health`). The full procedure, with checks, is the `deploy` skill (`.claude/skills/deploy`). Compose only recreates containers whose image or settings changed:
 
 - `app` and `worker` restart on every deploy, because the code is baked into the image (a few seconds).
 - `db` keeps running, because its base image is pinned by digest (`docker/mysql/Dockerfile`). With a floating `mysql:8.4` tag, every build looked the tag up again on Docker Hub, so a new patch release rebuilt the image and the deploy restarted (and upgraded) the database.

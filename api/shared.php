@@ -348,6 +348,18 @@ class Paging {
 
 class GarminProcess {
     var $debug = false;
+
+    /**
+     *  Garmin userId of the synthetic account used by smoke_test.php (created by
+     *  smoke_account.php, no Garmin behind it). Scripts that disconnect users or delete their
+     *  data must skip it: see smoke_exclusion_sql().
+     */
+    const SMOKE_USER_ID = 'cs-smoke-test';
+
+    /** SQL condition excluding the smoke account, for a column holding the Garmin userId */
+    static function smoke_exclusion_sql( $column ){
+        return sprintf( "COALESCE(%s, '') <> '%s'", $column, self::SMOKE_USER_ID );
+    }
     
     function __construct() {
         $this->use_queue = true;

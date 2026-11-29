@@ -532,6 +532,51 @@ def _test_user_id_header(client: ConnectStatsClient, config: Config, suite: Test
                 "notification with userId in a header", f"status={resp.status} rows={rows} logged={logged}")
 
 
+def _test_health_and_smoke(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:
+    cs_dir = os.path.join(api_dir, "connectstats")
+
+    suite.start_test("health endpoint ok")
+    resp = client.request("GET", "api/status/health")
+    data = resp.json_data or {}
+    checks = data.get("checks", {})
+    suite.check(resp.ok and data.get("status") in ("ok", "warn") and checks.get("db", {}).get("status") == "ok"
+                and checks.get("queue", {}).get("workers_alive", 0) > 0 and "revision" in data,
+                "health endpoint ok", f"status={resp.status} body={resp.body[:300]!r}")
+
+    suite.start_test("smoke account created, idempotent")
+    ok = _run_php("smoke_account.php", ["--execute"], cs_dir, verbose=suite.verbose)
+    ok = _run_php("smoke_account.php", ["--execute"], cs_dir, verbose=suite.verbose) and ok
+    rows = _db_query(config, "SELECT COUNT(*) FROM tokens WHERE userId = 'cs-smoke-test'")[0][0]
+    acts = _db_query(config, "SELECT COUNT(*) FROM activities a JOIN users u ON u.cs_user_id = a.cs_user_id WHERE u.userId = 'cs-smoke-test'")[0][0]
+    suite.check(ok and rows == 1 and acts == 3, "smoke account created, idempotent", f"tokens={rows} activities={acts}")
+
+    base = client.base_url
+    suite.start_test("smoke test passes")
+    ok = _run_php("smoke_test.php", [f"--base={base}"], cs_dir, verbose=suite.verbose)
+    suite.check(ok, "smoke test passes")
+    suite.start_test("smoke test fails on a wrong revision")
+    ok = _run_php("smoke_test.php", [f"--base={base}", "--revision=0000000deadbeef"], cs_dir, verbose=suite.verbose)
+    suite.check(not ok, "smoke test fails on a wrong revision")
+
+    # Make the account look dormant for every script that disconnects or cleans up users
+    cs_user_id = _db_query(config, "SELECT cs_user_id FROM users WHERE userId = 'cs-smoke-test'")[0][0]
+    _db_execute(config, "UPDATE users SET created_ts = '2020-01-01' WHERE cs_user_id = %s", (cs_user_id,))
+    _db_execute(config, "UPDATE tokens SET created_ts = '2020-01-01' WHERE userId = 'cs-smoke-test'")
+    _db_execute(config, "DELETE FROM users_usage WHERE cs_user_id = %s", (cs_user_id,))
+    _db_execute(config, "INSERT INTO users_usage (cs_user_id, days, last_ts, first_ts) VALUES (%s, 1, '2020-01-02', '2020-01-02')", (cs_user_id,))
+    _run_php("deregister_dormant_users.php", ["--execute", "--rate=6000"], cs_dir, verbose=suite.verbose)
+    _run_php("exchange_oauth2_tokens.php", ["--execute", "--rate=200"], cs_dir, verbose=suite.verbose)
+    _run_php("cleanup_inactive_users.php", ["--days=180", "--skip-optimize"], cs_dir, verbose=suite.verbose)
+    suite.start_test("scripts skip the smoke account")
+    live = _db_query(config, "SELECT COUNT(*) FROM tokens WHERE userId = 'cs-smoke-test' AND userAccessTokenSecret IS NOT NULL AND oauth2_exchanged_ts IS NULL")[0][0]
+    acts = _db_query(config, "SELECT COUNT(*) FROM activities WHERE cs_user_id = %s", (cs_user_id,))[0][0]
+    assets = _db_query(config, "SELECT COUNT(*) FROM assets s JOIN activities a ON a.file_id = s.file_id WHERE a.cs_user_id = %s", (cs_user_id,))[0][0]
+    suite.check(live == 1 and acts == 3 and assets == 3, "scripts skip the smoke account", f"live={live} activities={acts} assets={assets}")
+    suite.start_test("smoke test passes after the scripts")
+    ok = _run_php("smoke_test.php", [f"--base={base}"], cs_dir, verbose=suite.verbose)
+    suite.check(ok, "smoke test passes after the scripts")
+
+
 def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     """Run the full destructive integration test."""
 
@@ -703,6 +748,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13. Notification with the Garmin userId in a header instead of the body
     _test_user_id_header(client, config, suite, garmin_dir)
+
+    # 13b. Health endpoint, smoke account and smoke test, scripts skip the smoke account
+    _test_health_and_smoke(client, config, suite, api_dir)
 
     # 14. Run schema checks
     test_schema.run(config, suite)

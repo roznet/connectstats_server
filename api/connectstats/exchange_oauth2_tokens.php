@@ -92,7 +92,8 @@ if ($rate < 1 || $rate > 200 || $max_failures < 1 || $max_dead < 1) {
     exit(1);
 }
 
-$where = "t.userAccessTokenSecret IS NOT NULL AND t.userAccessTokenSecret <> '' AND t.userAccessToken IS NOT NULL";
+$where = "t.userAccessTokenSecret IS NOT NULL AND t.userAccessTokenSecret <> '' AND t.userAccessToken IS NOT NULL AND "
+       . GarminProcess::smoke_exclusion_sql('t.userId');
 if ($only_user_id !== null) {
     $where .= sprintf(" AND t.userId = '%s'", $process->sql->escape($only_user_id));
 }
