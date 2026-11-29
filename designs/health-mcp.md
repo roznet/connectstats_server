@@ -78,7 +78,12 @@ The sample is a backcountry ski tour (27 Nov 2026, 93 min, `sport=alpine_skiing`
   - HR zones are in `time_in_zone`, values in ms
 - **Not identified**: recovery time. Unnamed fields are `session_field_num_106/196`, `lap_field_num_27..30/155`, `split_field_num_*`, plus unknown messages 13 and 104. The FIT profile in the library has no name for this watch (`garmin_product_5134`): update the SDK profile.
 
-Still to check on other files: a chest-strap activity, a strength workout (`set`), a run with running dynamics, a structured workout (`workout_step`), and a recording set to every second.
+Checked on more of our own files (2026-11-29):
+- **Runs**: recorded every second, with wrist running dynamics (cadence, power, step length, vertical oscillation, stance time). The sensors are the watch's own accelerometer and wrist HR. The recording interval depends on the activity profile: smart for the ski tour, every second for runs and rides.
+- **External sensors**: a ride's ANT+ power meter appears in `device_info` with `ant_network=antplus`, `antplus_device_type=bike_power`, manufacturer and battery status, and **no `source_type`**, unlike the watch's own sensors (`source_type=local`). Detect a chest strap the same way, by its heart-rate device type. Still to confirm on a strap file.
+- **Strength**: `set` messages carry the exercise category, reps, weight, active/rest type and `wkt_step_index`, but **activity files have no `workout`/`workout_step` messages**: the workout definition isn't included, only step indexes. Some categories are unknown to the current profile (`exercise_category_37`).
+
+Still to check: a chest-strap activity.
 
 ## Parser choice
 
