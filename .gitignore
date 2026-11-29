@@ -16,3 +16,4 @@ __pycache__/
 # Local Docker stack
 /data/
 /.env
+/REVISION

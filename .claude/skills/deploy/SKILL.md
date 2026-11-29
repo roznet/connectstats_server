@@ -95,10 +95,11 @@ One command per tool call, read each result before the next.
    ssh brice@connectstats.app 'cd ~/connectstats_server && git pull --ff-only && git log --oneline -1'
    ```
    Must print `TARGET_SHA`.
-2. Build, then recreate **only app and worker** (`db` must not restart: while it's down Garmin
-   pushes get a 503 and have to be retried):
+2. Write `REVISION` (baked into the image, reported by `/api/status/health`), build, then
+   recreate **only app and worker** (`db` must not restart: while it's down Garmin pushes get
+   a 503 and have to be retried):
    ```bash
-   ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose build -q app worker && docker compose up -d --no-deps app worker'
+   ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD > REVISION && docker compose build -q app worker && docker compose up -d --no-deps app worker'
    ```
    If the output mentions recreating `db` or `caddy`, stop and find out why.
 
@@ -109,12 +110,18 @@ ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && do
 ```
 - HEAD = `TARGET_SHA`; `app` and `worker` created after `SINCE`; `db` and `caddy` **not**
   recreated (old CreatedAt); all up, `db` healthy.
-- New code is in the container: for a changed file, compare
-  `docker compose exec -T app sha256sum /var/www/html/prod/<file>` with
-  `git show $TARGET_SHA:<file> | shasum -a 256`.
-- `curl -s https://connectstats.app/prod/api/status/api` → `{"status":1...}`.
-- Signed end to end (DNS, TLS, Caddy, app, DB, OAuth signature):
-  `ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker connectstats-check-status'` → `status OK`.
+- **Health:** `curl -s https://connectstats.app/prod/api/status/health` → `status` ok (warn:
+  read which check), `revision` = `TARGET_SHA` (proves the new image is the one answering),
+  `db.schema_version` as expected, `queue.workers_alive` = `workers_expected` (give the
+  workers a minute after the restart), `oldest_pending_s` small.
+- **Smoke test** (synthetic account, signed requests through the public URL, never Garmin):
+  ```bash
+  ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker sh -c "cd /var/www/html/prod/api/connectstats && php smoke_test.php --revision=TARGET_SHA"'
+  ```
+  → `smoke OK`. If it says the account is missing: `php smoke_account.php --execute` in the
+  same directory (once per database), then run it again.
+- `curl -s https://connectstats.app/prod/api/status/api` → `{"status":1...}` (what the app
+  checks first).
 - Schema change → `SELECT MAX(version) FROM \`schema\`` in the `garmin` DB equals the new
   version (after the first request), and `AUTO_INCREMENT` still on the primary keys.
 - After a few minutes: Garmin webhooks still answered 200
@@ -146,9 +153,8 @@ Turn these into a `scripts/ops/deploy.py` (preflight / verify / mark-prod) as in
 - Preflight and verify as one command each, with `ok / problem / unknown / warn` lines.
 - Schema rehearsal: apply the new `ensure_schema()` to a copy of the prod schema (from the
   nightly dump) before deploying, as flyfun-weather rehearses migrations.
-- A `/api/status/health` endpoint that reads the DB and the queue (today `status/api` doesn't
-  touch the DB) and reports the code SHA, so verify doesn't need ssh.
-- Webhook/queue health in verify: tasks finishing, `cache_*` rows processed.
-- Smoke tests against prod with a dedicated test account (`test.py smoke` needs tokens 1 and 2).
+- Done 2026-11-29: `/api/status/health` (db, queue, webhooks, revision), `smoke_test.php`
+  with the synthetic account `cs-smoke-test` (also what the twice-daily check-status runs).
+- Smoke test from outside the droplet (needs the smoke token's secret off the server).
 - Config drift check: keys the code reads (`api_config[...]`) vs keys on the server.
 - Notify / close GitHub issues linked to deployed commits.

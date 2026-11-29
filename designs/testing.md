@@ -107,7 +107,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (116 tests)
+### `full` — End-to-End Integration (122 tests)
 
 Destructive — resets the database, then:
 1. **Reset**: `GET /api/connectstats/reset` with system auth (requires `serviceKey`)
@@ -119,6 +119,17 @@ Destructive — resets the database, then:
 7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
+
+## Smoke test against a running server
+
+`api/connectstats/smoke_test.php` checks a live server with the synthetic account `cs-smoke-test`
+(created once per database by `smoke_account.php --execute`: a token and secret generated locally,
+3 activities with small FIT files stored in the database, no Garmin behind it). Read-only, never
+calls Garmin: health endpoint (and `--revision`), signed `validateuser`, `search`, `file`, `json`,
+and unsigned / wrong-token requests rejected. It reads the token from the database it runs
+against, so it runs on the server (worker container); the twice-daily `check-status` job runs it.
+The deregistration, exchange and cleanup scripts skip that account
+(`GarminProcess::smoke_exclusion_sql()`).
 
 ## Key Design Choices
 

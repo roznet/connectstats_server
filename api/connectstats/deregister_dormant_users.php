@@ -129,6 +129,7 @@ $live = $process->sql->query_as_array("
     JOIN users u ON u.cs_user_id = t.cs_user_id
     LEFT JOIN users_usage uu ON uu.cs_user_id = t.cs_user_id
     WHERE t.userAccessTokenSecret IS NOT NULL AND t.userAccessTokenSecret <> ''
+      AND " . GarminProcess::smoke_exclusion_sql('t.userId') . "
     ORDER BY uu.last_ts IS NOT NULL, uu.last_ts, t.token_id
 ");
 

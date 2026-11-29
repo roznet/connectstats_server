@@ -97,8 +97,9 @@ $inactive_query = "
     SELECT u.cs_user_id
     FROM users u
     LEFT JOIN users_usage uu ON u.cs_user_id = uu.cs_user_id
-    WHERE uu.last_ts IS NULL
-       OR uu.last_ts < DATE_SUB(NOW(), INTERVAL $inactive_days DAY)
+    WHERE (uu.last_ts IS NULL
+       OR uu.last_ts < DATE_SUB(NOW(), INTERVAL $inactive_days DAY))
+      AND " . GarminProcess::smoke_exclusion_sql('u.userId') . "
 ";
 $inactive_users = $process->sql->query_as_array($inactive_query);
 $total_inactive = count($inactive_users);

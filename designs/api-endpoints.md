@@ -329,6 +329,24 @@ Health check for the API.
 
 `redirect` only when `api_redirect_url` is set. `garmin_login` and `garmin_client_id` only when `oauth2ClientId` is set and either `garmin_login` is `oauth2` (everyone) or the caller's IP is in `garmin_login_test_ips` (to try OAuth 2.0 login from one phone first); without them the app uses OAuth 1.0 for new logins.
 
+### Health
+
+**Endpoint:** `GET /api/status/health`
+
+For deploy checks and monitoring. Counts and times only, no user data. HTTP 200 for `ok` and `warn`, 503 for `fail` (or the database unreachable).
+
+```json
+{"status": "ok", "revision": "<git sha of the image>",
+ "checks": {"db": {"status": "ok", "schema_version": 10},
+            "queue": {"workers_alive": 5, "workers_expected": 5, "pending": 1, "oldest_pending_s": 2,
+                      "finished_1h": 742, "failed_1h": 0, "status": "ok"},
+            "webhooks": {"last_activities_s": 40, "last_files_s": 45, "status": "ok"}}}
+```
+
+- `queue`: fail with no live worker or a task pending over 30 min; warn with fewer workers than `queue_count`, a task pending over 5 min, or over 10 % failed in the last hour.
+- `webhooks`: warn when no Garmin push was stored for an hour (normal at quiet times).
+- `revision`: from the `REVISION` file written at deploy; `unknown` without it.
+
 ### App Status
 
 **Endpoint:** `GET /api/status/app`
