@@ -88,7 +88,7 @@ Today the server uses phpFITFileAnalysis and keeps only `session`. We need the w
 |---|---|---|
 | **FitFileParser** (our Swift/C library, also used in the app) | Parses everything (`.generic`), handles developer fields, fast (benchmarks below), already used from the command line, one parser for the app and the server | Not Linux-ready: the parsing layer is Objective-C classes using Foundation (`FitInterpretMesg.m`, `FitDevDataParser.m`, `rzfit_objc_map.m` use `NSString`/`NSDictionary`), and the Swift layer exposes `CLLocationCoordinate2D` (CoreLocation). CI is macOS only |
 | Go (`muktihari/fit`, `tormoder/fit`) or Rust (`rustyfit`) CLI | Fastest in the benchmarks, static binaries, Linux native | A second parser to keep in sync with the app, and new code in a new language |
-| phpFITFileAnalysis (current) | Already in the server | Slow on large files (3.1 s on the 12 h benchmark file), limited generic support |
+| phpFITFileAnalysis (current) | Already in the server | **Upstream archived**; our copy is a vendored fork with our own PHP 8 fixes. Hand-written old profile: 24 message types, about 380 fields, no `split`/`split_summary`/`time_in_zone`, no `total_anaerobic_training_effect`/`training_load_peak`, unknown fields dropped. Slow on large files (3.1 s on the 12 h benchmark file) |
 
 Benchmarks (`fit-benchmarks`, M2 Max, 2026), sample run / 12 h ultra:
 - Go: 0.004 / 0.044 s
@@ -117,6 +117,13 @@ The ConnectStats app only uses the Swift API (`FitFile`, `FitMessage`, `FitField
 - [ ] Fix the scale on `training_load_peak` in `.generic`
 
 Fallback if the port turns out too large: a Go CLI with the same JSON output.
+
+**Decision (2026-11-29): `fitjson` replaces phpFITFileAnalysis in `runfitextract`** once the Linux binary exists. Today it's only used to fill `fitsession` (session plus weather), and nothing serves `fitsession` to the app, so its JSON field names can change without breaking a client. The JSON round trip costs little:
+- Import uses `fitjson activity --no-records`: a few KB of summaries, a few ms to start the process, microseconds for `json_decode`, all far below the PHP parser's cost.
+- MCP can pass the document without records almost as is. Streams always need choosing and downsampling in the MCP server, because full records (about 150 KB for a 93 min tour, MB for 12 h) are too large for a tool answer. Cache the `fitjson` output per file, compressed.
+
+- [ ] Run both parsers side by side on a sample of stored files and compare the `session` values (expect differences in names and scale)
+- [ ] Switch `runfitextract`, remove `api/phpFITFileAnalysis.php`, and reprocess the stored files once (this also fills `activity_metrics`)
 
 ## Server design
 
