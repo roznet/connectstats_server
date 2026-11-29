@@ -1,0 +1,165 @@
+# Health Data + MCP Server Plan
+
+> Plan, not built. Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. **Starts after the [OAuth 2.0 migration](oauth2-migration.md) is complete** (deadline 31 Dec 2026). Update the checklists as work lands.
+
+## Why
+
+The Strava connector only gives Claude activities, and Strava's data is weak on what matters for mountain days. A fitness agent (Claude) listed what it's missing, in priority order:
+
+1. **Daily wellness**: overnight HRV (and Garmin's 7-day baseline band), resting HR, respiration, skin temperature, Body Battery, sleep stages and wake times. Today this goes through manual CSV uploads.
+2. **Raw HR with its sensor** (wrist or strap), to flag artifacts such as the ~30 bpm jumps.
+3. **Garmin load metrics**: training status, acute/chronic load, load focus, training effect, recovery time. Ski touring, hikes and snowshoeing barely register in Strava.
+4. **Barometric elevation and climb rate** (m/h) for touring.
+5. **Laps and workout structure**, plus running dynamics.
+6. **Strength sets and reps**.
+
+## What is available, and from where
+
+| Need | Available | Source |
+|---|---|---|
+| HRV nightly avg, 5-min high, overnight values | ✅ | Health API `hrv` |
+| HRV 7-day baseline band / status | ❌ | Not in the Health API spec. Could be computed from the nightly values, but it wouldn't be Garmin's band |
+| Resting HR, stress, Body Battery | ✅ | Health API `dailies`, `stressDetails` |
+| Sleep stages, score, wake times, naps, overnight SpO2 and respiration | ✅ | Health API `sleeps` |
+| Respiration, skin temperature, Pulse Ox | ✅ | `allDayRespiration`, `skinTemp`, `pulseox` |
+| VO2max, fitness age | ✅ | `userMetrics` |
+| Body composition, blood pressure | ✅ | `bodyComps`, `bloodPressures` |
+| HR series and its sensor | ✅ | FIT `record` + `device_info` (see sample below) |
+| Training effect (aerobic/anaerobic), per-activity load | ✅ | FIT `session` |
+| Recovery time | ⚠️ | Not found in the sample file. Possibly in undocumented messages |
+| Training status, acute/chronic load, load focus | ❌ | Computed by Garmin and in neither source. We could compute our own acute/chronic load from per-activity load |
+| Barometric elevation, climb/descent segments | ✅ | FIT `record.enhanced_altitude` (barometer listed in `device_info`), FIT `split` |
+| Laps, splits, time in HR zones | ✅ | FIT `lap`, `split`, `split_summary`, `time_in_zone` |
+| Running dynamics, strength sets, workout steps | ✅ if recorded | FIT `record` fields, `set`, `workout_step` |
+
+Activity details need **no new Garmin work**: the server already downloads and stores the FIT file of every activity, but today only the `session` message is extracted (into `fitsession`).
+
+## Garmin side
+
+Health API spec: *Health API 2.1* (PDF, 10/30/2026, kept outside the repo). Status in the Developer Portal on 2026-11-29: **Daily Health Stats approved but not enabled**, Activity enabled, Historical Data Export (backfill) approved and enabled, Women's Health not approved.
+
+- **Don't enable health until our endpoints exist.** The portal says the APIs selected correlate with the sharing permissions users control in Garmin Connect, so enabling probably changes the consent screen. Doing that during the OAuth 2.0 rollout would ask users to share data the app doesn't use yet.
+- **Permissions**: today our own `/user/permissions` answer is `["ACTIVITY_EXPORT"]`. After enabling, check on our own account whether a health permission appears without logging in again. That decides whether existing users must log in again to share health data.
+- **Open question for Garmin**: whether the license allows exposing users' data to an AI assistant or third-party client (MCP) at their request. The spec says nothing about retention, sharing or AI. Ask before opening it to users.
+- **Spec rule**: sleep qualifiers must keep Garmin's descriptors (EXCELLENT/GOOD/FAIR/POOR) (p.16).
+
+### Health API mechanics (from the spec)
+
+- **Push**: Garmin POSTs the full summaries to one URL per type: `{"<type>": [{userId, ...}]}`. Answer 200 within 30 s, before processing (p.5). Retries go on for up to 7 days.
+- **Ping/pull exists, but use push.** With push, data arrives in the POST like activities do, and "ad-hoc requests for data are not permitted" (p.45). The MCP server never calls Garmin: it only reads our database.
+- **Updates**: Garmin re-sends a summary with the same start time and type and an equal or longer duration, and we must replace the old one (p.7). Sleep goes from TENTATIVE to FINAL, and dailies grow during the day. The spec doesn't promise `summaryId` is stable across updates, so **key on (`userId`, type, `startTimeInSeconds`)**.
+- **Backfill**: `GET /wellness-api/rest/backfill/{type}?summaryStartTimeInSeconds=&summaryEndTimeInSeconds=`, at most **1 month per request**. It returns 202 and the data arrives later as ordinary pushes. Requesting the same period again returns 409. Client limit: 10,000 days/minute (p.43-44).
+- **Errors**: 412 means the user hasn't allowed that summary type. Treat it as no access, not as a failure.
+- **Spec inconsistencies to code around**:
+  - `breathingVariations` is in the push list but not the ping list.
+  - Health snapshot uses `offsetStartTimeInSeconds`.
+  - Stress details name the event list both `bodyBatteryActivityEventList` and `bodyBatteryActivityEvents`.
+- **Garmin source IPs** are listed (p.6). They could be allow-listed on the new endpoints.
+
+## FIT file: findings from a sample
+
+The sample is a backcountry ski tour (27 Nov 2026, 93 min, `sport=alpine_skiing`, `sub_sport=backcountry`), parsed with FitFileParser `.generic`:
+
+- **Parse time 8 ms** for 45 KB and 1,664 records.
+- **Smart recording**: the gap between records ranges from 1 to 11 s (408 at 1 s). Per-second HR needs the watch set to record every second. The MCP tool must report the real timestamps, never assume 1 Hz.
+- **Record fields**: `timestamp`, `position`, `distance`, `enhanced_speed`, `enhanced_altitude`, `heart_rate`. No cadence, no `vertical_speed`, no temperature, so climb rate is computed from altitude over time.
+- **HR source**: `device_info` lists `whr` (wrist HR) and no external sensor, so this activity used wrist HR. A strap shows up as an extra `device_info` with an ANT+/BLE `source_type`. That's how to flag wrist vs strap per activity. Check against a strap activity.
+- **Barometer**: `device_info` lists `local_device_type=barometer`. Raw summed gain is 291 m vs `total_ascent` 258 m (the watch filters), so report the watch's totals and expose the raw series.
+- **Splits are the touring structure**: `split` messages with `split_type`:
+  - `ascent_split`: 250 m up, avg vertical speed 0.057 m/s ≈ 205 m/h
+  - `transition`: 7 min
+  - `descent_split`: 251 m down
+
+  Each has its own `split_summary` and `time_in_zone`. This is the climb rate the agent asked for, computed by the watch.
+- **Laps**: 2 (manual lap at the top, then end of session), with ascent/descent and HR.
+- **Session**:
+  - `total_training_effect` 3.6, `total_anaerobic_training_effect` 1.3
+  - `training_load_peak` raw 9616195. The profile scale is 65536, which gives **146.7**. The `.generic` path did not apply the scale; check this in the library
+  - HR zones are in `time_in_zone`, values in ms
+- **Not identified**: recovery time. Unnamed fields are `session_field_num_106/196`, `lap_field_num_27..30/155`, `split_field_num_*`, plus unknown messages 13 and 104. The FIT profile in the library has no name for this watch (`garmin_product_5134`): update the SDK profile.
+
+Still to check on other files: a chest-strap activity, a strength workout (`set`), a run with running dynamics, a structured workout (`workout_step`), and a recording set to every second.
+
+## Parser choice
+
+Today the server uses phpFITFileAnalysis and keeps only `session`. We need the whole file, as compact JSON.
+
+| Option | For | Against |
+|---|---|---|
+| **FitFileParser** (our Swift/C library, also used in the app) | Parses everything (`.generic`), handles developer fields, fast (benchmarks below), already used from the command line, one parser for the app and the server | Not Linux-ready: the parsing layer is Objective-C classes using Foundation (`FitInterpretMesg.m`, `FitDevDataParser.m`, `rzfit_objc_map.m` use `NSString`/`NSDictionary`), and the Swift layer exposes `CLLocationCoordinate2D` (CoreLocation). CI is macOS only |
+| Go (`muktihari/fit`, `tormoder/fit`) or Rust (`rustyfit`) CLI | Fastest in the benchmarks, static binaries, Linux native | A second parser to keep in sync with the app, and new code in a new language |
+| phpFITFileAnalysis (current) | Already in the server | Slow on large files (3.1 s on the 12 h benchmark file), limited generic support |
+
+Benchmarks (`fit-benchmarks`, M2 Max, 2026), sample run / 12 h ultra:
+- Go: 0.004 / 0.044 s
+- Rust: 0.004 / 0.035 s
+- FitFileParser `.fast`: 0.016 / 0.268 s
+- FitFileParser `.generic`: 0.059 / 0.449 s
+- PHP: 0.057 / 3.110 s
+
+**Leaning: port FitFileParser to Linux** and ship a command-line tool `fitjson <file> → JSON`. The Garmin C SDK core (`fit_convert`, `fit_crc`) is already plain C. The work:
+
+- [ ] Replace CoreLocation with our own coordinate struct (`#if canImport(CoreLocation)` keeps the type for app callers)
+- [ ] Rewrite the Objective-C parts (generic interpreter, developer fields, generated maps) in C or Swift. The generated maps come from `python/fitsdkparser.py`, so changing the generator to emit C/Swift is the bulk of it
+- [ ] Linux CI (Docker `swift:` image), and check speed holds up
+- [ ] Build a static binary (`swift build --swift-sdk` for static Linux / musl) and copy it into the PHP image, so no Swift runtime is needed in prod
+- [ ] Update the FIT SDK profile (unknown product 5134, unnamed fields above)
+- [ ] Fix the scale on `training_load_peak` in `.generic`
+
+Fallback if the port turns out too large: a Go CLI with the same JSON output.
+
+## Server design
+
+### Health ingestion
+
+```
+Garmin push POST /api/garmin/health/{type}   (one URL per type in the endpoint tool)
+   → save raw JSON to cache_health (answer 200 immediately)
+   → queue task → parse → upsert into health tables
+```
+
+- [ ] Endpoints and cache table, following `activities.php` / `cache_activities`
+- [ ] Table `health_summaries`: `userId`, `cs_user_id`, `type`, `startTimeInSeconds`, `calendarDate`, `durationInSeconds`, `summaryId`, `json`, timestamps. Unique on (`userId`, `type`, `startTimeInSeconds`); an update replaces the row
+- [ ] Extracted columns, or a `health_daily` table per user and date, for trend queries without JSON parsing: resting HR, sleep duration and score, HRV avg, Body Battery high/low, stress avg, VO2max, weight
+- [ ] Types to enable first: `dailies`, `sleeps`, `hrv`, `stressDetails`, `userMetrics`, `skinTemp`, `allDayRespiration`, `bodyComps`. Leave `epochs` and `healthSnapshot` off: they're high volume and of little use to Claude
+- [ ] Backfill: extend [backfill](backfill.md) to the health types, at most 1 month per request, and handle the 409
+- [ ] Permissions: handle the `userPermissionsChange` webhook (open item in the OAuth 2.0 plan), refresh `garmin_oauth2.permissions`, and treat 412 as no access
+- [ ] Deregistration and cleanup also delete health rows
+- [ ] Storage estimate per user per year before enabling for everyone
+
+### FIT detail
+
+- [ ] Decide when to parse: **at import** (run `fitjson` in `runfitextract`, store a compact JSON per file) or **on demand** in the MCP tool, cached. Leaning on demand with a cache: most files are never asked for, and old files work without reprocessing
+- [ ] JSON shape: session, laps, splits with `split_type`, time in zone, sensors from `device_info`, sport, and streams as parallel arrays (`t` offsets in s, `hr`, `alt`, `speed`, `dist`, plus `cadence` and running dynamics when present). Add downsampling for MCP answers, with the real timestamps kept
+
+### MCP server
+
+- Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
+- **Auth**: OAuth 2.1 as the MCP spec requires. Our own authorization server: protected-resource and AS metadata, dynamic client registration (or client ID metadata documents), `/authorize` + `/token` with PKCE, refresh tokens
+  - `/authorize` signs the user in **with Garmin OAuth 2.0 only to learn `userId`**, which maps to `cs_user_id`. A `userId` without a ConnectStats account is refused
+  - We issue our own short-lived, read-only tokens; Garmin tokens are never passed to Claude
+  - Check that this second Garmin authorization doesn't invalidate the user's `garmin_oauth2` refresh token used for downloads. If it does, throw the new tokens away, and **never call DELETE `/user/registration`** on this path, which would deregister the user
+  - Alternative that skips Garmin: a pairing code shown in the app
+- **Tools** (read only):
+  - `list_activities(range, sport)`
+  - `get_activity(id)`: session, laps, splits, zones, sensors
+  - `get_activity_streams(id, fields, resolution)`
+  - `get_strength_sets(id)`
+  - `get_daily_summary(range)`
+  - `get_sleep(range)`
+  - `get_hrv(range)`
+  - `get_trends(metric, range)`
+- Responses say where each number comes from (Garmin field vs computed) and keep Garmin's sleep descriptors
+
+## Order
+
+1. [ ] Now: ask Garmin about license terms for AI / third-party (MCP) access
+2. [ ] Finish the OAuth 2.0 migration
+3. [ ] FitFileParser on Linux + `fitjson` (can run in parallel: it's a separate repo)
+4. [ ] Health ingestion, then enable Daily Health Stats in the portal, then the permission check on our own account
+5. [ ] MCP server and auth, tested with our own account
+6. [ ] Open to users, once Garmin has answered
+
+## Progress log
+
+- 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above).
