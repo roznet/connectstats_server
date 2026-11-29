@@ -65,6 +65,8 @@ $api_config = array(
     //'url_oauth2_user_permissions' => '', 'url_oauth2_user_registration' => '',
 
     // OPTIONAL Config
+    // Days without using the app after which FIT files are no longer downloaded (default 180)
+    //'active_user_days' => 180,
     // A path to a tmp directory to use, in case the default directory can't be used
     // For permissions issues. by default save in 'tmp'  in current dir
     'tmp' => 'tmp',
