@@ -893,11 +893,20 @@ class GarminProcess {
         return $rv;
     }        
     
+    /**
+     *  'active_user_days' (default 180, was 45 until 2026-11-29): a user who hasn't used the app
+     *  for longer gets no FIT downloads, FIT extraction or push notifications. Their data is
+     *  deleted after 180 days by cleanup_inactive_users.php and cleanup_orphan_s3.php.
+     */
+    function active_user_days(){
+        return max( 1, intval( $this->api_config['active_user_days'] ?? 180 ) );
+    }
+
     function user_is_active( $cs_user_id ){
         $query = sprintf( "SELECT cs_user_id,last_ts FROM `users_usage` WHERE cs_user_id = %d LIMIT 1", $cs_user_id );
         $rv = $this->sql->query_first_row( $query );
-        $threshold_45_days = time() - ( 24.0 * 3600.0 * 45.0 );
-        if( $rv && isset( $rv['last_ts'] ) && strtotime( $rv['last_ts'] ) > $threshold_45_days ) {
+        $threshold = time() - ( 24.0 * 3600.0 * $this->active_user_days() );
+        if( $rv && isset( $rv['last_ts'] ) && strtotime( $rv['last_ts'] ) > $threshold ) {
             return( true );
         }
         if( $this->verbose ){
@@ -2021,7 +2030,7 @@ class GarminProcess {
         
         $this->log( 'INFO','Backing up from %s to %s', $backup_from_bucket, $save_to_bucket );
 
-        $query = 'SELECT `path` FROM `assets` a, `fitfiles` f, `users_active` u WHERE `path` IS NOT NULL AND f.asset_id = a.asset_id AND u.cs_user_id = f.cs_user_id AND u.last_ts > NOW() - INTERVAL 45 DAY ORDER BY a.asset_id DESC';
+        $query = 'SELECT `path` FROM `assets` a, `fitfiles` f, `users_active` u WHERE `path` IS NOT NULL AND f.asset_id = a.asset_id AND u.cs_user_id = f.cs_user_id AND u.last_ts > NOW() - INTERVAL '.$this->active_user_days().' DAY ORDER BY a.asset_id DESC';
 
         $found = $this->sql->query_as_array($query);
         $this->log( 'INFO', 'found %d', count( $found ) );
