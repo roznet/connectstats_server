@@ -136,6 +136,7 @@ Garmin push POST /api/garmin/health/{type}   (one URL per type in the endpoint t
 ```
 
 - [ ] Endpoints and cache table, following `activities.php` / `cache_activities`
+- [ ] **Allow-list**: once Daily Health Stats is enabled on the prod key, Garmin may push health data for every user who grants the permission, not only us. The endpoint answers 200 to every push, but only stores data for users on a config list (`health_users`, a list of `cs_user_id`, at first only ours), and later for users who opted in. Other pushes are dropped before the cache table, and only counted. This limits load and storage, and keeps health data of users who never opted in off the server (GDPR)
 - [ ] Table `health_summaries`: `userId`, `cs_user_id`, `type`, `startTimeInSeconds`, `calendarDate`, `durationInSeconds`, `summaryId`, `json`, timestamps. Unique on (`userId`, `type`, `startTimeInSeconds`); an update replaces the row
 - [ ] Extracted columns, or a `health_daily` table per user and date, for trend queries without JSON parsing: resting HR, sleep duration and score, HRV avg, Body Battery high/low, stress avg, VO2max, weight
 - [ ] Types to enable first: `dailies`, `sleeps`, `hrv`, `stressDetails`, `userMetrics`, `skinTemp`, `allDayRespiration`, `bodyComps`. Leave `epochs` and `healthSnapshot` off: they're high volume and of little use to Claude
@@ -231,9 +232,16 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
   - `get_trends(metric, range)`
 - Responses say where each number comes from (Garmin field vs computed) and keep Garmin's sleep descriptors
 
+### Testing and environments
+
+There's no remote dev instance, and no `garmin_dev` route: health data only comes from a real watch, and the watch feeds the prod account.
+- **Local stack**: all the code, with pushes replayed from the spec's payload examples (plus variants: an update with a longer duration, a TENTATIVE sleep then FINAL, a 412, a user not on the allow-list). Tests in `connectstats_test`.
+- **Prod, own account only**: real pushes through the allow-list, then a backfill of our own account. This is the first contact with real Garmin health data.
+- **MCP**: first in Claude Code with a fixed token (custom header), locally then on prod. The fitness agent runs on claude.ai, and claude.ai connectors need OAuth, so the OAuth server is the milestone that makes it useful there.
+
 ## Order
 
-The server work runs in parallel with the [FitFileParser](https://github.com/roznet/FitFileParser) port (separate repo: Linux port and the `fitjson` tool, safety-net tests first). Nothing reaches prod until the OAuth 2.0 migration is done.
+The server work runs in parallel with the [FitFileParser](https://github.com/roznet/FitFileParser) port (separate repo: Linux port and the `fitjson` tool, safety-net tests first). Nothing reaches prod until the OAuth 2.0 migration is done. As of 29 Nov the app is released and our own OAuth 2.0 login works; what's left is turning `garmin_login` on, the exchange re-runs and telling Garmin.
 
 **Now, local only (no deploy)**
 1. [ ] Ask Garmin about license terms for AI / third-party (MCP) access
@@ -242,14 +250,16 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
    - `POST /api/garmin/health/{type}`: save raw JSON, answer 200, queue the processing
    - upsert keyed by (`userId`, type, `startTimeInSeconds`), and fill `health_daily`
    - deregistration and cleanup delete health rows
+   - the `health_users` allow-list
    - tests in `connectstats_test` from the spec's payload examples
+   - first types: `sleeps`, `dailies`, `hrv`, `userMetrics`; then `stressDetails`, `skinTemp`, `allDayRespiration`, `bodyComps` on the same code
 3. [ ] MCP service skeleton:
    - Python container in the compose stack, with a read-only MySQL user
    - `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first `get_trends`
    - a fixed dev token for Claude Code, no OAuth yet
 
 **After the OAuth 2.0 migration is complete**
-4. [ ] Deploy health ingestion, enable Daily Health Stats and set the endpoint URLs:
+4. [ ] Deploy health ingestion (allow-list: our account only), enable Daily Health Stats and set the endpoint URLs:
    - permission check on our own account: does health appear, or is a new login needed?
    - backfill our own account (1 month per request)
    - storage estimate per user per year
@@ -257,9 +267,9 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
    - authorization server in the Python service (metadata, client registration, `/authorize`, `/token` with PKCE, refresh)
    - Garmin login used only to learn `userId`
    - check the second Garmin authorization doesn't break the download refresh token
-   - test as a Claude.ai custom connector on our own account
+   - test as a claude.ai custom connector on our own account: this is what the fitness agent (on claude.ai) needs
    - domain, e.g. `mcp.connectstats.app`
-6. [ ] Health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV / resting HR bands
+6. [ ] Health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV / resting HR bands. Usable in Claude Code with the fixed token before step 5 is done
 
 **When `fitjson` schema 1 lands**
 7. [ ] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` and remove the PHP parser
@@ -275,8 +285,11 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
 - [ ] How the MCP service reads FIT files: the S3 cache directly, or a small PHP endpoint
 - [ ] Opt-in per user, or on by default
 - [ ] `health_daily` columns (before writing the ingestion code)
+- [x] No `garmin_dev` route for health: local replay of spec samples, then prod with the allow-list (2026-11-29)
+- [x] MCP testing in Claude Code with a fixed token first; OAuth before claude.ai (2026-11-29)
 
 ## Progress log
 
 - 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above). Decided to port FitFileParser to Linux (Apple-only code measured: mostly generated, about 560 hand-written lines).
 - 2026-11-29: `fitjson` stays in the FitFileParser repo as a dependency-free executable target. phpFITFileAnalysis is to be retired. The order was rewritten as local work now, deploys after the migration, and `fitjson`-dependent work later.
+- 2026-11-29: Decided on no `garmin_dev` route (health data only exists on the prod account) and a `health_users` allow-list on the prod endpoints. MCP is tested in Claude Code with a fixed token; the OAuth server comes before claude.ai.
