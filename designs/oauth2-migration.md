@@ -2,7 +2,7 @@
 
 > Garmin retires OAuth 1.0 on **31 Dec 2026**. This is the tracking doc: update the checklists as work lands. Rewritten 2026-11-02; replaces the February plan, which moved every app install to Bearer tokens.
 
-**Status (2026-11-22):** **Garmin converted the app on 22 Nov** and answered the 3 Nov questions (see "Garmin's answers"): the OAuth 2.0 client secret is in the Developer Portal. Server side deployed 21 Nov, inactive until the client id and secret are in the config. Deregistration done 21 Nov (19.7k tokens; 4,924 live tokens left for the exchange). App: OAuth 2.0 branch merged into master 21 Nov (client id key fixed, disconnect on logout), not released. **Token exchange done 22 Nov: 4,762 Garmin users on OAuth 2.0, downloads use Bearer.** Next: app 10.0 release, OAuth 2.0 login test, `garmin_login` on, exchange re-runs, tell Garmin the migration is complete before 31 Dec.
+**Status (2026-11-29):** **App 10.0 released, and OAuth 2.0 login tested in the app on own account on 24 Nov (via `garmin_login_test_ips`): works.** **Garmin converted the app on 22 Nov** and answered the 3 Nov questions (see "Garmin's answers"): the OAuth 2.0 client secret is in the Developer Portal. Server side deployed 21 Nov, inactive until the client id and secret are in the config. Deregistration done 21 Nov (19.7k tokens; 4,924 live tokens left for the exchange). **Token exchange done 22 Nov: 4,762 Garmin users on OAuth 2.0, downloads use Bearer.** Next: `garmin_login` on for everyone, exchange re-runs, tell Garmin the migration is complete before 31 Dec.
 
 ## Decisions
 
@@ -84,10 +84,11 @@ Revised 2026-11-21 (the 2 Nov proposal slipped by about 3 weeks). Hard limit: OA
 | Done 21 Nov | **Request the conversion**, both keys, `garmin_dev` first if they can. Unanswered questions repeated |
 | Done 21 Nov | Deregistration: config, `userId` index, dry run, `--limit=1`, `--limit=50`, 2,000, full run |
 | Done 21 Nov | Rest of the server deployed, inactive: OAuth 2.0 token storage and refresh, Bearer calls, exchange script, login endpoint, status endpoint, disconnect endpoint |
-| 30 Nov | App submitted: supports both flows, setting off |
+| Done by 29 Nov | App 10.0 released: supports both flows, setting off |
 | Conversion + 1 day | Exchange own account; test login with Garmin's OAuth 2.0 tool; check downloads |
 | Conversion + 3 days | Small batch, then the full exchange (~25 min). **Must be done by ~15 Dec**, so a failure leaves time to fix forward |
-| Once the app is live and converted | Test OAuth 2.0 login in the app on own account, then turn the setting on |
+| Done 24 Nov | Test OAuth 2.0 login in the app on own account (`garmin_login_test_ips`): works, token row with `server_token_hash` and no OAuth 1.0 secret; the only OAuth 2.0 login as of 29 Nov |
+| Next | Turn the setting on for everyone |
 | Before 31 Dec | Setting on for good, tell Garmin the migration is complete |
 | ~1 Feb | Old-format webhooks should have stopped; remove what's no longer needed (see Cleanup) |
 
@@ -168,14 +169,14 @@ App, one version supporting both:
 
 Signed-in users need no mode: a stored `server_token` means Bearer, otherwise OAuth 1.0 as today. Whether the server has exchanged that user's Garmin token makes no difference to the app. Only a new login needs the setting, to choose the flow.
 
-- [ ] `GCConnectStatsRequest.m`, `signIn`: use the PKCE flow if the setting says `oauth2` and there's a client ID, otherwise `signInGarminStep`
-- [ ] `isSignedIn`: currently requires a secret, must accept a `server_token` instead
-- [ ] `preparedUrlRequest:params:`: Bearer if the app has a `server_token`, otherwise the existing OAuth 1.0 signing
-- [ ] `signout`: also clears the `server_token`
-- [ ] New login without `ACTIVITY_EXPORT`: explain why no activities will arrive
-- [ ] 401 keeps forcing a new login (already the case, in `checkNoErrors`)
-- [ ] `GCConnectStatsRequestAPICheck.swift`: read `garmin_login` and `garmin_client_id` and save them, like `redirect`. The app calls this just before login on each sync
-- [ ] Fresh install: make sure login waits for the status check. If there's no answer, use the last saved value, or OAuth 1.0 if none
+- [x] `GCConnectStatsRequest.m`, `signIn`: use the PKCE flow if the setting says `oauth2` and there's a client ID, otherwise `signInGarminStep`
+- [x] `isSignedIn`: currently requires a secret, must accept a `server_token` instead
+- [x] `preparedUrlRequest:params:`: Bearer if the app has a `server_token`, otherwise the existing OAuth 1.0 signing
+- [x] `signout`: also clears the `server_token`
+- [x] New login without `ACTIVITY_EXPORT`: explain why no activities will arrive
+- [x] 401 keeps forcing a new login (already the case, in `checkNoErrors`)
+- [x] `GCConnectStatsRequestAPICheck.swift`: read `garmin_login` and `garmin_client_id` and save them, like `redirect`. The app calls this just before login on each sync
+- [x] Fresh install: make sure login waits for the status check. If there's no answer, use the last saved value, or OAuth 1.0 if none — app items shipped in 10.0 (released by 29 Nov)
 
 **Logout (decided 22 Nov): no DELETE.** Logging out of the app clears the phone only, as before. Garmin asks for DELETE when a user "is no longer valid on your side", and a user who logs out may come back. Access at Garmin is removed for users dormant over a year (`deregister_dormant_users.php`) and when Garmin sends a deregistration.
 
