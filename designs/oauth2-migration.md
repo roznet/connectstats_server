@@ -2,7 +2,7 @@
 
 > Garmin retires OAuth 1.0 on **31 Dec 2026**. This is the tracking doc: update the checklists as work lands. Rewritten 2026-11-02; replaces the February plan, which moved every app install to Bearer tokens.
 
-**Status (2026-11-29):** **App 10.0 released, and OAuth 2.0 login tested in the app on own account on 24 Nov (via `garmin_login_test_ips`): works.** **Garmin converted the app on 22 Nov** and answered the 3 Nov questions (see "Garmin's answers"): the OAuth 2.0 client secret is in the Developer Portal. Server side deployed 21 Nov, inactive until the client id and secret are in the config. Deregistration done 21 Nov (19.7k tokens; 4,924 live tokens left for the exchange). **Token exchange done 22 Nov: 4,762 Garmin users on OAuth 2.0, downloads use Bearer.** Next: `garmin_login` on for everyone, exchange re-runs, tell Garmin the migration is complete before 31 Dec.
+**Status (2026-12-01):** **OAuth 2.0 login on for everyone since 1 Dec** (`garmin_login` = `oauth2`): app 10.0 uses it for new logins, older versions still use OAuth 1.0. Tested on own account from the phone (24 Nov) and the simulator (1 Dec). **4,793 Garmin users have OAuth 2.0 credentials**: exchange 22 Nov, re-run 1 Dec for the 34 OAuth 1.0 logins made since. Downloads use Bearer. Left: a last exchange run around 20–28 Dec (`--max-dead=1000`), then tell Garmin the migration is complete, then the January cleanup.
 
 ## Decisions
 
@@ -85,11 +85,11 @@ Revised 2026-11-21 (the 2 Nov proposal slipped by about 3 weeks). Hard limit: OA
 | Done 21 Nov | Deregistration: config, `userId` index, dry run, `--limit=1`, `--limit=50`, 2,000, full run |
 | Done 21 Nov | Rest of the server deployed, inactive: OAuth 2.0 token storage and refresh, Bearer calls, exchange script, login endpoint, status endpoint, disconnect endpoint |
 | Done by 29 Nov | App 10.0 released: supports both flows, setting off |
-| Conversion + 1 day | Exchange own account; test login with Garmin's OAuth 2.0 tool; check downloads |
-| Conversion + 3 days | Small batch, then the full exchange (~25 min). **Must be done by ~15 Dec**, so a failure leaves time to fix forward |
-| Done 24 Nov | Test OAuth 2.0 login in the app on own account (`garmin_login_test_ips`): works, token row with `server_token_hash` and no OAuth 1.0 secret; the only OAuth 2.0 login as of 29 Nov |
-| Next | Turn the setting on for everyone |
-| Before 31 Dec | Setting on for good, tell Garmin the migration is complete |
+| Done 22 Nov | Exchange own account, Bearer FIT download checked; batch of 100; full exchange (4,762 Garmin users) |
+| Done 24 Nov | Test OAuth 2.0 login in the app on own account (`garmin_login_test_ips`): works, token row with `server_token_hash` and no OAuth 1.0 secret. Again from the simulator on 1 Dec |
+| Done 1 Dec | Setting on for everyone (`garmin_login` = `oauth2`, test IPs removed); exchange re-run: 33 of 34 new OAuth 1.0 logins exchanged |
+| 20–28 Dec | Last exchange run (`--max-dead=1000`), for OAuth 1.0 logins from old app versions |
+| Before 31 Dec | Tell Garmin the migration is complete: from then on OAuth 1.0 can't connect new users (old app versions can't log in; signed-in users keep working) |
 | ~1 Feb | Old-format webhooks should have stopped; remove what's no longer needed (see Cleanup) |
 
 If the conversion hasn't come through by ~5 Dec: chase Garmin (email + developer forum), and prepare the message to users that a re-login will be needed.
@@ -197,7 +197,8 @@ Versions without this only have OAuth 1.0 login. They keep working for anyone si
 - [x] Batch of 100 (22 Nov 16:20 UTC): 99 × 200, 1 dead (401 "OAuthToken is invalid": a 2019 token of a user with a newer working token), no 429, 40 s
 - [x] Dead tokens: logged as DEAD and left unchanged (the secret may still sign an app install's requests), not counted as failures; `--max-dead` (100) stops a run of only "invalid" answers
 - [x] Full run (22 Nov 19:08–19:41 UTC): 4,663 exchanged, 101 dead, 5 failed with 401 "Invalid signature" (the same 5 stale tokens as in the deregistration), 0 × 429. **4,762 Garmin users now have OAuth 2.0 credentials** (4,805 token rows marked). 113 live tokens not exchanged, 105 of them belong to users whose other token was. First 25 FIT files of active users after the run all downloaded with Bearer, no error rows
-- [ ] Re-runs after `garmin_login` is on and just before 31 Dec, for OAuth 1.0 logins made in the meantime Originally: run on one's own account first, check downloads for a few days, then a small batch, then all
+- [x] Re-run 1 Dec after `garmin_login` went on: 33 exchanged (the OAuth 1.0 logins since 22 Nov but one dead), 101 dead and 5 failed retried, 0 × 429. 4,793 Garmin users with OAuth 2.0 credentials. 113 live tokens not exchanged, only 8 of them for a user without OAuth 2.0 credentials (the 5 "Invalid signature" and 3 dead). **The first attempt stopped on `--max-dead` (100)**: the 101 known dead tokens sit together at the head of the list (oldest first), so it hit the limit before reaching the new logins, changing nothing. Re-runs need `--max-dead=1000`, or record dead tokens so they're skipped
+- [ ] Last run 20–28 Dec: `php exchange_oauth2_tokens.php --execute --max-dead=1000`
 
 ## Cleanup (January 2027)
 
