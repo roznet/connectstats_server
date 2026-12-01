@@ -1,0 +1,50 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from connectstats_mcp.__main__ import demo_db  # noqa: E402
+from connectstats_mcp.data import ActivityStore  # noqa: E402
+
+# Invented FIT session (shape of what phpFITFileAnalysis stores: distance km, speed km/h)
+FIT_SESSION = {
+    "timestamp": 1557211712, "start_time": 1557209607,
+    "start_position_lat": 10.5, "start_position_long": 20.25,
+    "total_elapsed_time": 2105.4, "total_timer_time": 2100.0, "total_distance": 10.19,
+    "message_index": 0, "event": 9, "nec_lat": 11.0, "total_calories": 300,
+    "total_ascent": 12, "sport": 2, "sub_sport": 0, "avg_heart_rate": 140,
+    "avg_power": 180, "normalized_power": 195, "training_stress_score": 41.2,
+    "total_training_effect": 2.7,
+}
+
+
+def add_activity(db, cs_user_id, summary, file_id=None, parent=None):
+    return db.execute(
+        "INSERT INTO activities (cs_user_id, file_id, json, startTimeInSeconds, summaryId, userId, userAccessToken, parent_activity_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        [cs_user_id, file_id, json.dumps(summary), summary["startTimeInSeconds"], summary["summaryId"],
+         summary.get("userId"), summary.get("userAccessToken"), parent])
+
+
+@pytest.fixture
+def db():
+    db = demo_db(cs_user_id=1)  # the server's 24 sample activities, user 1
+    # The first sample activity (CYCLING, summaryId 3625596416) gets a FIT file and its session
+    db.execute("UPDATE activities SET file_id = 501 WHERE summaryId = '3625596416'")
+    db.execute("INSERT INTO fitsession (file_id, cs_user_id, json) VALUES (%s, %s, %s)", [501, 1, json.dumps(FIT_SESSION)])
+    # Another user's activity and FIT session: must never be visible to user 1
+    other = add_activity(db, 2, {"summaryId": "9990001", "startTimeInSeconds": 1557209000, "activityType": "RUNNING",
+                                 "durationInSeconds": 1800, "distanceInMeters": 5000.0, "userId": "other",
+                                 "userAccessToken": "secret-other"}, file_id=777)
+    db.execute("INSERT INTO fitsession (file_id, cs_user_id, json) VALUES (%s, %s, %s)", [777, 2, json.dumps(FIT_SESSION)])
+    db.other_activity_id = other
+    return db
+
+
+@pytest.fixture
+def store(db):
+    return ActivityStore(db)

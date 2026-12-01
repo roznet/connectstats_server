@@ -120,6 +120,10 @@ Destructive — resets the database, then:
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
+## MCP service tests
+
+`mcp_server/tests` (pytest) need no database: SQLite fixtures built from `sample-backfill-activities.json`, the tools called through an in-process MCP client, and the HTTP transport with dev tokens end to end. `docker compose run --rm mcp-tests` with `docker-compose.mcp.yml`, or `pytest` in a venv; see `mcp_server/README.md`.
+
 ## Smoke test against a running server
 
 `api/connectstats/smoke_test.php` checks a live server with the synthetic account `cs-smoke-test`

@@ -1,0 +1,69 @@
+"""Database access for the MCP service.
+
+The service only reads. Queries use the `%s` placeholder style of PyMySQL; the SQLite
+adapter (tests) rewrites them to `?`. Keep the SQL portable between the two: plain
+SELECTs with WHERE and ORDER BY, no MySQL-only functions.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any, Protocol, Sequence
+
+
+class Database(Protocol):
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]: ...
+
+
+class MySQLDatabase:
+    """A new connection per query: simple, and immune to MySQL's idle timeouts.
+
+    Fine for one or a few users; pool it when the service opens to more.
+    """
+
+    def __init__(self, host: str, port: int, user: str, password: str, database: str):
+        self._args = dict(host=host, port=port, user=user, password=password, database=database)
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        import pymysql
+        import pymysql.cursors
+
+        conn = pymysql.connect(**self._args, cursorclass=pymysql.cursors.DictCursor, charset="utf8mb4",
+                               connect_timeout=10, read_timeout=30)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                return list(cur.fetchall())
+        finally:
+            conn.close()
+
+
+class SQLiteDatabase:
+    """For tests: the same tables as MySQL, created by `create_schema`."""
+
+    def __init__(self, path: str = ":memory:"):
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        cur = self.conn.execute(sql.replace("%s", "?"), tuple(params))
+        return [dict(r) for r in cur.fetchall()]
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        cur = self.conn.execute(sql.replace("%s", "?"), tuple(params))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def create_schema(self) -> None:
+        # The columns the MCP service reads, as in api/shared.php ensure_schema()
+        self.conn.executescript(
+            """
+            CREATE TABLE activities (
+                activity_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cs_user_id INTEGER, file_id INTEGER, json TEXT,
+                startTimeInSeconds INTEGER, userId TEXT, userAccessToken TEXT,
+                summaryId TEXT, parent_activity_id INTEGER
+            );
+            CREATE TABLE fitsession (file_id INTEGER PRIMARY KEY, cs_user_id INTEGER, json TEXT);
+            """
+        )
