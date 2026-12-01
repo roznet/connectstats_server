@@ -1,0 +1,121 @@
+"""The tools through an in-process MCP client, as Claude would call them."""
+
+import json
+
+import pytest
+from mcp import Client
+
+from connectstats_mcp.server import build_server
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def server_for(store, user):
+    return build_server(store, current_user=lambda: user)
+
+
+async def call(store, name, args=None, user=1):
+    async with Client(server_for(store, user)) as client:
+        result = await client.call_tool(name, args or {})
+    text = result.content[0].text
+    if result.is_error:
+        return {"error": text}
+    return json.loads(text)
+
+
+async def test_lists_the_tools(store):
+    async with Client(server_for(store, 1)) as client:
+        tools = {t.name for t in (await client.list_tools()).tools}
+    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_training_summary"}
+
+
+async def test_overview(store):
+    out = await call(store, "get_data_overview")
+    assert out["activities"] == 24
+    assert out["by_type"]["CYCLING"] == 9
+    assert out["with_fit_session"] == 1
+    assert out["first_activity"] <= out["last_activity"]
+
+
+async def test_list_is_newest_first_and_renamed_with_units(store):
+    out = await call(store, "list_activities", {"limit": 100})
+    assert out["total"] == 24
+    starts = [a["start_utc"] for a in out["activities"]]
+    assert starts == sorted(starts, reverse=True)
+    ride = next(a for a in out["activities"] if a["activity_id"] and a["type"] == "CYCLING" and a["has_fit_session"])
+    assert ride["distance_km"] == pytest.approx(10.189, abs=0.001)
+    assert ride["avg_speed_kmh"] == pytest.approx(17.424, abs=0.001)
+    assert ride["start_local"] == "2019-05-07T07:13:27"  # UTC 06:13:27 + 3600 s offset
+
+
+async def test_list_filters_by_local_date_and_sport(store):
+    # 1557827333 is 2019-05-14 09:48 UTC, offset -4 h: local 05:48 on the 14th
+    out = await call(store, "list_activities", {"start_date": "2019-05-14", "end_date": "2019-05-14", "sport": "running"})
+    assert out["total"] >= 1
+    assert all(a["type"] == "RUNNING" and a["start_local"].startswith("2019-05-14") for a in out["activities"])
+    pace = next(a for a in out["activities"] if a["avg_speed_kmh"] == pytest.approx(11.948, abs=0.001))
+    assert pace["avg_pace"] == "5:01 /km"
+
+
+async def test_bad_date_is_a_tool_error(store):
+    out = await call(store, "list_activities", {"start_date": "14/05/2019"})
+    assert "YYYY-MM-DD" in out["error"]
+
+
+async def test_get_activity_with_fit_session(store, db):
+    ride = db.query("SELECT activity_id FROM activities WHERE summaryId = '3625596416'")[0]["activity_id"]
+    out = await call(store, "get_activity", {"activity_id": ride})
+    assert "userAccessToken" not in out["garmin_summary"] and "userId" not in out["garmin_summary"]
+    fit = out["fit_session"]
+    assert fit["sport"] == "cycling"
+    assert fit["start_time_utc"] == "2019-05-07T06:13:27Z"
+    assert fit["training_stress_score"] == 41.2
+    assert "message_index" not in fit and "nec_lat" not in fit
+    assert out["fit_session_units"]["total_distance"] == "km"
+
+
+async def test_multisport_parent_lists_its_legs(store, db):
+    parent = db.query("SELECT activity_id FROM activities WHERE summaryId = '4018666911'")[0]["activity_id"]
+    out = await call(store, "get_activity", {"activity_id": parent})
+    assert out["activity"]["multisport_parent"] is True
+    assert [leg["type"] for leg in out["legs"]] == ["INDOOR_ROWING", "TRANSITION", "STRENGTH_TRAINING"]
+    assert out["fit_session"] is None
+
+
+async def test_cannot_read_another_users_activity(store, db):
+    out = await call(store, "get_activity", {"activity_id": db.other_activity_id}, user=1)
+    assert "No activity" in out["error"]
+    mine = await call(store, "get_activity", {"activity_id": db.other_activity_id}, user=2)
+    assert mine["activity"]["type"] == "RUNNING"
+    assert "userAccessToken" not in mine["garmin_summary"]
+    listed = await call(store, "list_activities", {"limit": 200}, user=1)
+    assert db.other_activity_id not in {a["activity_id"] for a in listed["activities"]}
+
+
+async def test_other_users_fit_session_is_not_used(store, db):
+    # Even if an activity of user 1 pointed at user 2's file_id, the session is not returned
+    ride = db.query("SELECT activity_id FROM activities WHERE summaryId = '3647218751'")[0]["activity_id"]
+    db.execute("UPDATE activities SET file_id = 777 WHERE activity_id = %s", [ride])
+    out = await call(store, "get_activity", {"activity_id": ride})
+    assert out["fit_session"] is None
+
+
+async def test_training_summary_month(store):
+    out = await call(store, "get_training_summary",
+                     {"period": "month", "start_date": "2019-05-01", "end_date": "2019-09-30"})
+    labels = [p["period"] for p in out["periods"]]
+    assert labels == ["2019-05", "2019-06", "2019-07", "2019-08", "2019-09"]
+    assert out["multisport_parents_excluded"] == 1
+    assert sum(p["count"] for p in out["periods"]) == out["activities_counted"] == 23
+    empty = [p for p in out["periods"] if p["count"] == 0]
+    assert all("avg_hr_bpm" not in p and "distance_km" not in p for p in empty)
+
+
+async def test_training_summary_rejects_bad_period(store):
+    out = await call(store, "get_training_summary", {"period": "day"})
+    assert "period" in out["error"]
