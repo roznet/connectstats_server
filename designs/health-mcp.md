@@ -1,6 +1,6 @@
 # Health Data + MCP Server Plan
 
-> Plan, not built. Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. **Starts after the [OAuth 2.0 migration](oauth2-migration.md) is complete** (deadline 31 Dec 2026). Update the checklists as work lands.
+> Plan; the MCP proof of concept (step 3) is built in `mcp_server/`. Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. **Starts after the [OAuth 2.0 migration](oauth2-migration.md) is complete** (deadline 31 Dec 2026). Update the checklists as work lands.
 
 ## Why
 
@@ -258,10 +258,11 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
    - the `health_users` allow-list
    - tests in `connectstats_test` from the spec's payload examples
    - first types: `sleeps`, `dailies`, `hrv`, `userMetrics`; then `stressDetails`, `skinTemp`, `allDayRespiration`, `bodyComps` on the same code
-3. [ ] MCP service skeleton:
-   - Python container in the compose stack, with a read-only MySQL user
-   - `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first `get_trends`
-   - a fixed dev token for Claude Code, no OAuth yet
+3. [ ] MCP service skeleton (proof of concept in [`mcp_server/`](../mcp_server/README.md), local only):
+   - [x] Python container in the compose stack (`docker-compose.mcp.yml` overlay), with a read-only MySQL user (`create_db_user.sh`: SELECT on `activities` and `fitsession` only)
+   - [x] `get_data_overview`, `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first trends tool, `get_training_summary`
+   - [x] a fixed dev token for Claude Code (hashes in `CS_MCP_TOKENS`), plus stdio for one user; no OAuth yet
+   - [ ] tried in Claude Code on real data (own account)
 
 **After the OAuth 2.0 migration is complete**
 4. [ ] Deploy health ingestion (allow-list: our account only), enable Daily Health Stats and set the endpoint URLs:
@@ -298,3 +299,4 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
 - 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above). Decided to port FitFileParser to Linux (Apple-only code measured: mostly generated, about 560 hand-written lines).
 - 2026-11-29: `fitjson` stays in the FitFileParser repo as a dependency-free executable target. phpFITFileAnalysis is to be retired. The order was rewritten as local work now, deploys after the migration, and `fitjson`-dependent work later.
 - 2026-11-29: Decided on no `garmin_dev` route (health data only exists on the prod account) and a `health_users` allow-list on the prod endpoints. MCP is tested in Claude Code with a fixed token; the OAuth server comes before claude.ai.
+- 2026-12-01: MCP proof of concept (step 3) in `mcp_server/`: Python, MCP SDK 2.x, stdio and Streamable HTTP with dev tokens, four read-only tools on `activities` + `fitsession`. Tested with SQLite fixtures and once against MariaDB filled by `test.py full`. Review on prod: FIT session coverage is good for a long-standing account (2,781 of 2,891 activities, 93-100% per year since 2019), even though today's import skips activities recorded more than 5 days ago, so new backfills get none. `fitsession` (2.4 M rows) has no `cs_user_id` index: looking it up by user alone took 72 s, so the service goes through `file_id`. Laps, splits and streams still need `fitjson` and the reprocessing (steps 7-8).

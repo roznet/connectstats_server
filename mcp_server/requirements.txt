@@ -1,0 +1,5 @@
+# ConnectStats MCP service. Pinned; tested with Python 3.13.
+mcp==2.3.0
+PyMySQL==1.2.4
+# PyMySQL needs it for MySQL 8.4's default caching_sha2_password authentication
+cryptography==50.0.1
