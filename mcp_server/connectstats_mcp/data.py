@@ -3,8 +3,11 @@
 Sources, as stored by the PHP server:
 - `activities.json`: the Garmin activity summary pushed by the Health API, as received.
 - `fitsession.json`: the FIT `session` message as parsed by phpFITFileAnalysis at import,
-  in its metric units (distance km, speed km/h). Only filled for activities imported within
-  `ignore_fitextract_hours_threshold` (5 days) of being recorded, so backfilled history has none.
+  in its metric units (distance km, speed km/h). Coverage varies by account: today's import
+  skips activities recorded more than `ignore_fitextract_hours_threshold` (5 days) ago, so
+  activities backfilled from now on get none, but history extracted earlier is stored (2,781 of
+  2,891 activities on one long-standing account, Dec 2026). Report it from the data
+  (`get_data_overview`), never assume it.
 
 Every query is scoped by `cs_user_id`: a user can never read another user's rows.
 """
@@ -14,7 +17,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterable
 
 from .db import Database
 
@@ -272,8 +275,27 @@ class ActivityStore:
                          int(r["file_id"]) if r.get("file_id") is not None else None,
                          int(r["parent_activity_id"]), int(r["startTimeInSeconds"] or 0)) for r in rows]
 
-    def fit_session_file_ids(self, cs_user_id: int) -> set[int]:
-        rows = self.db.query("SELECT file_id FROM fitsession WHERE cs_user_id = %s", [cs_user_id])
+    def fit_session_file_ids(self, cs_user_id: int, file_ids: Iterable[int | None] | None = None) -> set[int]:
+        """The user's file_ids that have a FIT session: among `file_ids` when given (one page of
+        a list), otherwise all of them.
+
+        Never `fitsession WHERE cs_user_id = ...` alone: `fitsession` has no `cs_user_id` index,
+        so on prod (2.4 M rows) that scans the whole table, which took 72 s. Go through its
+        primary key instead: `file_id IN (...)`, or a join from `activities` (indexed on
+        `cs_user_id`). The `cs_user_id` condition stays, as a filter, so rows stay scoped.
+        """
+        if file_ids is not None:
+            ids = sorted({int(f) for f in file_ids if f is not None})
+            if not ids:
+                return set()
+            marks = ", ".join(["%s"] * len(ids))
+            rows = self.db.query(f"SELECT file_id FROM fitsession WHERE file_id IN ({marks}) AND cs_user_id = %s",
+                                 [*ids, cs_user_id])
+        else:
+            rows = self.db.query(
+                "SELECT f.file_id FROM activities a "
+                "JOIN fitsession f ON f.file_id = a.file_id AND f.cs_user_id = a.cs_user_id "
+                "WHERE a.cs_user_id = %s", [cs_user_id])
         return {int(r["file_id"]) for r in rows}
 
     def fit_session(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:

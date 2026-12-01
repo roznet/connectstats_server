@@ -22,9 +22,9 @@ Read only. Every answer is the signed-in user's data only.
 - Activity summaries come from Garmin (the Health API push) and cover the user's whole
   ConnectStats history, including backfilled years.
 - `get_activity` adds the FIT file `session` message when the server extracted it
-  (has_fit_session): training effect, power, TSS, running dynamics. It is only extracted for
-  activities imported within a few days of being recorded, so older backfilled activities
-  usually have none. Laps, splits and streams are not available yet.
+  (has_fit_session): training effect, power, TSS, running dynamics. How many activities have
+  it varies by account and period: `get_data_overview` gives the count and the first date.
+  Laps, splits and streams are not available yet.
 - Dates are the activity's local date (Garmin's UTC offset). Units are in the key names.
 - No health data (sleep, HRV, resting HR) yet.
 Say which numbers are from Garmin and which are computed (training summaries are computed).
@@ -85,8 +85,8 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
         user = current_user()
         start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
         acts = [a for a in store.activities_between(user, start, end) if matches_sport(a.activity_type, sport)]
-        fit_ids = store.fit_session_file_ids(user)
         page = acts[offset:offset + limit]
+        fit_ids = store.fit_session_file_ids(user, [a.file_id for a in page])
         return {
             "total": len(acts),
             "offset": offset,
