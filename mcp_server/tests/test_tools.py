@@ -119,3 +119,45 @@ async def test_training_summary_month(store):
 async def test_training_summary_rejects_bad_period(store):
     out = await call(store, "get_training_summary", {"period": "day"})
     assert "period" in out["error"]
+
+
+
+class RecordingDb:
+    """Wraps the test database and keeps every SQL statement the tools run."""
+
+    def __init__(self, db):
+        self.db, self.sql = db, []
+
+    def query(self, sql, params=()):
+        self.sql.append(' '.join(sql.split()))
+        return self.db.query(sql, params)
+
+
+async def test_fitsession_never_looked_up_by_user_alone(db):
+    """fitsession has no cs_user_id index (2.4 M rows on prod, 72 s for one user's scan):
+    every query on it must go through its primary key, file_id."""
+    from connectstats_mcp.data import ActivityStore
+    rec = RecordingDb(db)
+    store = ActivityStore(rec)
+    await call(store, 'get_data_overview')
+    listed = await call(store, 'list_activities', {'limit': 200})
+    for a in listed['activities']:
+        await call(store, 'get_activity', {'activity_id': a['activity_id']})
+    fit_queries = [q for q in rec.sql if 'fitsession' in q]
+    assert fit_queries
+    for q in fit_queries:
+        assert ('file_id IN (' in q or 'file_id = %s' in q
+                or 'JOIN fitsession f ON f.file_id = a.file_id' in q), q
+
+
+async def test_fit_session_flags_per_page(store):
+    everything = await call(store, 'list_activities', {'limit': 200})
+    flagged = [a['activity_id'] for a in everything['activities'] if a['has_fit_session']]
+    assert len(flagged) == 1  # the CYCLING activity given file 501 in conftest
+    assert (await call(store, 'get_data_overview'))['with_fit_session'] == 1
+    # paging one at a time gives the same flags as one big page
+    paged = []
+    for i in range(everything['total']):
+        one = await call(store, 'list_activities', {'limit': 1, 'offset': i})
+        paged += [a['activity_id'] for a in one['activities'] if a['has_fit_session']]
+    assert paged == flagged

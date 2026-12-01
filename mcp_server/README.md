@@ -23,9 +23,13 @@ read nothing else, and never calls Garmin.
   paces), HR is time-weighted, multisport parents are skipped (their legs carry the numbers),
   and an average over no activity is left out rather than shown as 0. `n_with_*` says how many
   activities each value covers.
-- The FIT session is only stored for activities imported within 5 days of being recorded
-  (`ignore_fitextract_hours_threshold`), so backfilled history has none. Laps, splits, zones
-  and streams need `fitjson` (FitFileParser on Linux), a later step.
+- FIT session coverage varies by account: today's import skips activities recorded more than
+  5 days ago (`ignore_fitextract_hours_threshold`), so new backfills get none, but history
+  extracted earlier is stored (2,781 of 2,891 activities on one long-standing account).
+  `get_data_overview` reports it. Laps, splits, zones and streams need `fitjson`
+  (FitFileParser on Linux), a later step.
+- `fitsession` has no `cs_user_id` index (2.4 M rows on prod): look it up by `file_id` or
+  through a join from `activities`, never `WHERE cs_user_id = ...` alone (72 s on prod).
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
 
 ## Auth
