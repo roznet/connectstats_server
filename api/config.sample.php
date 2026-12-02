@@ -111,6 +111,9 @@ $api_config = array(
     //'queue_autostart' => false,
     // OPTIONAL number of queue workers (default 5)
     //'queue_count' => 5,
+    // OPTIONAL seconds before a running task is stopped, with its child processes
+    // (default, and maximum: queue_timeout - 30, so the worker isn't killed first)
+    //'queue_task_timeout' => 270,
 
     // OPTIONAL (default false): for test boxes running on a copy of real data.
     // Skips push notifications, weather queries and S3 writes/deletes (S3 reads still work).

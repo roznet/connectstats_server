@@ -111,9 +111,18 @@ class Queue {
         if( isset( $api_config['queue_count'] ) ){
             $this->queue_count = intval( $api_config['queue_count'] );
         }
+        // A task must end before the worker's heartbeat times out (the worker doesn't update it
+        // while a task runs): otherwise the worker is killed and the task is never marked finished.
+        // Margin: 10 seconds for `timeout -k`, the rest to record the status
+        $task_timeout_max = max( 1, $this->queue_timeout - 30 );
+        $this->task_timeout = $task_timeout_max;
+        if( isset( $api_config['queue_task_timeout'] ) ){
+            $this->task_timeout = max( 1, min( intval( $api_config['queue_task_timeout'] ), $task_timeout_max ) );
+        }
         
         $this->sql->verbose = $this->verbose;
         
+        $this->timeout_command = NULL; // looked up when the first task runs
         $this->completed = 0;
         $this->last_completed_ts = NULL;
     }
@@ -243,6 +252,22 @@ class Queue {
      * Run Task functionality
      *
      */
+    /**
+     *   Wrap a task command so it's stopped after task_timeout seconds, with all its child
+     *   processes (timeout signals its own process group): the task is then finished with
+     *   exec_status 124 or 137. Through sh because a task command can be any shell command
+     */
+    function command_with_timeout( $command ){
+        if( $this->timeout_command === NULL ){
+            // coreutils: in the Docker image, not on macOS (then tasks run without a limit)
+            $this->timeout_command = trim( (string)shell_exec( 'command -v timeout' ) );
+        }
+        if( ! $this->timeout_command ){
+            return $command;
+        }
+        return sprintf( '%s -k 10 %d sh -c %s', $this->timeout_command, $this->task_timeout, escapeshellarg( $command ) );
+    }
+
     function run_one_task( $queue_index ){
         $done = false;
         if( isset( $this->last_task_id ) ){
@@ -258,12 +283,13 @@ class Queue {
             $this->sql->execute_query( $query );
 
             $log_dir = $this->task_log_dir( $row['task_cwd' ] );
+            $task_command = $this->command_with_timeout( $row['task_command'] );
             if( is_dir( $log_dir ) ){
                 $log = sprintf( '%s/task_%d.log', $log_dir, $task_id );
-                $command = sprintf( '%s > %s 2>&1', $row['task_command'], $log );
+                $command = sprintf( '%s > %s 2>&1', $task_command, $log );
             }else{
                 $log = false;
-                $command = sprintf( '%s > /dev/null 2> /dev/null', $row['task_command'] );
+                $command = sprintf( '%s > /dev/null 2> /dev/null', $task_command );
             }
             if( $this->verbose ){
                 $this->log( 'EXEC', $command );
@@ -276,6 +302,14 @@ class Queue {
             $time = time();
             exec( $command, $output, $status );
             $elapsed = time() - $time;
+            // timeout exits with 124, or 137 when the task had to be killed with -k. 137 alone can
+            // be something else (out of memory), so also check the time
+            if( $this->timeout_command && ( $status == 124 || $status == 137 ) && $elapsed >= $this->task_timeout ){
+                $this->log( 'ERROR', 'task %d stopped after %d secs: %s', $task_id, $elapsed, $row['task_command'] );
+                if( $log ){
+                    file_put_contents( $log, sprintf( 'ERROR: task stopped by the queue after %d secs'.PHP_EOL, $elapsed ), FILE_APPEND );
+                }
+            }
             if( $this->verbose ){
                 $this->log( 'DONE','%s (%d secs) ', $command, $elapsed );
             }

@@ -45,6 +45,8 @@ $api_config = array(
     // Workers are owned by the worker container, never spawned by web requests.
     'queue_autostart' => false,
     'queue_count' => 2,
+    // short, so `test.py full` can check that a stuck task is stopped
+    'queue_task_timeout' => 10,
 
     // No push notifications, weather queries or S3 writes.
     'sandbox' => true,

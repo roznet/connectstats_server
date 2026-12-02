@@ -244,6 +244,14 @@ When a task fails:
 1. `exec_status` is updated in the `tasks` table.
 2. Detailed error messages are typically found in the task's individual log file.
 
+### Task Timeout
+
+A task is stopped after `queue_task_timeout` seconds (default and maximum `queue_timeout` - 30), with its child processes, by coreutils `timeout`. It is then finished like any failed task: `exec_status` 124 (or 137 if it had to be killed), an `ERROR` line in its log, and no retry.
+
+Why: the worker doesn't update its heartbeat while a task runs. Without the limit, a task longer than `queue_timeout` got the worker killed, but not the task's own processes: it was run a second time in parallel, then never marked finished, because a worker only looks at `task_id > last_task_id`. It stayed as the oldest pending task and made `/api/status/health` fail (2026-12-02: a FIT file with 416k records, 10 minutes in `runfitextract.php`).
+
+Without `timeout` (macOS) there is no limit.
+
 ### Retry Logic
 
 Manual retry:

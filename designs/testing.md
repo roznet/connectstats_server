@@ -107,7 +107,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (122 tests)
+### `full` — End-to-End Integration (123 tests)
 
 Destructive — resets the database, then:
 1. **Reset**: `GET /api/connectstats/reset` with system auth (requires `serviceKey`)
@@ -118,7 +118,8 @@ Destructive — resets the database, then:
 6. **Auth**: Wrong token still rejected after rebuild
 7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
-9. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
+9. **Queue**: a task that runs too long is stopped and finished
+10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
 ## Smoke test against a running server
 
