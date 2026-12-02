@@ -1361,7 +1361,14 @@ class phpFITFileAnalysis
                         
                         // Process the temporary array and load values into the public data messages array
                         if (!empty($tmp_record_array)) {
-                            $timestamp = isset($this->data_mesgs['record']['timestamp']) ? max($this->data_mesgs['record']['timestamp']) + 1 : 0;
+                            $timestamp = 0;
+                            // max() over all the records so far is quadratic (10 minutes for 416k records):
+                            // only when the record has no timestamp of its own
+                            if (isset($this->data_mesgs['record']['timestamp'])
+                                && (($compressedTimestamp && $previousTS === 0)
+                                    || (!$compressedTimestamp && !(isset($tmp_record_array['timestamp']) && $tmp_record_array['timestamp'] > 0)))) {
+                                $timestamp = max($this->data_mesgs['record']['timestamp']) + 1;
+                            }
                             if ($compressedTimestamp) {
                                 if ($previousTS === 0) {
                                     // This should not happen! Throw exception?
