@@ -15,7 +15,7 @@ If you find an issue with security or ability to extract data not intended for t
 
 Checkout the code in your web server directory, and copy/edit `config.sample.php` into `config.php` with the appropriate info, directory configurations and keys
 
-If you want to also include weather data, you can obtain a key from [darkSkyNet](https://darksky.net/dev) and add it to the config file.
+If you want to also include weather data, you can obtain a key from [Visual Crossing](https://www.visualcrossing.com) and add it to the config file.
 
 You can clone this repository under multiple subdirectory with different configuration, for example, if your webserver base url is {baseurl}, you can have a directory `dev` and `prod` with different databases and keys
 
