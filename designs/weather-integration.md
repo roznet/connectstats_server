@@ -2,11 +2,12 @@
 
 ## Overview
 
-The server can fetch historical weather data for activities, adding context like temperature, wind speed, and conditions. Three weather API providers are supported:
+The server can fetch historical weather data for activities, adding context like temperature, wind speed, and conditions. Two weather API providers are supported:
 
 1. **VisualCrossing** (recommended)
 2. **OpenWeatherMap**
-3. **DarkSky** (deprecated, but still supported)
+
+Dark Sky was removed in December 2026 (the API no longer exists). Old `weather` rows can still hold a `darkSky` key.
 
 ## Configuration
 
@@ -17,9 +18,6 @@ $api_config = array(
 
     // Option 2: OpenWeatherMap
     'openWeatherMapKey' => 'your_api_key',
-
-    // Option 3: DarkSky (deprecated)
-    'darkSkyKey' => 'your_api_key',
 );
 ```
 
@@ -164,49 +162,6 @@ function weather_query_openWeatherMap($key, $lat, $lon, $timestamp) {
 }
 ```
 
-## DarkSky API (Deprecated)
-
-DarkSky was acquired by Apple and is no longer accepting new signups, but existing keys still work.
-
-### Endpoint
-
-```
-https://api.darksky.net/forecast/{key}/{lat},{lon},{timestamp}
-```
-
-### Request
-
-```php
-function weather_query_darkSky($key, $lat, $lon, $timestamp) {
-    $url = "https://api.darksky.net/forecast/$key/$lat,$lon,$timestamp";
-    $url .= "?units=si&exclude=minutely,hourly,daily,alerts,flags";
-
-    $response = file_get_contents($url);
-    return json_decode($response, true);
-}
-```
-
-### Response Structure
-
-```json
-{
-  "darkSky": {
-    "latitude": 37.7749,
-    "longitude": -122.4194,
-    "timezone": "America/Los_Angeles",
-    "currently": {
-      "time": 1705334400,
-      "summary": "Partly Cloudy",
-      "temperature": 12.5,
-      "apparentTemperature": 10.2,
-      "humidity": 0.75,
-      "windSpeed": 4.25,
-      "windBearing": 270
-    }
-  }
-}
-```
-
 ## Database Storage
 
 Weather data is stored in the `weather` table:
@@ -225,7 +180,7 @@ The JSON contains all provider responses for flexibility:
 ```json
 {
   "visualCrossing": { ... },
-  "darkSky": { ... }
+  "openWeatherMap": { ... }
 }
 ```
 
@@ -301,7 +256,6 @@ try {
 |----------|-----------------|
 | VisualCrossing | 1000 calls/day |
 | OpenWeatherMap | 1000 calls/day (historical) |
-| DarkSky | 1000 calls/day |
 
 To avoid hitting limits:
 - Cache weather data (don't re-query)

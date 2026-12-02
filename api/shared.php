@@ -1452,7 +1452,7 @@ class GarminProcess {
     
     /**
      *  Extract and save information from downloaded fit files
-     *  if darkSkyNet key exists, try to download weather
+     *  if a weather provider key exists (visualCrossingKey, openWeatherMapKey), try to download weather
      *  Note that if the updated activity is older than $max_hours, 
      *  the weather won't be uploaded
      *  Note2: fit_mesgs are passed in as php arrays and assume fit parsing was done before
@@ -1486,12 +1486,6 @@ class GarminProcess {
                 }else if( $lat != 0.0 && $lon != 0.0 &&
                     ! $this->ignore_time_threshold( intval($ts), 'ignore_fitextract_hours_threshold', NULL ) ) {
                     $weather = array();
-                    if( isset( $this->api_config['darkSkyKey'] ) ){
-                        $darkSky = $this->weather_query_darkSky( $this->api_config['darkSkyKey'], $lat, $lon, $st, $ts );
-                        if( $darkSky ){
-                            $weather['darkSky'] = $darkSky;
-                        }
-                    }
                     if( isset( $this->api_config['visualCrossingKey'] ) ){
                         $visualCrossing = $this->weather_query_visualCrossing( $this->api_config['visualCrossingKey'], $lat, $lon, $st, $ts );
                         if( $visualCrossing && $this->weather_visualCrossing_has_data( $visualCrossing ) ){
@@ -1576,32 +1570,6 @@ class GarminProcess {
                 $weather['hourly'] = $keep_hourly;
             }
         }
-        return ($weather);
-    }
-
-    function weather_query_darkSky( $key, $lat, $lon, $st, $ts )
-    {
-        $url = sprintf('https://api.darksky.net/forecast/%s/%f,%f,%d?units=si&exclude=minutely,flags,alerts,daily', $key, $lat, $lon, $st);
-        $weather = array();
-
-        $data = $this->get_url_data($url, NULL, NULL );
-        if ($data === false) {
-            $this->status->error('CURL Failed for weather query'); // get_url_data() logged the curl error; $ch isn't defined here (TypeError on PHP 8)
-        } else {
-            $weather = json_decode($data, true);
-            $keep_hourly = array();
-            if (isset($weather['hourly']['data'])) {
-                foreach ($weather['hourly']['data'] as $one) {
-                    $cur = $one['time'];
-                    $inside = ($cur > ($st - 3600.0)) && ($cur < ($ts + 3600.0));
-                    if ($inside) {
-                        array_push($keep_hourly, $one);
-                    }
-                }
-                $weather['hourly']['data'] = $keep_hourly;
-            }
-        }
-
         return ($weather);
     }
 
