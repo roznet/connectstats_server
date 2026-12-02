@@ -532,6 +532,27 @@ def _test_user_id_header(client: ConnectStatsClient, config: Config, suite: Test
                 "notification with userId in a header", f"status={resp.status} rows={rows} logged={logged}")
 
 
+def _test_task_timeout(config: Config, suite: TestSuite, max_wait: int = 40) -> None:
+    """A task that runs too long is stopped and marked finished (dev config: queue_task_timeout 10)."""
+    suite.start_test("stuck queue task stopped")
+    with config.queue_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO tasks (task_command, task_cwd) VALUES ('php -r \"sleep(120);\"; true', '/tmp')")
+        task_id = cursor.lastrowid
+        conn.commit()
+    row = None
+    for _ in range(max_wait):
+        with config.queue_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT exec_status, TIMESTAMPDIFF(SECOND, started_ts, finished_ts) FROM tasks "
+                           "WHERE task_id = %s AND finished_ts IS NOT NULL", (task_id,))
+            row = cursor.fetchone()
+        if row:
+            break
+        time.sleep(1)
+    suite.check(row is not None and row[0] in (124, 137) and row[1] < 25, "stuck queue task stopped", f"row={row}")
+
+
 def _test_health_and_smoke(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:
     cs_dir = os.path.join(api_dir, "connectstats")
 
@@ -751,6 +772,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13b. Health endpoint, smoke account and smoke test, scripts skip the smoke account
     _test_health_and_smoke(client, config, suite, api_dir)
+    _test_task_timeout(config, suite)
 
     # 14. Run schema checks
     test_schema.run(config, suite)
