@@ -35,6 +35,7 @@
  *                            - parse the fit file with fitjson (GarminProcess::fit_activity_summary) and
  *                              extract the first session into the table fitsession
  *                            - if gps coordinate exist fetch weather information
+ *                            - save one row per session in activity_metrics (lib/ActivityMetrics.php)
  */
 
 
@@ -69,6 +70,11 @@ if( isset( $argv[1] ) ){
                         $process->fit_extract( $file_id, [ 'session' => $sessions[0] ] );
                     }else{
                         $process->log( 'INFO', 'no session in fit file for id %d', $file_id );
+                    }
+                    // One row per session for stats over time (designs/health-mcp.md)
+                    $saved = $process->save_activity_metrics( $file_id, $doc );
+                    if( $saved === false ){
+                        $process->log( 'ERROR', 'activity_metrics not saved for id %d', $file_id );
                     }
                 }catch(\Throwable $e ){ // Throwable: PHP 8 TypeErrors are Errors, not Exceptions
                     $process->log( "ERROR", "can't process fit file for id %d. Error: %s", $file_id, $e->getMessage() );
