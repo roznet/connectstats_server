@@ -11,6 +11,7 @@ MAIN_TABLES = [
     "cache_fitfiles", "cache_fitfiles_map",
     "activities", "weather", "fitsession", "fitfiles",
     "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
+    "activity_metrics",
 ]
 
 # Tables in the queue database
@@ -24,6 +25,13 @@ KEY_COLUMNS = {
     "fitfiles": ["file_id", "callbackURL", "summaryId", "activity_id"],
     "users": ["cs_user_id", "userId"],
     "backfills": ["backfill_id", "cs_user_id", "kind", "seq", "start_ts", "end_ts", "status"],
+    "activity_metrics": ["file_id", "session_index", "cs_user_id", "metrics_version", "start_time", "sport",
+                         "hr_source", "training_load", "hr_zones"],
+}
+
+# Keys create_or_alter() can't express, added by ensure_index(): table -> {index name: columns}
+INDEXES = {
+    "activity_metrics": {"PRIMARY": ["file_id", "session_index"], "user_start": ["cs_user_id", "start_time"]},
 }
 
 # Tables that need AUTO_INCREMENT on their primary key
@@ -78,11 +86,11 @@ def run(config: Config, suite: TestSuite) -> None:
             suite.check(_table_exists(cursor, table), f"table '{table}' exists")
 
         # Schema version
-        suite.start_test("schema version >= 10")
+        suite.start_test("schema version >= 13")
         cursor.execute("SELECT MAX(version) AS v FROM `schema`")
         row = cursor.fetchone()
         version = int(row[0]) if row and row[0] else 0
-        suite.check(version >= 10, "schema version >= 10", f"got {version}")
+        suite.check(version >= 13, "schema version >= 13", f"got {version}")
 
         # Key columns
         for table, columns in KEY_COLUMNS.items():
@@ -94,6 +102,19 @@ def run(config: Config, suite: TestSuite) -> None:
                     _column_exists(cursor, table, col),
                     f"{table}.{col} exists",
                 )
+
+        # Composite keys
+        for table, indexes in INDEXES.items():
+            if not _table_exists(cursor, table):
+                continue
+            for name, columns in indexes.items():
+                suite.start_test(f"{table} index {name}")
+                cursor.execute(
+                    "SELECT column_name FROM information_schema.statistics "
+                    "WHERE table_schema = DATABASE() AND table_name = %s AND index_name = %s ORDER BY seq_in_index",
+                    (table, name))
+                got = [r[0] for r in cursor.fetchall()]
+                suite.check(got == columns, f"{table} index {name} on {columns}", f"got {got}")
 
         # AUTO_INCREMENT
         for table, col in AUTO_INCREMENT_TABLES.items():
