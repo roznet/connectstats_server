@@ -123,7 +123,7 @@ The ConnectStats app only uses the Swift API (`FitFile`, `FitMessage`, `FitField
 
 Fallback if the port turns out too large: a Go CLI with the same JSON output.
 
-Done: FitFileParser 2.0.0 (Linux port, 2 Dec) and 2.1.0 (`fitjson activity`, 6 Dec). Details in FitFileParser `designs/linux-port.md`.
+Done: FitFileParser 2.0.0 (Linux port, 2 Dec), 2.1.0 (`fitjson activity`, 6 Dec) and 2.1.1 (`--no-records` keeps one `device_info` per device, 6 Dec; the image pins this release). Details in FitFileParser `designs/linux-port.md`.
 
 **Droplet benchmark (6 Dec 2026)**: connectstats-lon1 (2 AMD vCPU), static x86_64 binary in a container from the prod image, 300 random files from the S3 cache plus the 5 largest (sizes p50 48 KB, max 3.7 MB). Times per file, `fitjson` including process start (2-4 ms) through `shell_exec`:
 
