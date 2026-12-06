@@ -191,6 +191,23 @@ ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && do
      else repeated (timeout, `cannot start`, `unexpected output`) → roll back.
   Roll back = the previous commit (phpFITFileAnalysis is kept one release for that).
 
+- **activity_metrics changed** (schema v11 first, `lib/ActivityMetrics.php`, `save_activity_metrics`):
+  1. The schema applied (any request runs `ensure_schema`): `SELECT MAX(version) FROM schema` is
+     11 or more, and `SHOW INDEX FROM activity_metrics` lists `PRIMARY` (file_id, session_index)
+     and `user_start` (cs_user_id, start_time).
+  2. After 15-30 minutes, new FIT files get rows, by key only (never filter by `ts` or
+     `cs_user_id` alone on a large table):
+     ```sql
+     SELECT COUNT(DISTINCT m.file_id) with_metrics, COUNT(DISTINCT s.file_id) new_sessions
+       FROM (SELECT file_id FROM fitsession ORDER BY file_id DESC LIMIT 500) l
+       JOIN fitsession s ON s.file_id = l.file_id AND s.ts > 'SINCE'
+       LEFT JOIN activity_metrics m ON m.file_id = l.file_id;
+     ```
+     `with_metrics` = `new_sessions` (both come from the same parse).
+  3. No `activity_metrics not saved` in today's task logs (same grep as above, other pattern).
+  The reprocessing of stored files (`reprocess_activity_metrics.php`) is a separate, manual
+  step: dry run first, see designs/health-mcp.md "Stats over time".
+
 Any failure → not deployed: diagnose or roll back. Never report success on a partial check.
 
 ## Track and roll back

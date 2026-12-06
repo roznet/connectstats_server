@@ -44,7 +44,7 @@
  * This script will:
  *   1. Find users who haven't used the app in N days and still have data
  *   2. Delete their FIT files from S3 and their assets rows
- *   3. Delete their activities, weather, fitfiles, fitsession records
+ *   3. Delete their activities, weather, fitfiles, fitsession, activity_metrics records
  *   4. Optionally do the same for orphaned records (NULL cs_user_id)
  *   5. Optionally delete assets left behind by earlier cleanups
  *   6. Run OPTIMIZE TABLE to reclaim disk space
@@ -97,6 +97,12 @@ if ($bucket === NULL) {
 // MySQL 8 caches information_schema sizes for a day by default, which made
 // the before/after report always show 0 MB saved.
 $process->sql->execute_query("SET SESSION information_schema_stats_expiry = 0");
+
+// Per-user data tables. activity_metrics comes with schema v11: skip it until it exists.
+$data_tables = ['activities', 'weather', 'fitfiles', 'fitsession'];
+if ($process->sql->table_exists('activity_metrics')) {
+    $data_tables[] = 'activity_metrics';
+}
 
 $start_time = microtime(true);
 
@@ -172,6 +178,7 @@ function delete_assets($process, $rows) {
  * Delete all data matching a cs_user_id condition (e.g. "IN (1,2,3)" or "IS NULL").
  */
 function delete_user_data($process, $user_condition, &$deleted_counts) {
+    global $data_tables;
     // assets first: they are found through fitfiles
     $assets = $process->sql->query_as_array(
         "SELECT a.asset_id, a.path
@@ -183,7 +190,9 @@ function delete_user_data($process, $user_condition, &$deleted_counts) {
     $deleted_counts['s3_files'] += $deleted['files'];
     $deleted_counts['assets'] += $deleted['rows'];
 
-    foreach (['fitsession', 'weather', 'activities', 'fitfiles'] as $table) {
+    // Same order as before activity_metrics, which goes first; fitfiles last
+    $order = ['activity_metrics', 'fitsession', 'weather', 'activities', 'fitfiles'];
+    foreach (array_intersect($order, $data_tables) as $table) {
         $process->sql->execute_query("DELETE FROM `$table` WHERE cs_user_id $user_condition");
         $deleted_counts[$table] += $process->sql->connection->affected_rows;
     }
@@ -199,7 +208,7 @@ log_msg("Orphan assets: " . ($orphan_assets ? "YES (limit $orphan_limit)" : 'NO'
 log_msg("Skip inactive users: " . ($skip_inactive ? 'YES' : 'NO'));
 echo "\n";
 
-$tables = ['activities', 'weather', 'fitfiles', 'fitsession', 'assets'];
+$tables = array_merge($data_tables, ['assets']);
 $before_sizes = table_sizes($process, $tables);
 
 $inactive_users = [];
@@ -221,7 +230,7 @@ if (!$skip_inactive) {
     // and fitsession have no cs_user_id index, so every batch is a full table scan:
     // only keep the users that still have data.
     $users_with_data = [];
-    foreach (['activities', 'fitfiles', 'weather', 'fitsession'] as $table) {
+    foreach ($data_tables as $table) {
         $rows = $process->sql->query_as_array("SELECT DISTINCT cs_user_id FROM `$table` WHERE cs_user_id IS NOT NULL");
         foreach ($rows as $row) {
             $users_with_data[$row['cs_user_id']] = true;
@@ -237,7 +246,7 @@ if (!$skip_inactive) {
 if ($total_inactive > 0) {
     $user_ids_str = implode(',', array_map(function($u) { return intval($u['cs_user_id']); }, $inactive_users));
     log_msg("Data to delete from inactive users:");
-    foreach (['activities', 'weather', 'fitfiles', 'fitsession'] as $table) {
+    foreach ($data_tables as $table) {
         $row = $process->sql->query_first_row("SELECT COUNT(*) AS cnt FROM `$table` WHERE cs_user_id IN ($user_ids_str)");
         log_msg("  - $table: " . number_format($row['cnt'] ?? 0));
     }
@@ -246,7 +255,7 @@ if ($total_inactive > 0) {
 
 if ($include_orphans) {
     log_msg("Orphaned data (NULL cs_user_id) to delete:");
-    foreach (['activities', 'weather', 'fitfiles', 'fitsession'] as $table) {
+    foreach ($data_tables as $table) {
         $row = $process->sql->query_first_row("SELECT COUNT(*) AS cnt FROM `$table` WHERE cs_user_id IS NULL");
         log_msg("  - $table: " . number_format($row['cnt'] ?? 0));
     }
@@ -267,7 +276,7 @@ if ($dry_run) {
 }
 
 $processed = 0;
-$deleted_counts = ['activities' => 0, 'weather' => 0, 'fitfiles' => 0, 'fitsession' => 0, 'assets' => 0, 's3_files' => 0];
+$deleted_counts = array_fill_keys(array_merge($data_tables, ['assets', 's3_files']), 0);
 
 log_msg("Starting deletion in batches of $batch_size...");
 
@@ -316,11 +325,9 @@ if ($orphan_assets) {
 
 echo "\n";
 log_msg("=== Deletion Summary ===");
-log_msg("Deleted activities: " . number_format($deleted_counts['activities']));
-log_msg("Deleted weather: " . number_format($deleted_counts['weather']));
-log_msg("Deleted fitfiles: " . number_format($deleted_counts['fitfiles']));
-log_msg("Deleted fitsession: " . number_format($deleted_counts['fitsession']));
-log_msg("Deleted assets: " . number_format($deleted_counts['assets']));
+foreach (array_merge($data_tables, ['assets']) as $table) {
+    log_msg("Deleted $table: " . number_format($deleted_counts[$table]));
+}
 log_msg("Deleted S3 files: " . number_format($deleted_counts['s3_files']));
 echo "\n";
 

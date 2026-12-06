@@ -156,7 +156,7 @@ Done: FitFileParser 2.0.0 (Linux port, 2 Dec), 2.1.0 (`fitjson activity`, 6 Dec)
   - Scripts used (run in a throwaway container from the prod image, cache mounted read-only): bench, compare and sub-field follow-up, kept outside the repo.
 - [x] Switch `runfitextract` to `fitjson` (`GarminProcess::fit_activity_summary`: `fitjson activity --no-records -`, data on stdin, no shell, 60 s timeout; the first session goes to `fit_extract`, weather unchanged). Tested in `full` with a real FIT file (7b in testing.md)
 - [ ] Remove `api/phpFITFileAnalysis.php` one release after the switch, once prod imports look right
-- [ ] Reprocess the stored files once (this also fills `activity_metrics`)
+- [ ] Reprocess the stored files once: `reprocess_activity_metrics.php --execute` fills `activity_metrics`, and `--fitsession` also rewrites `fitsession` in the `fitjson` format (one format for the MCP server). Written and tested locally (6 Dec), not run on prod
 
 ## Server design
 
@@ -231,14 +231,18 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 | Climb rate per tour, split totals, time in HR zones per period, HR sensor per activity | `activity_metrics` (from FIT at import) |
 | Best efforts / rolling bests (e.g. best 10 min climb rate, best 20 min HR or pace) | Per-activity best-effort curve, computed at import from the streams and stored in `activity_metrics` |
 
-- [ ] `activity_metrics` table: per activity, filled at import from `fitjson`:
-  - sport and sub-sport
-  - HR sensor (wrist or strap)
-  - training effect, training load
-  - ascent/descent split totals and vertical speeds
-  - time in HR zones
-  - best-effort curve (JSON)
-- [ ] One-time reprocessing of stored FIT files to fill it for past activities (about 8 ms per file)
+- [x] `activity_metrics` table (schema v11, 6 Dec): one row per **session** of a FIT file (multisport legs get one each), key (`file_id`, `session_index`), index (`cs_user_id`, `start_time`). Filled at import by `runfitextract` from the `fitjson activity --no-records` document it already parses; definitions in `api/lib/ActivityMetrics.php` (pure, unit tested in `setup/test_activity_metrics.php`):
+  - sport, sub-sport, profile name, device (creator), local time offset
+  - HR source: `strap` (external ANT+/BLE heart rate device), `wrist` (`whr` listed), `unknown` (HR but neither listed, older devices); external sensors as JSON
+  - totals (time, distance, ascent, HR, power, NP, IF, TSS), so stats don't need to join `activities`
+  - training effect (aerobic, anaerobic), training load (`training_load_peak`)
+  - climb and descent split totals (`ascent_split` / `descent_split`): time, metres, the watch's vertical speed in m/h (time-weighted), plus a summary per `split_type`
+  - session time in HR and power zones (bounds, seconds). Lap, split and set zones are left out: split zones are not in seconds on the fenix 9
+  - strength: active sets and total reps
+  - `metrics_version` (1): bump it when a definition changes, the reprocessing refills older rows
+  - [ ] best-effort curve (JSON): column reserved, NULL in version 1. It needs the records, and import parses without them; compute it in the reprocessing or on first MCP access (full `fitjson` is about 2.5x the cost, output p50 196 KB)
+- [x] One-time reprocessing script, `api/connectstats/reprocess_activity_metrics.php` (dry run by default; `--user`, `--all-users`, default users active in the last 180 days; `--limit`, `--sleep-ms`, `--force`, `--fitsession`). Reaches files through `activities` (indexed on `cs_user_id`), then `fitfiles`/`assets` by key, never filtering `fitfiles`/`fitsession` by user. Resumable: files at the current version are skipped
+- [ ] Run it on prod: dry run first for the counts, then our own account, then active users with `--sleep-ms`. Cost is mostly the S3 reads (parse p50 14 ms on the droplet)
 - [ ] Stats tools: `get_trends(metric, period, group_by)`, `get_bands(metric, window)`, `get_best_efforts(metric, sport, range)`
 - [ ] Don't port the app's stats code (tied to its Objective-C/Swift frameworks). Where results should match the app (best-effort definitions, band widths), write the definitions here and reimplement them
 
@@ -305,8 +309,12 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
 6. [ ] Health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV / resting HR bands. Usable in Claude Code with the fixed token before step 5 is done
 
 **When `fitjson` schema 1 lands**
-7. [ ] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` and remove the PHP parser
+7. [x] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` (PR 10, 6 Dec). Left: remove the PHP parser one release later
 8. [ ] `activity_metrics` and a one-time reprocessing of stored files; then `get_activity_streams`, `get_best_efforts`, split and zone stats
+   - [x] table filled at import, reprocessing script (6 Dec, local; `full` 151/151)
+   - [ ] deploy, run the reprocessing on prod (see "Stats over time")
+   - [ ] MCP tools on it (PR 8 reads `activities` + `fitsession` today): trends of load and training effect, climb rate, zones per period
+   - [ ] best-effort curve
 
 **Before opening to users**
 9. [ ] GDPR: health data is a special category, so it needs explicit opt-in consent. Also a privacy policy update, deletion on deregistration, and a statement of what is shared with the MCP client
@@ -326,3 +334,4 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
 - 2026-11-29: Plan written. Health API spec read. Portal: health approved, not enabled. A sample ski-touring FIT file was parsed with FitFileParser (findings above). Decided to port FitFileParser to Linux (Apple-only code measured: mostly generated, about 560 hand-written lines).
 - 2026-11-29: `fitjson` stays in the FitFileParser repo as a dependency-free executable target. phpFITFileAnalysis is to be retired. The order was rewritten as local work now, deploys after the migration, and `fitjson`-dependent work later.
 - 2026-11-29: Decided on no `garmin_dev` route (health data only exists on the prod account) and a `health_users` allow-list on the prod endpoints. MCP is tested in Claude Code with a fixed token; the OAuth server comes before claude.ai.
+- 2026-12-06: `fitjson` in the image and `runfitextract` switched (PR 10). Then step 8 started: `activity_metrics` (schema v11) filled at import, `reprocess_activity_metrics.php` for stored files. Checked on the private samples (ski tour: 250 m climbed at the watch's 205 m/h, wrist HR, load 146.7; ride: power meter as sensor, TSS 24.8; strength: 12 sets, 136 reps) and gearstest.fit (strap). Best-effort curve deferred (needs records). Not deployed.
