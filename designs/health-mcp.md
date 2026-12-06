@@ -154,7 +154,9 @@ Done: FitFileParser 2.0.0 (Linux port, 2 Dec), 2.1.0 (`fitjson activity`, 6 Dec)
     - sub-fields take the sport's name, as in Garmin's SDK: `total_cycles` is `total_strides` (running, walking), `total_strokes` (cycling, swimming, rowing) or `total_reps` (training, HIIT); `avg_cadence`/`max_cadence` is `avg_running_cadence`, `avg_swimming_cadence` or `avg_paddlesport_cadence` (rowing). Values equal in every case.
   - 101 session fields only in `fitjson`, among them `training_load_peak`, `total_anaerobic_training_effect`, `enhanced_avg_speed`, `end_position_*`, temperatures, `avg_step_length`, respiration rate, `workout_feel`/`workout_rpe`, `min_heart_rate`.
   - Scripts used (run in a throwaway container from the prod image, cache mounted read-only): bench, compare and sub-field follow-up, kept outside the repo.
-- [ ] Switch `runfitextract`, remove `api/phpFITFileAnalysis.php`, and reprocess the stored files once (this also fills `activity_metrics`)
+- [x] Switch `runfitextract` to `fitjson` (`GarminProcess::fit_activity_summary`: `fitjson activity --no-records -`, data on stdin, no shell, 60 s timeout; the first session goes to `fit_extract`, weather unchanged). Tested in `full` with a real FIT file (7b in testing.md)
+- [ ] Remove `api/phpFITFileAnalysis.php` one release after the switch, once prod imports look right
+- [ ] Reprocess the stored files once (this also fills `activity_metrics`)
 
 ## Server design
 
