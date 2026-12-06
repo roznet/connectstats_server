@@ -153,6 +153,68 @@ def _test_notifications_without_token(client: ConnectStatsClient, config: Config
                 "file without token downloaded with live token", f"got {found}")
 
 
+def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> None:
+    """runfitextract with fitjson: a real FIT file (gearstest.fit, served by the mock) gives a
+    fitsession row with its session; the 14-byte header of the step above gives none."""
+    cs_user_id, user_id = _db_query(config, "SELECT cs_user_id, userId FROM tokens WHERE userAccessToken = 'testtoken'")[0]
+    summary_id = "9000000021"
+    suite.start_test("real fit file notification accepted")
+    resp = client.post_json("api/garmin/file", {"file": [{
+        "userId": user_id, "summaryId": summary_id, "fileType": "FIT",
+        "callbackURL": f"http://app/mock/garmin/activity_file.php?id={summary_id}&sample=gearstest&token=callback-token",
+        "startTimeInSeconds": int(time.time()),
+    }]})
+    suite.check(resp.ok, "real fit file notification accepted", f"status={resp.status}")
+
+    _wait_for_caches(config, garmin_dir, suite)
+    found = _wait_for_file(config, suite, garmin_dir, summary_id)
+    suite.start_test("real fit file downloaded")
+    suite.check(bool(found) and bool(found[0][2]) and found[0][1] == cs_user_id, "real fit file downloaded", f"got {found}")
+    if not (found and found[0][2]):
+        return
+    file_id = found[0][0]
+
+    # runcallback runs runfitextract once the file is saved: wait for it, else run it here
+    rows = []
+    for _ in range(10):
+        rows = _db_query(config, "SELECT cs_user_id, json FROM fitsession WHERE file_id = %s", (file_id,))
+        if rows:
+            break
+        time.sleep(1)
+    if not rows:
+        _run_php("runfitextract.php", [str(file_id)], garmin_dir, verbose=suite.verbose)
+        rows = _db_query(config, "SELECT cs_user_id, json FROM fitsession WHERE file_id = %s", (file_id,))
+
+    suite.start_test("fitsession saved for real fit file")
+    suite.check(bool(rows) and rows[0][0] == cs_user_id, "fitsession saved for real fit file", f"got {len(rows)} rows")
+    if not rows:
+        return
+    session = json.loads(rows[0][1])
+
+    # Known values of gearstest.fit (fitjson: FIT names and units, enums as names)
+    expected = {"sport": "cycling", "sub_sport": "gravel_cycling", "start_time": 1646136217, "timestamp": 1646139936}
+    suite.start_test("fitsession: sport and times")
+    got = {k: session.get(k) for k in expected}
+    suite.check(got == expected, "fitsession: sport and times", f"got {got}")
+
+    suite.start_test("fitsession: distance in m, start position in degrees")
+    ok = (abs(session.get("total_distance", 0) - 16866.95) < 0.01
+          and abs(session.get("start_position_lat", 0) - 57.44959) < 1e-4
+          and abs(session.get("start_position_long", 0) + 2.36461) < 1e-4)
+    suite.check(ok, "fitsession: distance in m, start position in degrees",
+                f"distance={session.get('total_distance')}, start=({session.get('start_position_lat')}, {session.get('start_position_long')})")
+
+    suite.start_test("fitsession: fields phpFITFileAnalysis didn't have")
+    suite.check("training_load_peak" in session or "enhanced_avg_speed" in session,
+                "fitsession: fields phpFITFileAnalysis didn't have", f"keys={sorted(session)[:12]}...")
+
+    # The header-only file of the step above has no session: no row, and the run didn't stop
+    header_only = _db_query(config, "SELECT file_id FROM fitfiles WHERE summaryId = '9000000011'")
+    suite.start_test("no fitsession for a file without a session")
+    empty = header_only and not _db_query(config, "SELECT file_id FROM fitsession WHERE file_id = %s", (header_only[0][0],))
+    suite.check(bool(empty), "no fitsession for a file without a session", f"file={header_only}")
+
+
 def _test_deregistration(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     def live_tokens() -> set:
         return set(r[0] for r in _db_query(
@@ -751,6 +813,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 8. Notifications without userAccessToken (format after the OAuth 2.0 migration)
     _test_notifications_without_token(client, config, suite, garmin_dir)
+
+    # 8b. FIT extract with fitjson: a real activity gives its session in fitsession
+    _test_fit_extract(client, config, suite, garmin_dir)
 
     # 9. Deregistration by token and by userId
     _test_deregistration(client, config, suite)

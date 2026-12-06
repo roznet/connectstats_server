@@ -107,7 +107,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (123 tests)
+### `full` — End-to-End Integration (130 tests)
 
 Destructive — resets the database, then:
 1. **Reset**: `GET /api/connectstats/reset` with system auth (requires `serviceKey`)
@@ -117,6 +117,7 @@ Destructive — resets the database, then:
 5. **Validate**: Fetch via `/api/connectstats/search`, verify activity count (24), all summaryIds present, parent/child multi-sport links
 6. **Auth**: Wrong token still rejected after rebuild
 7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade
+7b. **FIT extract**: a file notification whose callback serves a real activity (`docker/dev/mock/garmin/samples/gearstest.fit`, a public FitFileParser sample, via `?sample=gearstest`) is downloaded, `runfitextract` parses it with `fitjson` and `fitsession` holds its first session with known values (sport, times, distance in m, start position in degrees). The 14-byte FIT header the mock serves otherwise gives no row and a logged error
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Queue**: a task that runs too long is stopped and finished
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
@@ -150,6 +151,7 @@ PHP can append HTML error output after valid JSON (e.g., deprecation warnings). 
 
 - `sample-backfill-activities.json`: 24 activities including a multi-sport (parent `4018666911` with 3 children). Timestamp `1557209607` is patched to current time.
 - `sample-file-local.json`: FIT file notification pointing to a local callback URL.
+- `docker/dev/mock/garmin/samples/*.fit`: real FIT files the activity file mock serves with `?sample=<name>` (dev stack only, mounted read-only, not in the image).
 
 ## Gotchas
 
