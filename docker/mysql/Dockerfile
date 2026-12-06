@@ -4,7 +4,7 @@
 # mysql:8.4 from Docker Hub, so a new patch release silently rebuilds this image and the next
 # `up -d` restarts (and upgrades) the database. Bump deliberately, in its own deploy:
 #   docker buildx imagetools inspect mysql:8.4.N   (Digest line)
-FROM mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+FROM mysql:8.4.13.1@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
 
 COPY --chmod=644 connectstats.cnf /etc/mysql/conf.d/connectstats.cnf
 COPY --chmod=644 init/ /docker-entrypoint-initdb.d/
