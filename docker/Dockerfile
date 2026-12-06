@@ -37,6 +37,23 @@ RUN case "${TARGETARCH:-amd64}" in \
     && echo "${SHA}  /usr/local/bin/supercronic" | sha256sum -c - \
     && chmod +x /usr/local/bin/supercronic
 
+# fitjson (github.com/roznet/FitFileParser): FIT file to JSON, a static binary with no
+# runtime dependency. Release assets are the CI builds of the tag; bump version and
+# checksums together (sha256sum of each asset).
+ARG FITJSON_VERSION=2.1.0
+ARG FITJSON_SHA256_AMD64=eb1d9df2ca293577e10badfa8a942741c19d8bc4382272929fc884d2ee25adff
+ARG FITJSON_SHA256_ARM64=6e71ef49aeeb99f7c7e7ce2d7d4c63d40a70dbf9f9442482c604a5fe4301491c
+RUN case "${TARGETARCH:-amd64}" in \
+        amd64) ARCH=x86_64; SHA="${FITJSON_SHA256_AMD64}" ;; \
+        arm64) ARCH=aarch64; SHA="${FITJSON_SHA256_ARM64}" ;; \
+        *) echo "unsupported arch ${TARGETARCH}" && exit 1 ;; \
+    esac \
+    && curl -fsSL -o /usr/local/bin/fitjson \
+        "https://github.com/roznet/FitFileParser/releases/download/${FITJSON_VERSION}/fitjson-linux-${ARCH}" \
+    && echo "${SHA}  /usr/local/bin/fitjson" | sha256sum -c - \
+    && chmod +x /usr/local/bin/fitjson \
+    && fitjson --help > /dev/null
+
 RUN a2enmod rewrite headers remoteip \
     && mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
