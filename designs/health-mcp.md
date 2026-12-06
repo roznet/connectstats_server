@@ -143,7 +143,17 @@ Done: FitFileParser 2.0.0 (Linux port, 2 Dec), 2.1.0 (`fitjson activity`, 6 Dec)
 - Import uses `fitjson activity --no-records`: a few KB of summaries, a few ms to start the process, microseconds for `json_decode`, all far below the PHP parser's cost.
 - MCP can pass the document without records almost as is. Streams always need choosing and downsampling in the MCP server, because full records (about 150 KB for a 93 min tour, MB for 12 h) are too large for a tool answer. Cache the `fitjson` output per file, compressed.
 
-- [ ] Run both parsers side by side on a sample of stored files and compare the `session` values (expect differences in names and scale)
+- [x] Run both parsers side by side on a sample of stored files and compare the `session` values (expect differences in names and scale). Done 6 Dec on the droplet, 300 random files from the S3 cache, fitjson 2.1.1:
+  - No failure on either side, and **no value disagreement**: every difference is a convention or a field PHP doesn't know.
+  - Weather inputs identical: `start_position_lat`/`_long` on all 195 files that have one, `timestamp` and `start_time` on all 300. Same field names, so the weather code doesn't change.
+  - 50 numeric fields present in both are equal on every file (distance, times, HR, power, calories, training effect, ascent, positions...).
+  - Conventions in `fitjson` (what reads `fitsession` must expect):
+    - units are FIT's: `total_distance` in m and speeds in m/s, where PHP's metric mode gives km and km/h; positions unrounded (PHP: 5 decimals);
+    - enums are names (`sport: "running"`), PHP gives numbers (`1`);
+    - array fields are whole arrays (`time_in_hr_zone`, power phase and position), where PHP keeps the first element or a partial array;
+    - sub-fields take the sport's name, as in Garmin's SDK: `total_cycles` is `total_strides` (running, walking), `total_strokes` (cycling, swimming, rowing) or `total_reps` (training, HIIT); `avg_cadence`/`max_cadence` is `avg_running_cadence`, `avg_swimming_cadence` or `avg_paddlesport_cadence` (rowing). Values equal in every case.
+  - 101 session fields only in `fitjson`, among them `training_load_peak`, `total_anaerobic_training_effect`, `enhanced_avg_speed`, `end_position_*`, temperatures, `avg_step_length`, respiration rate, `workout_feel`/`workout_rpe`, `min_heart_rate`.
+  - Scripts used (run in a throwaway container from the prod image, cache mounted read-only): bench, compare and sub-field follow-up, kept outside the repo.
 - [ ] Switch `runfitextract`, remove `api/phpFITFileAnalysis.php`, and reprocess the stored files once (this also fills `activity_metrics`)
 
 ## Server design
