@@ -160,6 +160,43 @@ CREATE TABLE fitsession (
 );
 ```
 
+### activity_metrics
+
+One compact row per session of a FIT file, for stats over time (schema v11). Filled at import by
+`runfitextract` and for stored files by `api/connectstats/reprocess_activity_metrics.php`. Column
+definitions and the meaning of each value are in `api/lib/ActivityMetrics.php` (`COLUMNS`); see
+designs/health-mcp.md, "Stats over time".
+
+```sql
+CREATE TABLE activity_metrics (
+    file_id BIGINT(20) UNSIGNED NOT NULL,
+    session_index SMALLINT UNSIGNED NOT NULL DEFAULT 0,  -- multisport: one row per leg
+    cs_user_id BIGINT(20) UNSIGNED,
+    metrics_version SMALLINT UNSIGNED,  -- ActivityMetrics::VERSION that wrote the row
+    start_time BIGINT(20) UNSIGNED,     -- session start, UTC epoch seconds
+    local_offset_s INT,
+    sport VARCHAR(48), sub_sport VARCHAR(48), sport_name VARCHAR(64), device VARCHAR(64),
+    hr_source VARCHAR(16),              -- strap | wrist | unknown | NULL (no HR)
+    sensors TEXT,                       -- JSON, external ANT+/BLE devices
+    duration_s, elapsed_s, distance_m, ascent_m, descent_m DECIMAL,
+    avg_hr, max_hr, avg_power, normalized_power SMALLINT UNSIGNED,
+    intensity_factor, training_stress_score, aerobic_te, anaerobic_te, training_load DECIMAL,
+    climb_split_time_s, climb_split_m DECIMAL, climb_split_rate_mh SMALLINT,
+    descent_split_time_s, descent_split_m DECIMAL, descent_split_rate_mh SMALLINT,
+    splits TEXT, hr_zones TEXT, power_zones TEXT,   -- JSON
+    active_sets SMALLINT UNSIGNED, total_reps INT UNSIGNED,
+    best_efforts MEDIUMTEXT,            -- NULL in version 1
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (file_id, session_index),
+    INDEX user_start (cs_user_id, start_time)
+);
+```
+
+The keys are added by `sql_helper::ensure_index()`, since `create_or_alter()` only knows
+single-column definitions. Rows are written with one prepared `INSERT ... ON DUPLICATE KEY UPDATE`
+(`GarminProcess::save_activity_metrics()`), because `insert_or_update()` writes NULL as `''`,
+which strict mode rejects for DECIMAL columns.
+
 ### weather
 
 Stores weather data for activities.
@@ -386,6 +423,7 @@ users (1) ─────────────── (N) tokens
                                     │              │
                                     │              ├── (1) assets / assets_s3 (NOTE: assets_s3 schema identical to assets in code)
                                     │              ├── (1) fitsession
+                                    │              ├── (N) activity_metrics (one per session)
                                     │              └── (1) weather
                                     │
                                     └────────────── (N) cache_activities_map

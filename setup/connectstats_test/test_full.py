@@ -153,9 +153,10 @@ def _test_notifications_without_token(client: ConnectStatsClient, config: Config
                 "file without token downloaded with live token", f"got {found}")
 
 
-def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> None:
+def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> int | None:
     """runfitextract with fitjson: a real FIT file (gearstest.fit, served by the mock) gives a
-    fitsession row with its session; the 14-byte header of the step above gives none."""
+    fitsession row with its session; the 14-byte header of the step above gives none.
+    Returns the file_id of gearstest.fit, or None if it wasn't downloaded."""
     cs_user_id, user_id = _db_query(config, "SELECT cs_user_id, userId FROM tokens WHERE userAccessToken = 'testtoken'")[0]
     summary_id = "9000000021"
     suite.start_test("real fit file notification accepted")
@@ -171,7 +172,7 @@ def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSui
     suite.start_test("real fit file downloaded")
     suite.check(bool(found) and bool(found[0][2]) and found[0][1] == cs_user_id, "real fit file downloaded", f"got {found}")
     if not (found and found[0][2]):
-        return
+        return None
     file_id = found[0][0]
 
     # runcallback runs runfitextract once the file is saved: wait for it, else run it here
@@ -188,7 +189,7 @@ def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSui
     suite.start_test("fitsession saved for real fit file")
     suite.check(bool(rows) and rows[0][0] == cs_user_id, "fitsession saved for real fit file", f"got {len(rows)} rows")
     if not rows:
-        return
+        return file_id
     session = json.loads(rows[0][1])
 
     # Known values of gearstest.fit (fitjson: FIT names and units, enums as names)
@@ -213,6 +214,94 @@ def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSui
     suite.start_test("no fitsession for a file without a session")
     empty = header_only and not _db_query(config, "SELECT file_id FROM fitsession WHERE file_id = %s", (header_only[0][0],))
     suite.check(bool(empty), "no fitsession for a file without a session", f"file={header_only}")
+    return file_id
+
+
+METRICS_COLUMNS = ("cs_user_id", "metrics_version", "start_time", "sport", "sub_sport", "sport_name", "device",
+                   "hr_source", "sensors", "duration_s", "distance_m", "ascent_m", "avg_hr", "aerobic_te",
+                   "anaerobic_te", "training_load", "hr_zones", "power_zones", "climb_split_m", "best_efforts")
+
+
+def _metrics_rows(config: Config, file_id: int) -> list[dict]:
+    rows = _db_query(config, f"SELECT session_index, {', '.join(METRICS_COLUMNS)} FROM activity_metrics "
+                             "WHERE file_id = %s ORDER BY session_index", (file_id,))
+    return [dict(zip(("session_index",) + METRICS_COLUMNS, r)) for r in rows]
+
+
+def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_id: int | None) -> None:
+    """activity_metrics: filled by runfitextract for gearstest.fit (Edge 530 with an ANT+ chest
+    strap), then refilled by reprocess_activity_metrics.php once deleted."""
+    suite.start_test("ActivityMetrics unit tests (setup/test_activity_metrics.php)")
+    suite.check(_run_php("test_activity_metrics.php", [], SETUP_DIR, verbose=suite.verbose),
+                "ActivityMetrics unit tests (setup/test_activity_metrics.php)")
+
+    suite.start_test("activity_metrics: file to check")
+    suite.check(file_id is not None, "activity_metrics: file to check", "gearstest.fit not downloaded")
+    if file_id is None:
+        return
+    cs_user_id = _db_query(config, "SELECT cs_user_id FROM fitfiles WHERE file_id = %s", (file_id,))[0][0]
+
+    rows = []
+    for _ in range(10):
+        rows = _metrics_rows(config, file_id)
+        if rows:
+            break
+        time.sleep(1)
+    suite.start_test("activity_metrics saved at import")
+    suite.check(len(rows) == 1 and rows[0]["session_index"] == 0 and rows[0]["cs_user_id"] == cs_user_id,
+                "activity_metrics saved at import", f"got {rows}")
+    if not rows:
+        return
+    row = rows[0]
+
+    # Known values of gearstest.fit
+    expected = {"metrics_version": 1, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
+                "sport_name": "GRAVEL", "device": "edge_530", "hr_source": "strap", "avg_hr": 143, "ascent_m": 238,
+                "aerobic_te": 2.8, "anaerobic_te": 0.3, "training_load": 58.7}
+    got = {k: (float(row[k]) if k in ("ascent_m", "aerobic_te", "anaerobic_te", "training_load") and row[k] is not None else row[k])
+           for k in expected}
+    suite.start_test("activity_metrics: sport, device, strap, training effect and load")
+    suite.check(got == expected, "activity_metrics: sport, device, strap, training effect and load", f"got {got}")
+
+    suite.start_test("activity_metrics: duration, distance and HR zones in seconds")
+    zones = json.loads(row["hr_zones"] or "{}")
+    ok = (abs(float(row["duration_s"]) - 3665.2) < 0.1 and abs(float(row["distance_m"]) - 16867.0) < 0.1
+          and zones.get("bounds") == [104, 124, 145, 166, 186, 207]
+          and abs(sum(zones.get("seconds", [])) - 3665.2) < 1)
+    suite.check(ok, "activity_metrics: duration, distance and HR zones in seconds",
+                f"duration={row['duration_s']}, distance={row['distance_m']}, zones={zones}")
+
+    suite.start_test("activity_metrics: external sensors, nothing that isn't there")
+    sensors = json.loads(row["sensors"] or "[]")
+    ok = ({"type": "heart_rate", "manufacturer": "garmin", "product": "hrm_dual"} in sensors and len(sensors) == 4
+          and row["power_zones"] is None and row["climb_split_m"] is None and row["best_efforts"] is None)
+    suite.check(ok, "activity_metrics: external sensors, nothing that isn't there", f"sensors={sensors}")
+
+    # Reprocessing reaches files through activities: link one to this file for the test
+    _db_execute(config, "INSERT INTO activities (cs_user_id, file_id, startTimeInSeconds, summaryId) "
+                        "VALUES (%s, %s, 1646136217, 'metrics-test')", (cs_user_id, file_id))
+    connectstats_dir = os.path.join(api_dir, "connectstats")
+    script = "reprocess_activity_metrics.php"
+    try:
+        _db_execute(config, "DELETE FROM activity_metrics WHERE file_id = %s", (file_id,))
+        _run_php(script, [f"--user={cs_user_id}"], connectstats_dir, verbose=suite.verbose)
+        suite.start_test("reprocess without --execute writes nothing")
+        suite.check(not _metrics_rows(config, file_id), "reprocess without --execute writes nothing")
+
+        ran = _run_php(script, ["--execute", f"--user={cs_user_id}"], connectstats_dir, verbose=suite.verbose)
+        again = _metrics_rows(config, file_id)
+        suite.start_test("reprocess refills activity_metrics")
+        suite.check(ran and again == rows, "reprocess refills activity_metrics",
+                    f"ran={ran}, got {again[0] if again else None}")
+
+        # A row from an older version is refilled; a current one is left alone
+        _db_execute(config, "UPDATE activity_metrics SET metrics_version = 0, training_load = NULL WHERE file_id = %s", (file_id,))
+        _run_php(script, ["--execute", f"--user={cs_user_id}"], connectstats_dir, verbose=suite.verbose)
+        again = _metrics_rows(config, file_id)
+        suite.start_test("reprocess refills rows of an older version")
+        suite.check(again == rows, "reprocess refills rows of an older version", f"got {again[0] if again else None}")
+    finally:
+        _db_execute(config, "DELETE FROM activities WHERE summaryId = 'metrics-test'")
 
 
 def _test_deregistration(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
@@ -815,7 +904,10 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     _test_notifications_without_token(client, config, suite, garmin_dir)
 
     # 8b. FIT extract with fitjson: a real activity gives its session in fitsession
-    _test_fit_extract(client, config, suite, garmin_dir)
+    fit_file_id = _test_fit_extract(client, config, suite, garmin_dir)
+
+    # 8c. activity_metrics at import, and the reprocessing script
+    _test_activity_metrics(config, suite, api_dir, fit_file_id)
 
     # 9. Deregistration by token and by userId
     _test_deregistration(client, config, suite)

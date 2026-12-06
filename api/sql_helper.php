@@ -568,6 +568,26 @@ class sql_helper {
 		$res = $this->query_first_row( $query );
 		return( $res[ $countfield ] );
 	}
+    /**
+     *  Add an index (or the primary key, $name 'PRIMARY') to an existing table if it has no
+     *  index of that name. create_or_alter() only knows single-column definitions, so
+     *  composite keys go through here. Returns true when it added the index.
+     */
+    function ensure_index( $table, $name, $columns, $unique = false ){
+        $query = sprintf( "SHOW INDEX FROM `%s` WHERE Key_name = '%s'", $table, $this->connection->real_escape_string( $name ) );
+        $existing = $this->query_as_array( $query );
+        if( count( $existing ) > 0 ){
+            return false;
+        }
+        $cols = join( ',', array_map( function( $c ){ return "`$c`"; }, $columns ) );
+        if( $name == 'PRIMARY' ){
+            $query = sprintf( 'ALTER TABLE `%s` ADD PRIMARY KEY (%s)', $table, $cols );
+        }else{
+            $query = sprintf( 'ALTER TABLE `%s` ADD %s `%s` (%s)', $table, $unique ? 'UNIQUE INDEX' : 'INDEX', $name, $cols );
+        }
+        return $this->execute_query( $query );
+    }
+
 	function table_exists( $table ){
         $rv = false;
 		$query = sprintf( "SHOW TABLE STATUS like '%s'", $table );

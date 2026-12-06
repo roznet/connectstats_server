@@ -79,6 +79,7 @@ include_once( 'sql_helper.php');
 include_once( 'S3.php' );
 include_once( 'lib/Auth.php' );
 include_once( 'lib/GarminOAuth2.php' );
+include_once( 'lib/ActivityMetrics.php' );
 
 class garmin_sql extends sql_helper{
 	function __construct() {
@@ -455,7 +456,7 @@ class GarminProcess {
                 'usage', 'users', 'users_usage', 'tokens',
                 'cache_activities', 'cache_activities_map',
                 'cache_fitfiles', 'cache_fitfiles_map',
-                'activities', 'weather', 'fitsession', 'fitfiles',
+                'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics',
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
                 // dynamic tables
                 'notifications', 'notifications_devices', 'notifications_activities',
@@ -489,7 +490,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 10;
+        $schema_version = 11;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -621,6 +622,13 @@ class GarminProcess {
                 'data' => 'MEDIUMBLOB',
                 'created_ts' => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
             ),
+            // One row per session of a FIT file, for stats over time (v11, lib/ActivityMetrics.php)
+            'activity_metrics' => ActivityMetrics::COLUMNS,
+        );
+        // Composite keys create_or_alter() can't express: [table, name, columns]
+        $indexes = array(
+            array( 'activity_metrics', 'PRIMARY', array( 'file_id', 'session_index' ) ),
+            array( 'activity_metrics', 'user_start', array( 'cs_user_id', 'start_time' ) ),
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -636,6 +644,9 @@ class GarminProcess {
         if( $create ){
             foreach( $schema as $table => $defs ){
                 $this->sql->create_or_alter( $table, $defs );
+            }
+            foreach( $indexes as list( $table, $name, $columns ) ){
+                $this->sql->ensure_index( $table, $name, $columns );
             }
             $this->sql->insert_or_update('schema', array( 'version' => $schema_version ) );
         }
@@ -1481,6 +1492,58 @@ class GarminProcess {
             throw new \RuntimeException( 'fitjson: unexpected output' );
         }
         return $doc;
+    }
+
+    /**
+     *  Save the activity_metrics rows of a FIT file, one per session (lib/ActivityMetrics.php).
+     *  $doc is the `fitjson activity` document. $cs_user_id is looked up in fitfiles when NULL.
+     *  Rows of sessions the file no longer has are removed, so running it again is safe.
+     *  Returns the number of rows saved, or false on a database error.
+     */
+    function save_activity_metrics( $file_id, array $doc, $cs_user_id = NULL ){
+        $file_id = intval( $file_id );
+        if( $cs_user_id === NULL ){
+            $user = $this->sql->query_first_row( sprintf( 'SELECT cs_user_id FROM fitfiles WHERE file_id = %d', $file_id ) );
+            if( ! isset( $user['cs_user_id'] ) ){
+                return 0;
+            }
+            $cs_user_id = $user['cs_user_id'];
+        }
+        $this->ensure_schema();
+
+        $rows = ActivityMetrics::from_fit( $doc );
+        $columns = array_values( array_diff( array_keys( ActivityMetrics::COLUMNS ), array( 'ts' ) ) );
+        $updates = array_map( function( $c ){ return "`$c` = VALUES(`$c`)"; },
+                              array_diff( $columns, array( 'file_id', 'session_index' ) ) );
+        $query = sprintf( 'INSERT INTO `activity_metrics` (%s) VALUES (%s) ON DUPLICATE KEY UPDATE %s',
+                          join( ',', array_map( function( $c ){ return "`$c`"; }, $columns ) ),
+                          join( ',', array_fill( 0, count( $columns ), '?' ) ),
+                          join( ',', $updates ) );
+        $saved = 0;
+        foreach( $rows as $row ){
+            $row['file_id'] = $file_id;
+            $row['cs_user_id'] = intval( $cs_user_id );
+            // Bound as strings, NULL as NULL (insert_or_update would write '' and strict mode rejects it for DECIMAL)
+            $values = array_map( function( $c ) use ( $row ){
+                $v = $row[$c] ?? null;
+                return $v === null ? null : strval( $v );
+            }, $columns );
+            $stmt = $this->sql->connection->prepare( $query );
+            if( ! $stmt ){
+                $this->log( 'ERROR', 'activity_metrics prepare failed for file %d: %s', $file_id, $this->sql->connection->error );
+                return false;
+            }
+            $stmt->bind_param( str_repeat( 's', count( $values ) ), ...$values );
+            if( ! $stmt->execute() ){
+                $this->log( 'ERROR', 'activity_metrics save failed for file %d: %s', $file_id, $stmt->error );
+                $stmt->close();
+                return false;
+            }
+            $stmt->close();
+            $saved += 1;
+        }
+        $this->sql->execute_query( sprintf( 'DELETE FROM `activity_metrics` WHERE file_id = %d AND session_index >= %d', $file_id, count( $rows ) ) );
+        return $saved;
     }
 
     /**
