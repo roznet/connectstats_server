@@ -166,6 +166,31 @@ ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && do
     `error_fitfiles`, `error_users` (list them with `information_schema.tables` if new ones
     appear).
 
+- **FIT parsing changed** (`runfitextract.php`, `fit_activity_summary`, the `fitjson` version
+  in `docker/Dockerfile`): Garmin files arrive all the time (2,100-2,600 extract tasks a day),
+  so check real ones, not just the smoke test.
+  1. The binary runs in the new worker, on a cached file (read-only):
+     ```bash
+     ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker sh -c "f=\$(ls -t /var/www/tmp/s3_cache/assets/users/*/fit/*.fit | head -1); fitjson activity --no-records \$f | head -c 200"'
+     ```
+  2. After 15-30 minutes, new `fitsession` rows are in the fitjson format (`sport` is a name,
+     `"cycling"`, where phpFITFileAnalysis stored a number) and roughly match the new FIT files
+     (the weather and fitsession step only runs for activities under 24 h old and active users):
+     ```sql
+     SELECT COUNT(*) new_sessions, SUM(JSON_TYPE(JSON_EXTRACT(json, '$.sport')) = 'STRING') fitjson_format
+       FROM (SELECT ts, json FROM fitsession ORDER BY file_id DESC LIMIT 500) s WHERE ts > 'SINCE';
+     SELECT COUNT(*) new_fit FROM (SELECT ts FROM fitfiles ORDER BY file_id DESC LIMIT 500) f WHERE ts > 'SINCE';
+     ```
+     `fitjson_format` = `new_sessions`, and `new_sessions` > 0.
+  3. Extract errors in today's task logs stay at the usual level (baseline with
+     phpFITFileAnalysis, 4-6 Dec 2026: 1-3 a day, `array - float` TypeErrors):
+     ```bash
+     ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker sh -c "grep -h \"can.t process fit file\" /var/www/log/\$(date +%Y%m%d)/task_*.log | sed -E \"s/.*Error: //\" | cut -c1-80 | sort | uniq -c | sort -rn | head"'
+     ```
+     A few `no messages decoded` / `not a FIT file` for broken uploads is fine; anything
+     else repeated (timeout, `cannot start`, `unexpected output`) → roll back.
+  Roll back = the previous commit (phpFITFileAnalysis is kept one release for that).
+
 Any failure → not deployed: diagnose or roll back. Never report success on a partial check.
 
 ## Track and roll back

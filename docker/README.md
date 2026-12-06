@@ -8,6 +8,8 @@ Three containers, defined in `docker-compose.yml` at the repo root:
 | `worker` | same image | Owns the queue: runs `queuectl.php start` every `QUEUE_CHECK_INTERVAL` seconds and scheduled jobs via `supercronic` (`CRONTAB`). Graceful stop on `docker compose stop worker` |
 | `db` | `docker/mysql/Dockerfile` (MySQL 8.4) | Settings in `docker/mysql/connectstats.cnf`; first-run init creates the databases and the app user from `.env` |
 
+The image also carries `fitjson` (`/usr/local/bin/fitjson`, static binary from a [FitFileParser](https://github.com/roznet/FitFileParser) release, version and checksums pinned in the Dockerfile): FIT file to JSON, see `designs/health-mcp.md`.
+
 Code lives at `/var/www/html/prod` and runtime dirs at `/var/www/{log,tmp,bugs,state,data}`, the same paths as the old droplet, so `task_cwd` values in replicated `queue.tasks` rows keep working.
 
 ## Configuration
