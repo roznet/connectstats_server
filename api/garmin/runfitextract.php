@@ -32,13 +32,13 @@
  *       Arg: file_id should be a file_id from the table fitfiles, for which the asset was downloaded
  *
  *       Description: if the corresponding asset from the file_id is a fit file:
- *                            - parse the fit file and extract the session into the table fit_session
+ *                            - parse the fit file with fitjson (GarminProcess::fit_activity_summary) and
+ *                              extract the first session into the table fitsession
  *                            - if gps coordinate exist fetch weather information
  */
 
 
 include_once( "../shared.php" );
-include_once( "../phpFITFileAnalysis.php" );
 
 $process = new GarminProcess();
 
@@ -61,9 +61,16 @@ if( isset( $argv[1] ) ){
 
             if( strlen( $data ) ){
                 try {
-                    $fit = new adriangibbons\phpFITFileAnalysis( $data, array( 'input_is_data' => true ) );
-                    $process->fit_extract( $file_id, $fit->data_mesgs );
-                }catch(\Throwable $e ){ // Throwable: PHP 8 TypeErrors from the parser are Errors, not Exceptions
+                    // fitjson (FitFileParser); phpFITFileAnalysis is kept one release for rollback
+                    $doc = $process->fit_activity_summary( $data );
+                    $sessions = $doc['messages']['session'] ?? [];
+                    if( count( $sessions ) > 0 ){
+                        // multisport files have one session per leg: the first one, as before
+                        $process->fit_extract( $file_id, [ 'session' => $sessions[0] ] );
+                    }else{
+                        $process->log( 'INFO', 'no session in fit file for id %d', $file_id );
+                    }
+                }catch(\Throwable $e ){ // Throwable: PHP 8 TypeErrors are Errors, not Exceptions
                     $process->log( "ERROR", "can't process fit file for id %d. Error: %s", $file_id, $e->getMessage() );
                 }
             }

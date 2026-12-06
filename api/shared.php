@@ -1449,14 +1449,50 @@ class GarminProcess {
         }
         return false;
     }
-    
+
+    /**
+     *  Parse FIT data with fitjson (github.com/roznet/FitFileParser, a static binary in the
+     *  image at /usr/local/bin/fitjson; config 'fitjson_path' overrides it).
+     *  Runs `fitjson activity --no-records -` with the data on stdin, no shell, under a timeout.
+     *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
+     *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON).
+     */
+    function fit_activity_summary( string $data, int $timeout_seconds = 60 ){
+        $binary = $this->api_config['fitjson_path'] ?? '/usr/local/bin/fitjson';
+        $command = [ 'timeout', strval( $timeout_seconds ), $binary, 'activity', '--no-records', '-' ];
+        $pipes = [];
+        $proc = proc_open( $command, [ 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'] ], $pipes );
+        if( ! is_resource( $proc ) ){
+            throw new \RuntimeException( "cannot start $binary" );
+        }
+        // fitjson reads all of stdin before writing anything, so writing then reading can't deadlock
+        fwrite( $pipes[0], $data );
+        fclose( $pipes[0] );
+        $output = stream_get_contents( $pipes[1] );
+        $errors = stream_get_contents( $pipes[2] );
+        fclose( $pipes[1] );
+        fclose( $pipes[2] );
+        $status = proc_close( $proc );
+        if( $status != 0 ){
+            throw new \RuntimeException( sprintf( 'fitjson exit %d: %s', $status, trim( $errors ) ) );
+        }
+        $doc = json_decode( $output, true );
+        if( ! is_array( $doc ) || ( $doc['schema'] ?? null ) !== 1 ){
+            throw new \RuntimeException( 'fitjson: unexpected output' );
+        }
+        return $doc;
+    }
+
     /**
      *  Extract and save information from downloaded fit files
      *  if a weather provider key exists (visualCrossingKey, openWeatherMapKey), try to download weather
-     *  Note that if the updated activity is older than $max_hours, 
+     *  Note that if the updated activity is older than $max_hours,
      *  the weather won't be uploaded
      *  Note2: fit_mesgs are passed in as php arrays and assume fit parsing was done before
-     *         so that this library does not need to include the fit library
+     *         so that this library does not need to include the fit library.
+     *         $fit_mesgs['session'] is one session as field => value: since 6 Dec 2026 the first
+     *         session of `fitjson activity` (FIT units and names, see designs/health-mcp.md),
+     *         before that phpFITFileAnalysis's data_mesgs.
      */
     function fit_extract( $file_id, $fit_mesgs ){
         // First see if we have correct file_id

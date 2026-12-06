@@ -112,23 +112,51 @@ Where the Apple-only code is (measured):
 
 The ConnectStats app only uses the Swift API (`FitFile`, `FitMessage`, `FitFieldValue`); nothing outside the package references the Objective-C target. If that API is unchanged, the app doesn't change.
 
-- [ ] **Golden tests first**: dump every message and field (as `fitjson` would) for a set of files with today's macOS build: the app's test samples, the benchmark files, and a ski tour. The port must give identical output on macOS and Linux
-- [ ] Generator emits C (`const char *`) instead of Objective-C; regenerate
-- [ ] `.m` → `.c` for the SDK core; `FitInterpretMesg` / `FitDevDataParser` in C or Swift
-- [ ] Coordinate type under `#if canImport(CoreLocation)`
-- [ ] Linux job in CI (Docker `swift:` image) next to macOS; check the benchmarks hold up
-- [ ] Build a static binary (`swift build --swift-sdk` for static Linux / musl) and copy it into the PHP image, so no Swift runtime is needed in prod
-- [ ] Update the FIT SDK profile (unknown product 5134, unnamed fields above)
-- [ ] Fix the scale on `training_load_peak` in `.generic`
+- [x] **Golden tests first**: dump every message and field (as `fitjson` would) for a set of files with today's macOS build: the app's test samples, the benchmark files, and a ski tour. The port must give identical output on macOS and Linux
+- [x] Generator emits C (`const char *`) instead of Objective-C; regenerate
+- [x] `.m` → `.c` for the SDK core; `FitInterpretMesg` / `FitDevDataParser` in C or Swift
+- [x] Coordinate type under `#if canImport(CoreLocation)`
+- [x] Linux job in CI (Docker `swift:` image) next to macOS; check the benchmarks hold up
+- [x] Build a static binary (`swift build --swift-sdk` for static Linux / musl) and copy it into the PHP image, so no Swift runtime is needed in prod. Built by CI; the image downloads the release asset (`docker/Dockerfile`)
+- [x] Update the FIT SDK profile (unknown product 5134, now `fenix9`). The unnamed fields above (`session_field_num_106/196`...) are still unnamed
+- [x] Fix the scale on `training_load_peak` in `.generic`
 
 Fallback if the port turns out too large: a Go CLI with the same JSON output.
+
+Done: FitFileParser 2.0.0 (Linux port, 2 Dec), 2.1.0 (`fitjson activity`, 6 Dec) and 2.1.1 (`--no-records` keeps one `device_info` per device, 6 Dec; the image pins this release). Details in FitFileParser `designs/linux-port.md`.
+
+**Droplet benchmark (6 Dec 2026)**: connectstats-lon1 (2 AMD vCPU), static x86_64 binary in a container from the prod image, 300 random files from the S3 cache plus the 5 largest (sizes p50 48 KB, max 3.7 MB). Times per file, `fitjson` including process start (2-4 ms) through `shell_exec`:
+
+| | p50 | p90 | p99 | max | total |
+|---|---:|---:|---:|---:|---:|
+| phpFITFileAnalysis (as `runfitextract`) | 15.9 ms | 100 ms | 648 ms | 1226 ms | 15.1 s |
+| `fitjson activity --no-records` | 14.2 ms | 66 ms | 340 ms | 1024 ms | 11.6 s |
+| `json_decode` of that | 0.4 ms | 1.6 ms | 16 ms | 54 ms | 0.4 s |
+| `fitjson activity` (full) | 34 ms | 179 ms | 1050 ms | 1816 ms | 27.4 s |
+
+- Every file parsed with both, every one has a session.
+- Under 100 KB (193 files) PHP is a little faster (8 vs 10 ms median); above, `fitjson` is 1.7 to 2.5 times faster (100-500 KB: 61 vs 36 ms; over 500 KB: 360 vs 145 ms).
+- Output without records: p50 18 KB, p90 89 KB, but 28 of 305 files are over 100 KB and up to 6 MB. Almost all of it is `device_info`: Edge 840/850/1040/1050, fenix 8 and FR570 repeat every sensor's status every few seconds (up to 17,443 messages). That file is also the one where `fitjson` is slower than PHP (1024 vs 746 ms). Long `split` lists (900 climb splits) are the other large case, and legitimate.
+- Full output: p50 196 KB, p90 1 MB, max 10 MB.
 
 **Decision (2026-11-29): `fitjson` replaces phpFITFileAnalysis in `runfitextract`** once the Linux binary exists. Today it's only used to fill `fitsession` (session plus weather), and nothing serves `fitsession` to the app, so its JSON field names can change without breaking a client. The JSON round trip costs little:
 - Import uses `fitjson activity --no-records`: a few KB of summaries, a few ms to start the process, microseconds for `json_decode`, all far below the PHP parser's cost.
 - MCP can pass the document without records almost as is. Streams always need choosing and downsampling in the MCP server, because full records (about 150 KB for a 93 min tour, MB for 12 h) are too large for a tool answer. Cache the `fitjson` output per file, compressed.
 
-- [ ] Run both parsers side by side on a sample of stored files and compare the `session` values (expect differences in names and scale)
-- [ ] Switch `runfitextract`, remove `api/phpFITFileAnalysis.php`, and reprocess the stored files once (this also fills `activity_metrics`)
+- [x] Run both parsers side by side on a sample of stored files and compare the `session` values (expect differences in names and scale). Done 6 Dec on the droplet, 300 random files from the S3 cache, fitjson 2.1.1:
+  - No failure on either side, and **no value disagreement**: every difference is a convention or a field PHP doesn't know.
+  - Weather inputs identical: `start_position_lat`/`_long` on all 195 files that have one, `timestamp` and `start_time` on all 300. Same field names, so the weather code doesn't change.
+  - 50 numeric fields present in both are equal on every file (distance, times, HR, power, calories, training effect, ascent, positions...).
+  - Conventions in `fitjson` (what reads `fitsession` must expect):
+    - units are FIT's: `total_distance` in m and speeds in m/s, where PHP's metric mode gives km and km/h; positions unrounded (PHP: 5 decimals);
+    - enums are names (`sport: "running"`), PHP gives numbers (`1`);
+    - array fields are whole arrays (`time_in_hr_zone`, power phase and position), where PHP keeps the first element or a partial array;
+    - sub-fields take the sport's name, as in Garmin's SDK: `total_cycles` is `total_strides` (running, walking), `total_strokes` (cycling, swimming, rowing) or `total_reps` (training, HIIT); `avg_cadence`/`max_cadence` is `avg_running_cadence`, `avg_swimming_cadence` or `avg_paddlesport_cadence` (rowing). Values equal in every case.
+  - 101 session fields only in `fitjson`, among them `training_load_peak`, `total_anaerobic_training_effect`, `enhanced_avg_speed`, `end_position_*`, temperatures, `avg_step_length`, respiration rate, `workout_feel`/`workout_rpe`, `min_heart_rate`.
+  - Scripts used (run in a throwaway container from the prod image, cache mounted read-only): bench, compare and sub-field follow-up, kept outside the repo.
+- [x] Switch `runfitextract` to `fitjson` (`GarminProcess::fit_activity_summary`: `fitjson activity --no-records -`, data on stdin, no shell, 60 s timeout; the first session goes to `fit_extract`, weather unchanged). Tested in `full` with a real FIT file (7b in testing.md)
+- [ ] Remove `api/phpFITFileAnalysis.php` one release after the switch, once prod imports look right
+- [ ] Reprocess the stored files once (this also fills `activity_metrics`)
 
 ## Server design
 
