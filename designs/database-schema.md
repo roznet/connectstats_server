@@ -261,15 +261,17 @@ CREATE TABLE users_usage (
 
 ### notifications_devices
 
-Registered devices for push notifications.
-NOTE: This table uses `device_token` as primary key.
+Registered devices for push notifications (see [notifications](notifications.md)).
+NOTE: This table uses `device_token` as primary key. Set `enabled = 0` when APNs answers that the token is dead.
 
 ```sql
 CREATE TABLE notifications_devices (
     device_token VARCHAR(128) PRIMARY KEY,
     cs_user_id BIGINT(20) UNSIGNED,
     enabled INT,                   -- 1=active, 0=disabled
-    push_type INT,                 -- Type of push notification
+    push_type INT,                 -- 0 none, 1 alert + background fetch, 2 alert only
+    environment VARCHAR(16),       -- v11: 'sandbox' (debug builds) or 'production'; NULL = production
+    units VARCHAR(16),             -- v11: 'metric' or 'imperial' for the push text; NULL = metric
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX (cs_user_id)
@@ -285,17 +287,17 @@ CREATE TABLE notifications (
     notification_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     device_token VARCHAR(128),
     cs_user_id BIGINT(20) UNSIGNED,
-    status INT,                    -- HTTP status from APNS or internal status
-    apnid VARCHAR(128),            -- APNS response ID
+    status INT,                    -- HTTP status from APNs, 0 when the request failed
+    apnid VARCHAR(128),            -- apns-id response header
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    received_ts TIMESTAMP          -- Timestamp when APNS confirmed receipt
+    received_ts TIMESTAMP NULL     -- never set (APNs gives no delivery receipt)
 );
 ```
 
 ### notifications_activities
 
-Links notifications to activities.
+One row per pushed activity, so an activity is pushed at most once. `notification_id = 0` is a claim taken just before pushing, deleted if no device accepted the push.
 
 ```sql
 CREATE TABLE notifications_activities (

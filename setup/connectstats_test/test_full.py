@@ -666,6 +666,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     api_dir = os.path.join(PROJECT_ROOT, "api")
     garmin_dir = os.path.join(api_dir, "garmin")
 
+    # 0. Push notification unit tests (no database, no network)
+    suite.start_test("notification unit tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_notifications.php")],
+                            capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "notification unit tests", result.stdout[-2000:] + result.stderr[-500:])
+
     # 1. Reset database
     suite.start_test("reset database")
     resp = client.get("api/connectstats/reset", system=True)

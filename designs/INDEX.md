@@ -43,7 +43,7 @@ Weather API integrations.
 → Full doc: weather-integration.md
 
 ### notifications
-Push notification system (APNS).
+Push per new activity through APNs, sent once the FIT file is in, with type, distance and time.
 → Full doc: notifications.md
 
 ### backfill
