@@ -415,23 +415,23 @@ Returns status of the cache processing, checking for old activities, fitfiles, u
 
 ### Register Device
 
-**Endpoint:** `POST /api/notifications/register`
+**Endpoint:** `GET /api/notifications/register`
 
-Registers a device for push notifications.
+Registers or updates a device for push notifications. `validateuser` accepts the same `notification_*` parameters, and the app sends them on every sync. See [notifications](notifications.md#device-registration).
 
 **Parameters:**
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | token_id | int | Yes | User token ID |
-| device_token | string | Yes | APNS device token |
-| enabled | int | No | 1=enabled, 0=disabled |
+| notification_enabled | int | Yes | 1 enabled, 0 disabled |
+| notification_device_token | string | No | APNs device token (hex); empty means disabled |
+| notification_push_type | int | No | 0 none, 1 new activities, 2 alert only |
+| notification_environment | string | No | `sandbox` or `production` (default) |
+| notification_units | string | No | `metric` (default) or `imperial`, for the push text |
 
-**Response:**
+**Response:** the stored row, for example
 ```json
-{
-  "status": "registered",
-  "device_id": 123
-}
+{ "cs_user_id": 12, "device_token": "A1B2...", "push_type": 1, "enabled": 1, "environment": "sandbox", "units": "metric" }
 ```
 
 ---

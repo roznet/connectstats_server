@@ -110,6 +110,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 ### `full` — End-to-End Integration (130 tests)
 
 Destructive — resets the database, then:
+0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
 1. **Reset**: `GET /api/connectstats/reset` with system auth (requires `serviceKey`)
 2. **Register**: 2 test users via `/api/connectstats/user_register`
 3. **Upload**: POST `sample-backfill-activities.json` (24 activities) and `sample-file-local.json` to Garmin webhook endpoints
