@@ -2,7 +2,7 @@
 
 > Garmin retires OAuth 1.0 on **31 Dec 2026**. This is the tracking doc: update the checklists as work lands. Rewritten 2026-11-02; replaces the February plan, which moved every app install to Bearer tokens.
 
-**Status (2026-12-02):** **ready to tell Garmin the migration is complete** (owner sends the email; decided 2 Dec not to wait). OAuth 2.0 login on for everyone since 1 Dec (`garmin_login` = `oauth2`): app 10.0 uses it for new logins, older versions still use OAuth 1.0. **4,793 Garmin users have OAuth 2.0 credentials** and downloads use Bearer. Logs reviewed 2 Dec (1 Dec 19:49 to 2 Dec 21:15 UTC): 6 OAuth 2.0 logins all OK, no new OAuth 1.0 login, no refresh failures, 6,015 webhooks all 200. Left: the email, a check of the new-format activity and file webhooks around 23 Dec, then close the issue; January cleanup.
+**Status (2026-12-08):** **ready to tell Garmin the migration is complete** (owner sends the email; decided 2 Dec not to wait). OAuth 2.0 login on for everyone since 1 Dec (`garmin_login` = `oauth2`): app 10.0 uses it for new logins, older versions still use OAuth 1.0. **4,799 Garmin users have OAuth 2.0 credentials** and downloads use Bearer. Last check 8 Dec (2 Dec 21:15 to 8 Dec 21:05 UTC): 23 OAuth 2.0 logins, all with credentials; 1 OAuth 1.0 login (7 Dec, new user, old build on iOS 15), exchanged 8 Dec; no refresh failures, refresh job OK every day; webhooks since the ~6 Dec app restart all 200 (7,590 activities, 5,449 files), no 5xx. Left: the email, a check of the new-format activity and file webhooks around 23 Dec, then close the issue; January cleanup.
 
 ## Decisions
 
@@ -89,6 +89,7 @@ Revised 2026-11-21 (the 2 Nov proposal slipped by about 3 weeks). Hard limit: OA
 | Done 24 Nov | Test OAuth 2.0 login in the app on own account (`garmin_login_test_ips`): works, token row with `server_token_hash` and no OAuth 1.0 secret. Again from the simulator on 1 Dec |
 | Done 1 Dec | Setting on for everyone (`garmin_login` = `oauth2`, test IPs removed); exchange re-run: 33 of 34 new OAuth 1.0 logins exchanged |
 | Done 2 Dec | Last exchange check (dry run): 106 tokens left, matching the 101 dead + 5 failed of 1 Dec; no new OAuth 1.0 login, so no run needed |
+| Done 8 Dec | Last check before telling Garmin: one new OAuth 1.0 login since 2 Dec (7 Dec, old app build on iOS 15), exchanged; everything else clean |
 | Now (from 2 Dec) | Tell Garmin the migration is complete: from then on OAuth 1.0 can't connect new users (old app versions can't log in; signed-in users keep working) |
 | ~23 Dec | 30 days after the 22 Nov exchange: check that real activity and file webhooks without `userAccessToken` arrive and link to their users (`activities` / `fitfiles` with `cs_user_id`, FIT files downloaded), then close the issue |
 | January | Old-format webhooks should have stopped (the 1 Dec exchanges reach 30 days on 31 Dec); remove what's no longer needed (see Cleanup) |
@@ -200,6 +201,7 @@ Versions without this only have OAuth 1.0 login. They keep working for anyone si
 - [x] Full run (22 Nov 19:08–19:41 UTC): 4,663 exchanged, 101 dead, 5 failed with 401 "Invalid signature" (the same 5 stale tokens as in the deregistration), 0 × 429. **4,762 Garmin users now have OAuth 2.0 credentials** (4,805 token rows marked). 113 live tokens not exchanged, 105 of them belong to users whose other token was. First 25 FIT files of active users after the run all downloaded with Bearer, no error rows
 - [x] Re-run 1 Dec after `garmin_login` went on: 33 exchanged (the OAuth 1.0 logins since 22 Nov but one dead), 101 dead and 5 failed retried, 0 × 429. 4,793 Garmin users with OAuth 2.0 credentials. 113 live tokens not exchanged, only 8 of them for a user without OAuth 2.0 credentials (the 5 "Invalid signature" and 3 dead). **The first attempt stopped on `--max-dead` (100)**: the 101 known dead tokens sit together at the head of the list (oldest first), so it hit the limit before reaching the new logins, changing nothing. Re-runs need `--max-dead=1000`, or record dead tokens so they're skipped
 - [x] Last run: not needed, the 2 Dec dry run found nothing new (106 left, same count as the dead and failed). If an OAuth 1.0 login still appears before Garmin closes it: `php exchange_oauth2_tokens.php --execute --max-dead=1000`
+- [x] 8 Dec check: dry run found 108 tokens for 105 users (106 on 2 Dec). One was a new OAuth 1.0 login (token 33392, 7 Dec 21:47 UTC, `ConnectStats/3 CFNetwork/1335.0.3.4 Darwin/21.6.0`, an app build before 10.0 on iOS 15.6+), exchanged with `--execute --cs-user-id=32158`: 200, credentials stored. Old builds can log in with OAuth 1.0 until Garmin is told the migration is complete
 - [ ] Around 23 Dec: confirm new-format activity and file webhooks on real Garmin. So far only seen on the mock, plus real deregistration webhooks with `userId` only
 
 ## Cleanup (January 2027)
