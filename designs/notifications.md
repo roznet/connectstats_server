@@ -105,7 +105,7 @@ See [database-schema](database-schema.md#notification-tables). `environment` and
 ## Testing
 
 - `php setup/test_notifications.php`: unit tests of `api/lib/Apns.php` (signature, token reuse, headers, dead tokens, texts, payload). No database or network; `test.py full` runs it first.
-- The database rules (ready, fallback, claims, coalescing, disabling dead tokens) were checked against a local MySQL and a mock APNs (`php -S`) when written; there is no automated test of them in `full` yet.
+- `php setup/test_notifications_db.php [-v]`: integration tests of the database rules against a mock APNs (`setup/mock/apns.php`, served by `php -S` on localhost). It covers registration (environment, units), no push on the summary alone, one push per device once the FIT is in (production and sandbox hosts, headers, text, imperial units), no repeat, the coalesced fallback, skipping old activities, multisport legs, transitions and inactive users, 410 disabling a device, a 500 releasing the claim, a 200-activity backfill sending nothing, one JWT across pushes, and the `ready` and delayed `fallback` tasks queued for a new activity. It needs `config.php` on the include path, only touches its own rows (cs_user_id 990001-990003, activity_id 99000000+) and overrides the `apn_*` config in memory, so it never reaches Apple. `test.py full` runs it after the reset.
 
 ## Not done
 
