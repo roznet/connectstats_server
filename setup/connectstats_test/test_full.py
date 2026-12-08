@@ -678,6 +678,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     suite.check(resp.ok, "reset database", f"status={resp.status}")
     client.clear_token_cache()
 
+    # 1b. Push notification integration tests: database + mock APNs, own rows only
+    suite.start_test("notification integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_notifications_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "notification integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
     # 2. Register test users
     suite.start_test("register user 1")
     resp = client.get("api/connectstats/user_register?userAccessToken=testtoken&userAccessTokenSecret=testsecret")
