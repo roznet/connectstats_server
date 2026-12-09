@@ -160,9 +160,13 @@ Downloads the FIT file for a specific activity.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | token_id | int | Yes | Token ID |
-| activity_id | int | Yes | Activity ID to get file for |
+| activity_id | int | One of | Activity ID to get file for |
+| file_id | int | One of | `fitfiles.file_id` |
+| summary_id | int | One of | Garmin summaryId of the file |
 
-**Headers:** OAuth 1.0 Authorization header required
+**Headers:** OAuth 1.0 or Bearer Authorization header required
+
+Every form returns only the caller's own files (`fitfiles.cs_user_id` / `activities.cs_user_id`); a `file_id` or `summary_id` of another user returns an empty body.
 
 **Response:**
 - Content-Type: `application/octet-stream`
@@ -181,9 +185,11 @@ Retrieves JSON data (weather or FIT session info) for an activity.
 |------|------|----------|-------------|
 | token_id | int | Yes | Token ID |
 | activity_id | int | Yes | Activity ID |
-| table | string | Yes | Data type: "weather" or "fitsession" |
+| table | string | Yes | Data type: "weather", "fitsession" or "all" |
 
-**Headers:** OAuth 1.0 Authorization header required
+`file_id` instead of `activity_id` reads the rows of that file, only if they belong to the caller.
+
+**Headers:** OAuth 1.0 or Bearer Authorization header required
 
 **Response (weather):**
 ```json
@@ -221,7 +227,10 @@ Retrieves JSON data (weather or FIT session info) for an activity.
 
 ## Garmin Webhook Receivers
 
-These endpoints receive POST requests from Garmin Health API. They are not authenticated via OAuth but receive data pushed by Garmin.
+These endpoints receive POST requests from Garmin Health API. Garmin does not sign them. Two protections:
+
+- **Webhook key.** With `garmin_webhook_secret` in `config.php`, the push URLs registered in the Garmin developer portal end with `?k=<secret>` and a post without it gets 403 (`GarminProcess::authenticate_garmin_webhook()`). Without the setting every post is accepted, so the code deploys before the portal changes.
+- **callbackURL origin.** A file's `callbackURL` is fetched with the user's Garmin credentials, so it is only fetched when its `scheme://host[:port]` is in `garmin_callback_origins` (default `https://apis.garmin.com`, `https://healthapi.garmin.com`). Others are recorded in `error_assets` and skipped.
 
 ### Activities Callback
 

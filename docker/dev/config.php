@@ -23,6 +23,8 @@ $api_config = array(
 
     // Mock of Garmin's user id endpoint, served by the app container (docker/dev/mock).
     'url_user_id' => 'http://app/mock/garmin/user_id.php',
+    // callbackURLs in the tests point at the Garmin mock
+    'garmin_callback_origins' => array( 'http://app', 'https://apis.garmin.com', 'https://healthapi.garmin.com' ),
     'url_user_registration' => 'http://app/mock/garmin/user_registration.php',
 
     // Garmin OAuth 2.0, mocked (docker/dev/mock/garmin/oauth2.php). Login on, as after the conversion.

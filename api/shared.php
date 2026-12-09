@@ -339,6 +339,18 @@ class Paging {
         return sprintf('file_id = %d', $this->file_id );
     }
 
+    /**
+     *  For a user's request: the SQL condition restricting rows to that user, as
+     *  ` AND <column> = <cs_user_id>`. Empty for the system token, which may read anything.
+     *  A user whose token has no cs_user_id gets `= 0`, which matches nothing.
+     */
+    function owner_condition( $column ){
+        if( $this->token_id == Paging::SYSTEM_TOKEN ){
+            return '';
+        }
+        return sprintf( ' AND %s = %d', $column, $this->cs_user_id ?? 0 );
+    }
+
     function file_paging() {
         return sprintf( 'LIMIT %d', $this->limit );
     }
@@ -1632,6 +1644,45 @@ class GarminProcess {
         }
     }
 
+    /**
+     *  True if a callbackURL from a webhook may be fetched with the user's Garmin credentials:
+     *  its scheme://host[:port] must be in 'garmin_callback_origins' (default: Garmin's API hosts
+     *  over https). The local Docker config adds the Garmin mock.
+     */
+    function is_garmin_callback_url( $url ){
+        $origins = $this->api_config['garmin_callback_origins'] ?? array( 'https://apis.garmin.com', 'https://healthapi.garmin.com' );
+        // Strict on purpose: parse_url and curl disagree on odd URLs (backslash, userinfo,
+        // control characters), so the origin is read with a regex that leaves no room for either
+        if( ! is_string( $url ) || preg_match( '/[\x00-\x20\x7f\\\\]/', $url )
+            || ! preg_match( '#^([A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9.-]+(?::[0-9]{1,5})?)(?:[/?]|$)#', $url, $m ) ){
+            return false;
+        }
+        return in_array( strtolower( $m[1] ), array_map( 'strtolower', $origins ), true );
+    }
+
+    /**
+     *  Garmin webhooks (activities, file, deregistration) carry no signature. When
+     *  'garmin_webhook_secret' is configured, the push URLs registered in the Garmin portal end
+     *  with `?k=<secret>` and any post without it is refused (403). Not configured: accepted, so
+     *  this can be deployed before the portal is changed.
+     */
+    function authenticate_garmin_webhook(){
+        if( $this->garmin_webhook_key_valid( $_GET['k'] ?? NULL ) ){
+            return true;
+        }
+        error_log( sprintf( 'garmin webhook refused: bad or missing key from %s for %s', $_SERVER['REMOTE_ADDR'] ?? '?', $_SERVER['SCRIPT_NAME'] ?? '?' ) );
+        http_response_code( 403 );
+        die;
+    }
+
+    function garmin_webhook_key_valid( $given ){
+        $secret = (string)( $this->api_config['garmin_webhook_secret'] ?? '' );
+        if( $secret === '' ){
+            return true;
+        }
+        return is_string( $given ) && hash_equals( $secret, $given );
+    }
+
     function file_path_for_file_row( $row ){
         if( isset( $row['fileType'] ) ){
             $fileType = strtolower( $row['fileType'] );
@@ -1715,9 +1766,13 @@ class GarminProcess {
             }
             
             $callback_url = $row[ 'callbackURL' ];
-            $callback_info = parse_url( $callback_url );
-            $get_params = array();
-            parse_str( $callback_info['query'], $get_params );
+            // The URL comes from the webhook body: only fetch it from Garmin, since the request
+            // carries the user's Garmin credentials
+            if( ! $this->is_garmin_callback_url( $callback_url ) ){
+                $this->status->error( sprintf( 'callbackURL host not allowed: %s', substr( (string)$callback_url, 0, 200 ) ) );
+                $this->status->record( $this->sql, array( 'cbid' => $cbid, 'table' => $table ) );
+                return;
+            }
 
             $user = $this->user_info_for_notification( $row );
             if( ! $user ){
@@ -2585,10 +2640,19 @@ class GarminProcess {
     }
     
     function query_file( $paging ){
+        // file_id and summary_id name any user's file: a user's request is limited to their own
+        // (fitfiles.cs_user_id), the system token reads any
         if( $paging->direct_file_query() ){
-            $query = sprintf( "SELECT file_id,path,data FROM assets WHERE %s", $paging->file_where() );
+            $owner = $paging->owner_condition( 'fitfiles.cs_user_id' );
+            if( $owner ){
+                $query = sprintf( "SELECT assets.file_id,path,data FROM assets, fitfiles WHERE assets.file_id = fitfiles.file_id AND assets.tablename = 'fitfiles' AND assets.file_id = %d%s",
+                                  $paging->file_id, $owner );
+            }else{
+                $query = sprintf( "SELECT file_id,path,data FROM assets WHERE %s", $paging->file_where() );
+            }
         }else if ($paging->summary_file_query() ){
-            $query = sprintf( "SELECT fitfiles.file_id,data,path FROM fitfiles, assets WHERE fitfiles.asset_id = assets.asset_id AND fitfiles.summaryId = '%d'", $paging->summary_id );
+            $query = sprintf( "SELECT fitfiles.file_id,data,path FROM fitfiles, assets WHERE fitfiles.asset_id = assets.asset_id AND fitfiles.summaryId = '%d'%s",
+                              $paging->summary_id, $paging->owner_condition( 'fitfiles.cs_user_id' ) );
         }else{
             $query = sprintf( "SELECT activity_id,data,path FROM activities, assets WHERE activities.file_id = assets.file_id AND %s %s", $paging->activities_where(), $paging->activities_paging() );
         }
@@ -2641,7 +2705,8 @@ class GarminProcess {
     function query_json( $tables, $paging ){
 
         if( $paging->direct_file_query() ){
-            $query = sprintf( "SELECT file_id,`json` FROM %%s WHERE %s %s", $paging->file_where(), $paging->file_paging() );
+            // fitsession and weather both carry cs_user_id: a user only reads their own rows
+            $query = sprintf( "SELECT file_id,`json` FROM %%s WHERE %s%s %s", $paging->file_where(), $paging->owner_condition( 'cs_user_id' ), $paging->file_paging() );
         } else {
             $query = sprintf( "SELECT activity_id,jsontable.`json` FROM activities, %%s jsontable WHERE activities.file_id = jsontable.file_id AND activities.activity_id = COALESCE(parent_activity_id,activity_id) AND %s ORDER BY activities.startTimeInSeconds DESC %s", $paging->activities_where(),$paging->activities_paging() );
         }
