@@ -64,6 +64,15 @@ $api_config = array(
     //'url_oauth2_token' => '', 'url_oauth2_exchange' => '', 'url_oauth2_user_id' => '',
     //'url_oauth2_user_permissions' => '', 'url_oauth2_user_registration' => '',
 
+    // Garmin webhooks (api/garmin/activities, file, deregistration) are not signed by Garmin.
+    // With a secret here, the push URLs registered in the Garmin developer portal must end with
+    // ?k=<secret> (e.g. https://connectstats.app/prod/api/garmin/file?k=...), else 403.
+    // Deploy with it empty first, change the portal, then set it. Make one: openssl rand -hex 32
+    //'garmin_webhook_secret' => '',
+    // callbackURLs from webhooks are only fetched (with the user's Garmin credentials) from
+    // these scheme://host[:port]. Default: https://apis.garmin.com and https://healthapi.garmin.com
+    //'garmin_callback_origins' => array( 'https://apis.garmin.com', 'https://healthapi.garmin.com' ),
+
     // OPTIONAL Config
     // Days without using the app after which FIT files are no longer downloaded (default 180)
     //'active_user_days' => 180,

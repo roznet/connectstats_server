@@ -205,10 +205,9 @@ See [oauth2-migration](oauth2-migration.md) for the plan and status. In code:
 ### Implemented
 
 - **HMAC-SHA1 signatures**: Requests cannot be forged without the secret
-- **Nonce**: Prevents replay attacks
-- **Timestamp**: Limits replay window (though not strictly enforced)
+- **Nonce and timestamp**: part of the signature
 - **Per-user secrets**: Compromise of one user doesn't affect others
-- **User isolation**: All queries filtered by `cs_user_id`
+- **User isolation**: user requests are filtered by `cs_user_id`, including `file_id` / `summary_id` lookups (`Paging::owner_condition()`)
 
 ### Recommendations for Enhancement
 
