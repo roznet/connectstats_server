@@ -66,7 +66,8 @@ $api_config = array(
 
     // Garmin webhooks (api/garmin/activities, file, deregistration) are not signed by Garmin.
     // With a secret here, the push URLs registered in the Garmin developer portal must end with
-    // ?k=<secret> (e.g. https://connectstats.app/prod/api/garmin/file?k=...), else 403.
+    // /<secret> (e.g. https://connectstats.app/prod/api/garmin/file/<secret>), else 403. The portal
+    // drops query strings; .htaccess turns the last segment into ?k=<secret>. Letters and digits only.
     // Deploy with it empty first, change the portal, then set it. Make one: openssl rand -hex 32
     //'garmin_webhook_secret' => '',
     // callbackURLs from webhooks are only fetched (with the user's Garmin credentials) from
