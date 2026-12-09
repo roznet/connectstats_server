@@ -17,8 +17,7 @@ api/
 │   ├── validateuser.php   # Validate user token
 │   ├── search.php         # Query activities list
 │   ├── file.php           # Download FIT files
-│   ├── json.php           # Get weather/session JSON
-│   └── sync.php           # Maintenance/backup script (system authenticated)
+│   └── json.php           # Get weather/session JSON
 ├── garmin/                # Garmin webhook receivers and internal queue processors
 │   ├── activities.php     # Activity callback (webhook receiver)
 │   ├── file.php           # FIT file callback (webhook receiver)

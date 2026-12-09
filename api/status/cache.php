@@ -165,6 +165,11 @@ class CacheCheck {
 
 
 
+// Command line (check_status.sh runs it in the worker), or a system-signed request
+if( ! ( PHP_SAPI == 'cli' && isset( $argv[0] ) ) ){
+    ( new GarminProcess() )->authenticate_system_call();
+}
+
 $checker = new CacheCheck();
 $rv = $checker->run_checks();
 
