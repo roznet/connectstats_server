@@ -215,6 +215,44 @@ def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSui
     suite.check(bool(empty), "no fitsession for a file without a session", f"file={header_only}")
 
 
+def _test_file_access(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
+    """file_id and summary_id name any user's file: another user must get nothing for them.
+    Uses user 1's real FIT file from _test_fit_extract."""
+    owner = _db_query(config, "SELECT token_id FROM tokens WHERE userAccessToken = 'testtoken'")
+    other = _db_query(config, "SELECT token_id FROM tokens WHERE userAccessToken = 'testtoken2'")
+    found = _db_query(config, "SELECT file_id, summaryId FROM fitfiles WHERE summaryId = '9000000021' AND asset_id IS NOT NULL")
+    suite.start_test("access control setup")
+    suite.check(bool(owner and other and found), "access control setup", f"owner={owner} other={other} file={found}")
+    if not (owner and other and found):
+        return
+    owner_id, other_id = owner[0][0], other[0][0]
+    file_id, summary_id = found[0]
+
+    for name, query in (("file_id", f"file_id={file_id}"), ("summary_id", f"summary_id={summary_id}")):
+        suite.start_test(f"owner downloads own file by {name}")
+        resp = client.get(f"api/connectstats/file?token_id={owner_id}&{query}", token_id=owner_id)
+        suite.check(resp.ok and len(resp.body) > 100, f"owner downloads own file by {name}", f"status={resp.status} bytes={len(resp.body)}")
+        suite.start_test(f"other user gets nothing for a file_id that is not theirs ({name})")
+        resp = client.get(f"api/connectstats/file?token_id={other_id}&{query}", token_id=other_id)
+        suite.check(len(resp.body) == 0, f"other user gets nothing for a file_id that is not theirs ({name})",
+                    f"status={resp.status} bytes={len(resp.body)}")
+
+    suite.start_test("owner reads own fitsession by file_id")
+    resp = client.get(f"api/connectstats/json?token_id={owner_id}&table=fitsession&file_id={file_id}", token_id=owner_id)
+    suite.check(resp.ok and len((resp.json_data or {}).get("fitsession", [])) == 1, "owner reads own fitsession by file_id",
+                f"status={resp.status} body={resp.body[:100]!r}")
+    suite.start_test("other user reads no fitsession or weather by file_id")
+    resp = client.get(f"api/connectstats/json?token_id={other_id}&table=all&file_id={file_id}", token_id=other_id)
+    data = resp.json_data or {}
+    suite.check(resp.ok and data.get("fitsession") == [] and data.get("weather") == [],
+                "other user reads no fitsession or weather by file_id", f"status={resp.status} body={resp.body[:100]!r}")
+
+    # callbackURL from the webhook body is only fetched from allowed origins
+    suite.start_test("callbackURL allowlist and webhook key (php)")
+    ok = _run_php("test_security.php", [], SETUP_DIR, verbose=suite.verbose)
+    suite.check(ok, "callbackURL allowlist and webhook key (php)")
+
+
 def _test_deregistration(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     def live_tokens() -> set:
         return set(r[0] for r in _db_query(
@@ -816,6 +854,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 8b. FIT extract with fitjson: a real activity gives its session in fitsession
     _test_fit_extract(client, config, suite, garmin_dir)
+
+    # 8c. A user can't read another user's files by file_id or summary_id
+    _test_file_access(client, config, suite)
 
     # 9. Deregistration by token and by userId
     _test_deregistration(client, config, suite)
