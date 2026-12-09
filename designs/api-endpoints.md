@@ -229,7 +229,7 @@ Retrieves JSON data (weather or FIT session info) for an activity.
 
 These endpoints receive POST requests from Garmin Health API. Garmin does not sign them. Two protections:
 
-- **Webhook key.** With `garmin_webhook_secret` in `config.php`, the push URLs registered in the Garmin developer portal end with `?k=<secret>` and a post without it gets 403 (`GarminProcess::authenticate_garmin_webhook()`). Without the setting every post is accepted, so the code deploys before the portal changes.
+- **Webhook key.** With `garmin_webhook_secret` in `config.php`, the push URLs registered in the Garmin developer portal end with `/<secret>` (e.g. `/api/garmin/file/<secret>`; the portal drops query strings, so `.htaccess` rewrites the last segment to `?k=<secret>`, letters and digits only) and a post without it gets 403 (`GarminProcess::authenticate_garmin_webhook()`). Without the setting every post is accepted, so the code deploys before the portal changes.
 - **callbackURL origin.** A file's `callbackURL` is fetched with the user's Garmin credentials, so it is only fetched when its `scheme://host[:port]` is in `garmin_callback_origins` (default `https://apis.garmin.com`, `https://healthapi.garmin.com`). Others are recorded in `error_assets` and skipped.
 
 ### Activities Callback

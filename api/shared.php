@@ -1673,8 +1673,9 @@ class GarminProcess {
     /**
      *  Garmin webhooks (activities, file, deregistration) carry no signature. When
      *  'garmin_webhook_secret' is configured, the push URLs registered in the Garmin portal end
-     *  with `?k=<secret>` and any post without it is refused (403). Not configured: accepted, so
-     *  this can be deployed before the portal is changed.
+     *  with `/<secret>` (rewritten to `?k=<secret>` by .htaccess, as the portal drops query
+     *  strings) and any post without it is refused (403). Not configured: accepted, so this can
+     *  be deployed before the portal is changed.
      */
     function authenticate_garmin_webhook(){
         if( $this->garmin_webhook_key_valid( $_GET['k'] ?? NULL ) ){

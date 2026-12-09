@@ -108,8 +108,10 @@ def _test_notifications_without_token(client: ConnectStatsClient, config: Config
         activity["summaryId"] = activity["summaryId"].replace("401866", "901866")
         if "parentSummaryId" in activity:
             activity["parentSummaryId"] = activity["parentSummaryId"].replace("401866", "901866")
+    # Through the push URL form with the webhook key as last path segment (.htaccess); the dev
+    # config sets no garmin_webhook_secret, so any key is accepted: this checks the routing
     suite.start_test("multi sport without token accepted")
-    resp = client.post_json("api/garmin/activities", multi)
+    resp = client.post_json("api/garmin/activities/0123456789abcdef", multi)
     suite.check(resp.ok, "multi sport without token accepted", f"status={resp.status}")
 
     # File with the token parameter Garmin adds to the callback URL
