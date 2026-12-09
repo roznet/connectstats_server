@@ -27,6 +27,11 @@
 
 include_once( dirname( __DIR__, 1 ) ) . '/api/sql_helper.php';
 
+/** HTML-escape a value from a bug report: everything in a report was typed or sent by anyone */
+function h( $value ){
+    return htmlspecialchars( (string)$value, ENT_QUOTES );
+}
+
 class BugReport {
 
     function __construct(){
@@ -53,12 +58,16 @@ class BugReport {
 
     function email_link($row){
         $url = $this->email_url( $row );
-        return sprintf( '<a href="?reply=%d">%s</a>', $row['id'], $row['email'] );
+        return sprintf( '<a href="?reply=%d">%s</a>', $row['id'], h( $row['email'] ) );
     }
 
+    /** The report's zip, or '' if its stored name would leave the bug data directory */
     function file_path_for_row( $row ){
-        $fn = sprintf( '%s/%s', $this->bug_data_directory, $row['filename']);
-        return $fn;
+        $name = (string)( $row['filename'] ?? '' );
+        if( $name === '' || strpos( $name, '..' ) !== false || substr( $name, 0, 1 ) == '/' || ! preg_match( '#^[A-Za-z0-9_./-]+$#', $name ) ){
+            return '';
+        }
+        return sprintf( '%s/%s', $this->bug_data_directory, $name );
     }
 
     function pretty_file_size( $size ){
@@ -186,17 +195,17 @@ class BugReport {
         print '</td></tr><tr><td><h4>Email</h4></td><td>';
         print $this->email_link($row);
         if( isset( $row['replied'] ) ){
-            printf( ' replied %s', $row['replied'] );
+            printf( ' replied %s', h( $row['replied'] ) );
         }
         $fn = $this->file_path_for_row( $row );
         print '</td></tr><tr><td><h4>System</h4></td><td>';
-        print implode( ' ', array( $row['systemName'], $row['systemVersion'], $row['platformString'] ) );
+        print h( implode( ' ', array( $row['systemName'], $row['systemVersion'], $row['platformString'] ) ) );
         print '</td></tr><tr><td><h4>linked errors</h4></td><td>';
         printf ('<a href="list?commonid=%d">%d reports</a>', $row['commonid'], $other['n'] );
-        printf( '</td></tr><tr><td><h4>File</h4></td><td><a href="export?id=%d&zip">%s</a>%s',$id,$fn, PHP_EOL);
+        printf( '</td></tr><tr><td><h4>File</h4></td><td><a href="export?id=%d&zip">%s</a>%s',$id,h($fn), PHP_EOL);
         print '</td></tr></table>';
         $content = '';
-        if( file_exists( $fn ) ){
+        if( $fn && file_exists( $fn ) ){
             $z = new ZipArchive($fn);
             if ($z->open($fn)) {
                 if($z->numFiles > 1 ){
@@ -206,16 +215,19 @@ class BugReport {
                         $fn = $info['name'];
                         $size = $info['size'];
 												
-                        printf('<tr><td><a href="?id=%d&file=%s">%s</a></td><td>[%s]</td></tr>'.PHP_EOL,$id,$fn,$fn,$this->pretty_file_size($size));
+                        printf('<tr><td><a href="?id=%d&amp;file=%s">%s</a></td><td>[%s]</td></tr>'.PHP_EOL,$id,h(rawurlencode($fn)),h($fn),$this->pretty_file_size($size));
                     }
                     printf( '</table>'.PHP_EOL );
                 }
 
 								
                 $file = 'bugreport.log';
-                if(isset($_GET['file'])){
+                if(isset($_GET['file']) && is_string($_GET['file'])){
                     $file = $_GET['file'];
                 }
+                // Printed and used in links below; the raw name is only passed to the zip
+                $file_html = h( $file );
+                $file_url = h( rawurlencode( $file ) );
 								
                 $ext = pathinfo($file, PATHINFO_EXTENSION);
                 $is_db = ($ext == 'db' );
@@ -223,24 +235,28 @@ class BugReport {
                 $is_raw = isset( $_GET['raw'] );
                 $is_compact = !isset( $_GET['full'] );
                 if( $is_bugreport ){
-                    printf( '<table class="linktable">'.PHP_EOL.'<tr><td><h3>%s</h3></td>'.PHP_EOL, $file );
+                    printf( '<table class="linktable">'.PHP_EOL.'<tr><td><h3>%s</h3></td>'.PHP_EOL, $file_html );
                     if( $is_raw ){
-                        printf( '<td><a href="?id=%d&file=%s">color</a></td>',$id, $file );
+                        printf( '<td><a href="?id=%d&amp;file=%s">color</a></td>',$id, $file_url );
                     }else{
-                        printf( '<td><a href="?id=%d&file=%s&raw=1">raw</a></td>',$id, $file );
+                        printf( '<td><a href="?id=%d&amp;file=%s&amp;raw=1">raw</a></td>',$id, $file_url );
                         if( $is_compact ){
-                            printf( '<td><a href="?id=%d&file=%s&full=1">full</a></td>',$id, $file );
+                            printf( '<td><a href="?id=%d&amp;file=%s&amp;full=1">full</a></td>',$id, $file_url );
                         }else{
-                            printf( '<td><a href="?id=%d&file=%s">compact</a></td>',$id, $file );
+                            printf( '<td><a href="?id=%d&amp;file=%s">compact</a></td>',$id, $file_url );
                         }
                     }
                     printf( '</tr></table>'.PHP_EOL);
                 }else{
-                    printf( '<h3>%s</h3>'.PHP_EOL,$file);
+                    printf( '<h3>%s</h3>'.PHP_EOL,$file_html);
                 }
 								
                 if($is_db){
-                    $outname = sprintf( '%s/sqlite/%d_%s', $this->bug_data_directory, $id, $file );
+                    // The extracted copy is named after the entry: only a plain file name
+                    if( ! preg_match( '/^[A-Za-z0-9_.-]+$/', basename( $file ) ) ){
+                        exit("invalid file name\n");
+                    }
+                    $outname = sprintf( '%s/sqlite/%d_%s', $this->bug_data_directory, $id, basename( $file ) );
                     if( ! file_exists( $outname ) || isset($_GET['force_extract'])){
                         $fo = fopen( $outname, 'w');
                         $fp = $z->getStream($file);
@@ -265,7 +281,7 @@ class BugReport {
 
                 }
                 if($is_db){
-                    $extract_url = sprintf( '?id=%d&file=%s&force_extract=1', $id, $file );
+                    $extract_url = sprintf( '?id=%d&amp;file=%s&amp;force_extract=1', $id, $file_url );
                     print( '<pre>' );
 										$backurl =  $_SERVER['REQUEST_URI'];
                                         if( substr( $this->bug_data_directory, 0, 1 ) == '/' ){
@@ -273,8 +289,8 @@ class BugReport {
                                         }else{
                                             $phpliteurl = sprintf( '../%s/sqlite/%d_%s', $this->bug_data_directory, $id, $file, $file );
                                         }
-                                        print( $phpliteurl.PHP_EOL );
-                    printf( '%s [<a href="%s">re-extract</a> %s]'.PHP_EOL, $file, $extract_url, $outname );
+                                        print( h( $phpliteurl ).PHP_EOL );
+                    printf( '%s [<a href="%s">re-extract</a> %s]'.PHP_EOL, $file_html, $extract_url, h( $outname ) );
                     print( '</pre>' );
                 }else if( $is_bugreport ){
                     $lines = explode( "\n", $content );
@@ -314,10 +330,10 @@ class BugReport {
                     print( '</pre>' );
                 }
             }else{
-                printf("Failed to open report file %s",$row['filename']);
+                printf("Failed to open report file %s",h($row['filename']));
             }
         }else{
-            printf("Missing report file %s",$row['filename']);
+            printf("Missing report file %s",h($row['filename']));
         }
     }
 
@@ -331,7 +347,7 @@ class BugReport {
             $content = '';
             $errors = '';
             $fn = $this->file_path_for_row($row);
-            if( file_exists( $fn ) ){
+            if( $fn && file_exists( $fn ) ){
                 $z = new ZipArchive();
                 if ($z->open($fn)) {
                     $file = 'bugreport.log';
@@ -384,13 +400,13 @@ class BugReport {
                 print(  '</td><td>' );
                 printf( '<a href="list?commonid=%d&errors=1">%d</a>',  $one['commonid'], $one['commonid']);
                 print(  '</td><td>');
-                print(  implode( ' ', array( $row['systemName'], $row['systemVersion'], $row['platformString'], $row['version'] ) ) );
+                print(  h( implode( ' ', array( $row['systemName'], $row['systemVersion'], $row['platformString'], $row['version'] ) ) ) );
                 print(  '</td><td>' );
-                printf( '%s', $row['updatetime']);
+                printf( '%s', h( $row['updatetime'] ) );
                 print(  '</td><td>');
                 print(  htmlspecialchars($row['email']));
                 if( $row['replied'] ){
-                    printf( ' [Replied %s]', $row['replied'] );
+                    printf( ' [Replied %s]', h( $row['replied'] ) );
                 }
                 print(  '</td><td>');
                 print(  htmlspecialchars($row['description']));
@@ -420,7 +436,7 @@ class BugReport {
         $email_fn = function($row){
             return $this->email_link( $row );
         };
-        print $this->sql->query_as_html_table( $query, array( 'email'=>$email_fn, 'id'=>'list?id=%d', 'commonid'=>'list?commonid=%d' ), $order );
+        print $this->sql->query_as_html_table( $query, array( 'email'=>$email_fn, 'id'=>'list?id=%d', 'commonid'=>'list?commonid=%d' ), $order, true );
     }
 
     function redirect_reply(int $id){

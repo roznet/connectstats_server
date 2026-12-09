@@ -103,7 +103,7 @@ include( 'bugreport.php' );
 				function output_outdated_version($bugreport){
                     ?>
                     
-                    <p class="remark"><b>Attention</b> You are using an outdated version of connectstats <?php print( $bugreport->row['version'] )?></p>
+                    <p class="remark"><b>Attention</b> You are using an outdated version of connectstats <?php print( htmlspecialchars( (string)$bugreport->row['version'] ) )?></p>
                     <p class="remark">You need to update to a version more recent than <?php print( $bugreport->minimum_app_version ) ?></p>
                     <?php
                     if(  $bugreport->minimum_version_message ){
@@ -111,7 +111,7 @@ include( 'bugreport.php' );
                     }
 						if( isset( $bugreport->row['systemVersion'] ) && version_compare( $bugreport->row['systemVersion'], $bugreport->minimum_system_version ) == -1 ){
                             ?>
-                            <p class="remark">Your iOS version <?php print( $bugreport->row['systemVersion'] )?> is also too old for the latest version of ConnectStats.
+                            <p class="remark">Your iOS version <?php print( htmlspecialchars( (string)$bugreport->row['systemVersion'] ) )?> is also too old for the latest version of ConnectStats.
                             It requires at the minimum version iOS <?php print( $bugreport->minimum_system_version )?> </p>
 <?php
 						}
@@ -121,7 +121,7 @@ include( 'bugreport.php' );
 				//----------OUTPUT Form---------------------------------------//
 				function output_form($bugreport){
 				?>
-						<form id="form1" name="form1" method="post" action="?id=<?php print $bugreport->new_id?>" onsubmit="document.getElementById('submit_button').disabled = 1;">
+						<form id="form1" name="form1" method="post" action="?id=<?php print intval( $bugreport->new_id )?>&amp;t=<?php print htmlspecialchars( (string)$bugreport->update_token )?>" onsubmit="document.getElementById('submit_button').disabled = 1;">
 								<p>
 										<label>Description of the bug</label>
 										<textarea class="textbox" name="description" id="textarea" cols="45" rows="5"></textarea>
@@ -131,8 +131,8 @@ include( 'bugreport.php' );
 										<input name="email" class="textbox" type="email" />
 								</p>
 								<p>
-										<input type="hidden" id="commonid" value="<?php print( $bugreport->common_id )?>" />
-										<input type="hidden" name="applicationName" id="applicationName" value="<?php print( $bugreport->application )?>" />
+										<input type="hidden" id="commonid" value="<?php print( intval( $bugreport->common_id ) )?>" />
+										<input type="hidden" name="applicationName" id="applicationName" value="<?php print( htmlspecialchars( $bugreport->application ) )?>" />
 										<input type="submit" class="buttonbox" value="submit" id="submit_button"/>
 								</p>
 						</form>
