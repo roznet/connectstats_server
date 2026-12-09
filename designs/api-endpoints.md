@@ -372,9 +372,9 @@ Returns app configuration status.
 
 ### Usage Statistics
 
-**Endpoint:** `GET /api/status/usage`
+**Command line only:** `php api/status/usage.php` (the daily cron job prints it).
 
-Returns usage statistics (requires auth).
+Usage statistics for the last two weeks.
 
 **Response:**
 ```json
@@ -389,7 +389,7 @@ Returns usage statistics (requires auth).
 
 ### Cache Status
 
-**Endpoint:** `GET /api/status/cache`
+**Command line, or a system-signed request:** `php api/status/cache.php` (run by `docker/worker/check_status.sh` in the worker). Public monitoring uses `/api/status/health`.
 
 Returns status of the cache processing, checking for old activities, fitfiles, usage, and slow cache processing times.
 

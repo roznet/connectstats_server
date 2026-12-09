@@ -1145,6 +1145,16 @@ class GarminProcess {
                             }
                         }
 
+                        // fileType names the stored file: only the types Garmin sends
+                        // An unknown one skips that entry only, recorded in error_fitfiles
+                        if( $table == 'fitfiles' && isset( $activity['fileType'] ) && ! in_array( strtolower( (string)$activity['fileType'] ), self::FILE_TYPES, true ) ){
+                            $skipped = new StatusCollector();
+                            $skipped->clear( $table );
+                            $skipped->error( sprintf( 'Unknown fileType %s, entry skipped', substr( json_encode( $activity['fileType'] ), 0, 40 ) ) );
+                            $skipped->record( $this->sql, array( 'summaryId' => $activity['summaryId'] ?? NULL, 'cache_id' => intval( $insert_id ) ) );
+                            continue;
+                        }
+
                         // Add to the row data all the required fields from the information from the cache
                         foreach( $required as $key ){
                             if( array_key_exists( $key, $activity ) ) {
@@ -1683,19 +1693,27 @@ class GarminProcess {
         return is_string( $given ) && hash_equals( $secret, $given );
     }
 
+    /** Garmin activity file types the server stores (fileType in the file webhook) */
+    const FILE_TYPES = [ 'fit', 'tcx', 'gpx' ];
+
+    /**
+     *  Storage path of a file row. Every part comes from webhook data, so each is reduced to
+     *  something that can't leave assets/users/: integer ids, a known file type, a userId of
+     *  token characters only.
+     */
     function file_path_for_file_row( $row ){
-        if( isset( $row['fileType'] ) ){
-            $fileType = strtolower( $row['fileType'] );
-        }else{
+        $fileType = strtolower( (string)( $row['fileType'] ?? 'fit' ) );
+        if( ! in_array( $fileType, self::FILE_TYPES, true ) ){
             $fileType = 'fit';
         }
-            
-        $fnamebase = sprintf( '%s.%s', $row['file_id'], $fileType );
-            
+
+        $fnamebase = sprintf( '%d.%s', intval( $row['file_id'] ?? 0 ), $fileType );
+
         if( isset( $row['cs_user_id'] ) ){
-            $pathdir = sprintf( "assets/users/%s/%s", $row['cs_user_id'], $fileType);
+            $pathdir = sprintf( "assets/users/%d/%s", intval( $row['cs_user_id'] ), $fileType);
         }else{
-            $pathdir = sprintf( "assets/users/%s/%s", $row['userId'],$fileType );
+            $userId = $this->validate_token( (string)( $row['userId'] ?? '' ) ) ?: 'unknown';
+            $pathdir = sprintf( "assets/users/%s/%s", $userId, $fileType );
         }
         $path = sprintf( '%s/%s', $pathdir, $fnamebase );
 
@@ -1935,7 +1953,17 @@ class GarminProcess {
         return( $this->s3 );
     }
 
+    /** A storage path for the local cache or a localhost: bucket: relative, no `..` part */
+    static function is_safe_storage_path( $path ){
+        $path = (string)$path;
+        return $path !== '' && substr( $path, 0, 1 ) != '/' && strpos( $path, "\0" ) === false
+            && ! in_array( '..', explode( '/', $path ), true );
+    }
+
     function retrieve_from_s3_cache_if_available( $path ){
+        if( ! self::is_safe_storage_path( $path ) ){
+            return NULL;
+        }
         if( isset( $this->api_config['s3_cache_local'] ) && is_dir($this->api_config['s3_cache_local']) ){
             $local_cache_path = sprintf( '%s/%s', $this->api_config['s3_cache_local'], $path );
             if( is_file( $local_cache_path ) ){
@@ -1950,6 +1978,9 @@ class GarminProcess {
     }
     
     function save_to_s3_cache_if_applicable($path, $data ){
+        if( ! self::is_safe_storage_path( $path ) ){
+            return;
+        }
         if( isset( $this->api_config['s3_cache_local'] ) && is_dir($this->api_config['s3_cache_local']) ){
             $local_cache_path = sprintf( '%s/%s', $this->api_config['s3_cache_local'], $path );
             if( is_dir( dirname( $local_cache_path ) ) || mkdir( dirname( $local_cache_path ), 0755, true ) ){
@@ -1962,6 +1993,9 @@ class GarminProcess {
     }
 
     function remove_from_s3_cache( $path ){
+        if( ! self::is_safe_storage_path( $path ) ){
+            return;
+        }
         if( isset( $this->api_config['s3_cache_local'] ) && is_dir($this->api_config['s3_cache_local']) ){
             $local_cache_path = sprintf( '%s/%s', $this->api_config['s3_cache_local'], $path );
             if( is_file( $local_cache_path ) ){
@@ -1970,6 +2004,10 @@ class GarminProcess {
         }
     }
     function save_to_s3_bucket($bucket,$path,$data){
+        if( ! self::is_safe_storage_path( $path ) ){
+            $this->status->error( sprintf( 'unsafe storage path %s', substr( (string)$path, 0, 200 ) ) );
+            return;
+        }
         if( substr($bucket, 0, 10) == 'localhost:' ){
             $basepath = substr($bucket,10);
             if( !$basepath ){
@@ -1991,6 +2029,9 @@ class GarminProcess {
     }
 
     function retrieve_from_s3_bucket($bucket,$path){
+        if( ! self::is_safe_storage_path( $path ) ){
+            return NULL;
+        }
         $data = $this->retrieve_from_s3_cache_if_available( $path );
         if( $data ){
             return $data;

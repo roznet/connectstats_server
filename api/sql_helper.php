@@ -252,7 +252,9 @@ class sql_helper {
 		};
 		return( $rv );
 	}
-	function query_as_html_table( $query, $links = NULL, $order = NULL ){
+	// $escape: HTML-escape cell values (and the values put in links) that come from the
+	// table; a callable link returns its own HTML and must escape what it prints
+	function query_as_html_table( $query, $links = NULL, $order = NULL, $escape = false ){
 		$rv = "<table class=sqltable>\n";
 		$this->query_init( $query );
 		$titledone = false;
@@ -289,9 +291,12 @@ class sql_helper {
                     if( is_callable( $links[$key] ) ){
                         $cellVal = $links[$key]( $row );
                     }else{
-                        $href = sprintf( $links[ $key ], $cellVal );
-                        $cellVal = sprintf( '<a href="%s">%s</a>', $href , $cellVal );
+                        $text = $escape ? htmlspecialchars( (string)$cellVal, ENT_QUOTES ) : $cellVal;
+                        $href = sprintf( $links[ $key ], $escape ? rawurlencode( (string)$cellVal ) : $cellVal );
+                        $cellVal = sprintf( '<a href="%s">%s</a>', $escape ? htmlspecialchars( $href, ENT_QUOTES ) : $href, $text );
                     }
+                }else if( $escape ){
+                    $cellVal = htmlspecialchars( (string)$cellVal, ENT_QUOTES );
                 }
                 
                 array_push( $rowVal, $cellVal );
