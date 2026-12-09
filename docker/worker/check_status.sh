@@ -2,7 +2,7 @@
 # Status canary for the live API (run twice a day through cronjob). Exits non-zero
 # with the details on stdout when something is wrong, so healthchecks alerts.
 #
-#   1. status/cache?detail=1 must answer with "status": 1 (cache processing healthy)
+#   1. status/cache.php (run here, it isn't public) must answer with "status": 1 (cache processing healthy)
 #   2. smoke_test.php with the synthetic account (health endpoint, signed validateuser,
 #      search, file and json, unsigned and wrong-token requests rejected): the whole
 #      request path, TLS, auth, both databases, the queue. Until 2026-11-29 this was a
@@ -15,9 +15,9 @@ base="${CHECK_BASE_URL:-https://connectstats.app/prod}"
 code_dir="${CHECK_CODE_DIR:-/var/www/html/prod}"
 problems=0
 
-status=$(curl -sS -m 15 "${base}/api/status/cache?detail=1" 2>&1)
+status=$(cd "${code_dir}/api/status" && timeout 60 php cache.php 2>&1)
 if [ "$(jq -r '.status' <<<"$status" 2>/dev/null)" != "1" ]; then
-    echo "Issues with ${base}/api/status/cache"
+    echo "Issues with api/status/cache.php"
     jq . <<<"$status" 2>/dev/null || echo "$status"
     problems=1
 fi

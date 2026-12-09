@@ -6,8 +6,9 @@
 
 include_once('../shared.php');
 
+$process = new GarminProcess();
+$process->ensure_commandline( $argv ?? NULL, 2 );
 if( isset( $argv[1] ) && isset( $argv[2] )  ){
-    $process = new GarminProcess();
     
     $token_id = $process->validate_input_id( $argv[1] );
     $url = $process->validate_url( $argv[2] );
