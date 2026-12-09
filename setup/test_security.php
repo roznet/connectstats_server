@@ -65,5 +65,21 @@ check( $paging->owner_condition( 'cs_user_id' ) === ' AND cs_user_id = 0', 'toke
 $paging->token_id = Paging::SYSTEM_TOKEN;
 check( $paging->owner_condition( 'cs_user_id' ) === '', 'system token not limited' );
 
+// Storage paths built from webhook data stay under assets/users/
+foreach( array(
+    array( array( 'file_id' => 12, 'cs_user_id' => 5, 'fileType' => 'FIT' ), 'assets/users/5/fit/12.fit' ),
+    array( array( 'file_id' => 12, 'cs_user_id' => 5, 'fileType' => 'TCX' ), 'assets/users/5/tcx/12.tcx' ),
+    array( array( 'file_id' => 12, 'userId' => 'ab-12', 'fileType' => 'gpx' ), 'assets/users/ab-12/gpx/12.gpx' ),
+    array( array( 'file_id' => 12, 'cs_user_id' => 5, 'fileType' => 'x/../../../../var/www/html/prod/api/s.php' ), 'assets/users/5/fit/12.fit' ),
+    array( array( 'file_id' => 12, 'userId' => '../../../etc', 'fileType' => 'fit' ), 'assets/users/unknown/fit/12.fit' ),
+    array( array( 'file_id' => '12/../x', 'cs_user_id' => '5/..', 'fileType' => 'fit' ), 'assets/users/5/fit/12.fit' ),
+    ) as list( $row, $expected ) ){
+    $got = $p->file_path_for_file_row( $row );
+    check( $got === $expected, sprintf( 'file path %s', $got ) );
+}
+foreach( array( 'assets/users/5/fit/12.fit' => true, '../x' => false, 'assets/../../x' => false, '/etc/passwd' => false, '' => false, 'a/..' => false, 'a/..b/c' => true ) as $path => $expected ){
+    check( GarminProcess::is_safe_storage_path( $path ) === $expected, sprintf( 'storage path %s %s', $path === '' ? '(empty)' : $path, $expected ? 'allowed' : 'refused' ) );
+}
+
 printf( "%d failed".PHP_EOL, $failed );
 exit( $failed > 0 ? 1 : 0 );
