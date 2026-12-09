@@ -23,7 +23,8 @@ class BugReport
         // Used when the reporter left no email address.
         $this->default_reply_to = $bug_config['email_reply_to'] ?? (getenv('RESEND_REPLY_TO') ?: NULL);
 
-        $this->debug = isset($_GET['debug']);
+        // Debug output (queries, request values) is for the command line only, never the web page
+        $this->debug = false;
         if ($this->debug) {
             $this->sql->verbose = true;
             print('<pre>DEBUG START' . PHP_EOL);
@@ -69,7 +70,9 @@ class BugReport
         }
         $this->new_id = NULL;
         $this->common_id = -1;
-        $this->application = $this->get_or_post('applicationName', 'ConnectStats');
+        // Used in the email subject: letters and spaces only
+        $this->application = preg_replace('/[^A-Za-z ]/', '', (string)$this->get_or_post('applicationName', 'ConnectStats')) ?: 'ConnectStats';
+        $this->update_token = NULL;
 
         $this->error = NULL;
 
@@ -152,6 +155,14 @@ class BugReport
         // Display control
         if (isset($_GET['id'])) {
             $this->new_id = intval($_GET['id']);
+            // Only the uploader got the report's token (in the form's action URL)
+            $current = $this->sql->query_first_row(sprintf('SELECT update_token FROM gc_bugreports WHERE id = %d', $this->new_id));
+            $given = $_GET['t'] ?? '';
+            if (empty($current['update_token']) || !is_string($given) || !hash_equals($current['update_token'], $given)) {
+                $this->new_id = NULL;
+                return;
+            }
+            $this->update_token = $given;
             if (isset($_POST['description']) && $_POST['description']) {
 
                 $this->row = array('description' =>  $_POST['description'], 'id' => $this->new_id);
@@ -177,6 +188,11 @@ class BugReport
     }
 
     function saved_file_full_path( $name ){
+        // Names are built here (YYYY/MM/bugreport_..._N.zip) or read back from the table: never
+        // let one leave the bug data directory
+        if (!preg_match('#^[0-9]{4}/[0-9]{2}/[A-Za-z0-9_.-]+$#', (string)$name)) {
+            return '';
+        }
         $full_file_path = sprintf('%s/%s', $this->bug_data_directory, $name);
         $upload_dir = dirname( $full_file_path );
         if (!is_dir($upload_dir)) {
@@ -195,6 +211,7 @@ class BugReport
             $this->sql->ensure_field('gc_bugreports', 'commonid', 'VARCHAR(256)');
             $this->sql->ensure_field('gc_bugreports', 'applicationName', 'VARCHAR(256)');
             $this->sql->ensure_field('gc_bugreports', 'filesize', 'INT');
+            $this->sql->ensure_field('gc_bugreports', 'update_token', 'VARCHAR(64)');
 
             $this->update_time = time();
             
@@ -213,22 +230,29 @@ class BugReport
                 $saved_file_name = sprintf('ERROR: Failed to upload (error=%s)', $error);
             }
 
-            $row = array('id' => $this->new_id);
-            foreach ($this->fields as $field => $type) {
-                if (isset($_POST[$field])) {
-                    $row[$field] = $_POST[$field];
-                } else {
-                    if ($field == 'filename') {
-                        if ($saved_file_name) {
-                            $row[$field] = $saved_file_name;
-                        }
-                    } elseif ($field == 'applicationName') {
-                        $row[$field] = 'ConnectStats';
-                    }
+            $this->update_token = bin2hex(random_bytes(16));
+            $row = array('id' => $this->new_id, 'update_token' => $this->update_token);
+            // Only what the app describes comes from the request: id, filename, filesize and
+            // updatetime are the server's
+            foreach (array('platformString', 'applicationName', 'systemName', 'systemVersion', 'description', 'version', 'email', 'commonid') as $field) {
+                if (isset($_POST[$field]) && is_string($_POST[$field])) {
+                    $row[$field] = substr($_POST[$field], 0, $field == 'description' ? 65535 : 256);
                 }
             }
+            if (isset($row['commonid'])) {
+                $row['commonid'] = intval($row['commonid']);
+            }
+            if (!isset($row['applicationName'])) {
+                $row['applicationName'] = 'ConnectStats';
+            }
+            if ($saved_file_name) {
+                $row['filename'] = $saved_file_name;
+            }
+            if ($error == UPLOAD_ERR_OK) {
+                $row['filesize'] = intval($file['size']);
+            }
             $row['updatetime'] = $this->sql->value_to_sqldatetime($this->update_time);
-            if (!isset($row['commonid']) || $row['commonid'] == -1) {
+            if (!isset($row['commonid']) || $row['commonid'] <= 0) {
                 $this->common_id = $this->new_id;
                 $row['commonid'] = $this->common_id;
             } else {

@@ -45,16 +45,23 @@ if( isset( $_GET['id'] ) ){
 
         $row = $sql->query_first_row( "SELECT * FROM gc_bugreports WHERE id = $id" );
         if( $row ){
-            if( isset( $_GET['zip'] ) && isset( $row['filename'] ) ){
-                $filename = $row['filename'];
+            $stored = (string)( $row['filename'] ?? '' );
+            // The stored name must stay inside the bug data directory
+            $safe = $stored !== '' && strpos( $stored, '..' ) === false && substr( $stored, 0, 1 ) != '/' && preg_match( '#^[A-Za-z0-9_./-]+$#', $stored );
+            if( isset( $_GET['zip'] ) && ! $safe ){
+                header('HTTP/1.1 404 Resource not found');
+            }else if( isset( $_GET['zip'] ) ){
+                $filename = basename( $stored );
+                $path = sprintf( '%s/%s', $bug_data_directory, $stored );
                 header('Content-Type: application/octet-stream');
                 header(sprintf('Content-Disposition: attachment; filename=%s', $filename ));
                 header("Content-Description: File Transfer");
                 header("Content-type: application/octet-stream");
                 header("Content-Disposition: attachment; filename=\"".$filename."\"");
-                print( file_get_contents( sprintf( '%s/%s', $bug_data_directory, $filename ) ) );
+                readfile( $path );
             }else{
                 header('Content-Type: application/json;charset=utf-8');
+                header('X-Content-Type-Options: nosniff');
                 print( json_encode( $row ) );
             }
         }else{
