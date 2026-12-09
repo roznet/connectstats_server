@@ -36,6 +36,7 @@
 include_once('../shared.php');
 
 $process = new GarminProcess();
+$process->authenticate_garmin_webhook();
 
 if( ! $process->save_to_cache('activities') ) {
     header('HTTP/1.1 400 Bad Request');
