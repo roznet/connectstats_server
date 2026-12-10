@@ -107,7 +107,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (130 tests)
+### `full` — End-to-End Integration (141 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -121,7 +121,7 @@ Destructive — resets the database, then:
 7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade
 7b. **FIT extract**: a file notification whose callback serves a real activity (`docker/dev/mock/garmin/samples/gearstest.fit`, a public FitFileParser sample, via `?sample=gearstest`) is downloaded, `runfitextract` parses it with `fitjson` and `fitsession` holds its first session with known values (sport, times, distance in m, start position in degrees). The 14-byte FIT header the mock serves otherwise gives no row and a logged error
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
-9. **Queue**: a task that runs too long is stopped and finished
+9. **Queue**: a task that runs too long is stopped and finished; a delayed task (`not_before_ts`) still runs once due after the workers ran newer tasks
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
 ## Smoke test against a running server

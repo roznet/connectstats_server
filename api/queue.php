@@ -270,12 +270,18 @@ class Queue {
 
     function run_one_task( $queue_index ){
         $done = false;
+        $due = sprintf( 'MOD(task_id,%d) = %d AND (finished_ts IS NULL ) AND ( not_before_ts IS NULL || CURRENT_TIMESTAMP() > not_before_ts )', $this->queue_count, $queue_index );
         if( isset( $this->last_task_id ) ){
-            $query = sprintf( 'SELECT * FROM tasks WHERE task_id > %d AND MOD(task_id,%d) = %d AND (finished_ts IS NULL ) AND ( not_before_ts IS NULL || CURRENT_TIMESTAMP() > not_before_ts ) ORDER BY ts LIMIT 1', $this->last_task_id, $this->queue_count, $queue_index );
+            $row = $this->sql->query_first_row( sprintf( 'SELECT * FROM tasks WHERE task_id > %d AND %s ORDER BY ts LIMIT 1', $this->last_task_id, $due ) );
+            if( ! $row ){
+                // A delayed task (not_before_ts) has an id below last_task_id once it is due:
+                // pick it up when nothing newer is waiting. Never started only, so a task left
+                // half-run by a dead worker is not run again here.
+                $row = $this->sql->query_first_row( sprintf( 'SELECT * FROM tasks WHERE %s AND started_ts IS NULL ORDER BY ts LIMIT 1', $due ) );
+            }
         }else{
-            $query = sprintf( 'SELECT * FROM tasks WHERE MOD(task_id,%d) = %d AND (finished_ts IS NULL ) AND ( not_before_ts IS NULL || CURRENT_TIMESTAMP() > not_before_ts ) ORDER BY ts LIMIT 1', $this->queue_count, $queue_index );
+            $row = $this->sql->query_first_row( sprintf( 'SELECT * FROM tasks WHERE %s ORDER BY ts LIMIT 1', $due ) );
         }
-        $row = $this->sql->query_first_row( $query );
 
         if( $row && isset( $row['task_id'] ) ){
             $task_id = $row['task_id'];
