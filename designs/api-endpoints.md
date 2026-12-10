@@ -352,7 +352,7 @@ For deploy checks and monitoring. Counts and times only, no user data. HTTP 200 
             "webhooks": {"last_activities_s": 40, "last_files_s": 45, "status": "ok"}}}
 ```
 
-- `queue`: fail with no live worker or a task pending over 30 min; warn with fewer workers than `queue_count`, a task pending over 5 min, or over 10 % failed in the last hour.
+- `queue`: fail with no live worker or a task pending over 30 min; warn with fewer workers than `queue_count`, a task pending over 5 min, or over 10 % failed in the last hour. A delayed task (`not_before_ts`) counts as pending from the time it is due, not from its creation.
 - `webhooks`: warn when no Garmin push was stored for an hour (normal at quiet times).
 - `revision`: from the `REVISION` file written at deploy; `unknown` without it.
 

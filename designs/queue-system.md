@@ -176,6 +176,10 @@ $queue->run($queue_id); // Loops infinitely, processing tasks
 
 Liveness is checked with `ps ax` against `queues.queue_pid`, so `queuectl.php` has to run in the same PID namespace (container) as the workers.
 
+### Task Selection (`run_one_task`)
+
+Each worker takes the tasks with `MOD(task_id, queue_count) = queue_index`, unfinished and due (`not_before_ts` empty or past), oldest `ts` first. After its first task it only looks at `task_id > last_task_id`, so a task it left half-run is not run again. When nothing newer is waiting, it also takes a due task that was never started (`started_ts IS NULL`), whatever its id: a delayed task (`not_before_ts`, e.g. the notification fallback 10 minutes after the summary) has an id below `last_task_id` by the time it is due. Without that second query, delayed tasks only ran after a worker restart (seen on prod 2026-12-10, the day the notification fallback shipped).
+
 ## Task Lifecycle
 
 ```
