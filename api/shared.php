@@ -79,6 +79,7 @@ include_once( 'sql_helper.php');
 include_once( 'S3.php' );
 include_once( 'lib/Auth.php' );
 include_once( 'lib/GarminOAuth2.php' );
+include_once( 'lib/Apns.php' );
 
 class garmin_sql extends sql_helper{
 	function __construct() {
@@ -501,7 +502,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 10;
+        $schema_version = 11;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -633,6 +634,12 @@ class GarminProcess {
                 'data' => 'MEDIUMBLOB',
                 'created_ts' => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
             ),
+            // Only the columns added after create_notification_table (v11): APNs environment
+            // ('sandbox' | 'production', NULL = production) and units of the push text ('metric' | 'imperial')
+            'notifications_devices' => array(
+                'environment' => 'VARCHAR(16)',
+                'units' => 'VARCHAR(16)',
+            ),
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -646,6 +653,8 @@ class GarminProcess {
         }
 
         if( $create ){
+            // creates the notification tables with their keys, the loop below only adds columns
+            $this->create_notification_table();
             foreach( $schema as $table => $defs ){
                 $this->sql->create_or_alter( $table, $defs );
             }
@@ -1229,7 +1238,7 @@ class GarminProcess {
                         $this->exec_callback_cmd( $table, $command_ids );
                     }
                     if( $notification_ids ){
-                        $this->exec_notification_cmd( $table, $notification_ids );
+                        $this->exec_notification_cmd( $notification_ids );
                     }
                 }
             }
@@ -1252,12 +1261,16 @@ class GarminProcess {
      *      - start new queues if non appear running
      *  If no queue configured it will run the command in the background (not recommended)
      */
-    function exec( $command, $logfile ){
+    function exec( $command, $logfile, $not_before_ts = NULL ){
         if( $this->use_queue ){
             $queue = new Queue();
-            $queue->add_task( $command, getcwd() );
+            $queue->add_task( $command, getcwd(), $not_before_ts );
             if( $this->verbose ){
-                $this->log( 'QUEUE',  'Add task `%s`', $command );
+                if( $not_before_ts ){
+                    $this->log( 'QUEUE',  'Add task `%s` not before %s', $command, date( 'Y-m-d H:i:s', $not_before_ts ) );
+                }else{
+                    $this->log( 'QUEUE',  'Add task `%s`', $command );
+                }
             }
             if( ! $this->queue_autostart() ){
                 // Workers are owned by a separate process (worker container); only add the task.
@@ -1285,7 +1298,11 @@ class GarminProcess {
             if( $this->verbose ){
                 $this->log( 'RUN', $command );
             }
-            exec( sprintf( '%s > %s 2>&1 &', $command, $logfile ) );
+            if( $not_before_ts && $not_before_ts > time() ){
+                exec( sprintf( '(sleep %d; %s) > %s 2>&1 &', $not_before_ts - time(), $command, $logfile ) );
+            }else{
+                exec( sprintf( '%s > %s 2>&1 &', $command, $logfile ) );
+            }
         }
     }
     
@@ -1335,10 +1352,19 @@ class GarminProcess {
         }
     }
 
-    function exec_notification_cmd( $table, $notification_ids ){
-        # if apn url defined, send notifictaion
+    /**
+     *  New activities were inserted: push those whose FIT file is already in (it can arrive
+     *  first), and schedule a fallback push for the others, in case their FIT never comes
+     *  (manual activities). The usual push is sent by run_file_callback once the FIT is saved.
+     */
+    function exec_notification_cmd( $activity_ids ){
         if( isset( $this->api_config['apn_url'] ) ){
-            $this->exec_callback_cmd( $table, $notification_ids, 'php ../notifications/activity.php %s %s' );
+            $this->exec_callback_cmd( 'ready', $activity_ids, 'php ../notifications/activity.php %s %s' );
+            $delay = 60 * intval( $this->api_config['notification_fallback_minutes'] ?? 10 );
+            $not_before_ts = time() + $delay;
+            foreach( array_chunk( $activity_ids, 25 ) as $chunk ){
+                $this->exec( sprintf( 'php ../notifications/activity.php fallback %s', implode( ' ', array_map( 'intval', $chunk ) ) ), '/dev/null', $not_before_ts );
+            }
         }else{
             if( $this->verbose ) {
                 $this->log( 'INFO', 'Notification not setup, skipping' );
@@ -1639,8 +1665,21 @@ class GarminProcess {
      */
     function run_file_callback( string $table, array $cbids ){
         $this->ensure_schema();
+        $saved = array();
         foreach( $cbids as $cbid ){
             $this->file_callback_one( $table, $cbid );
+            if( $this->status->success() ){
+                $saved[] = intval( $cbid );
+            }
+        }
+
+        // The FIT file is in: the activity can now be opened in full, push it
+        if( $table == 'fitfiles' && count( $saved ) > 0 && isset( $this->api_config['apn_url'] ) ){
+            $query = sprintf( 'SELECT activity_id FROM activities WHERE file_id IN (%s)', implode( ',', $saved ) );
+            $activity_ids = array_map( function( $r ){ return intval( $r['activity_id'] ); }, $this->sql->query_as_array( $query ) );
+            if( count( $activity_ids ) > 0 ){
+                $this->notification_push_for_activities( $activity_ids, true );
+            }
         }
 
         $command = sprintf( 'php runfitextract.php %s', implode(' ', $cbids ) );
@@ -2906,15 +2945,23 @@ class GarminProcess {
 
     function create_notification_table(){
         if( ! $this->sql->table_exists( 'notifications' ) ){
-            $query = "CREATE TABLE notifications_devices (device_token VARCHAR(128) PRIMARY KEY, cs_user_id BIGINT(20) UNSIGNED, INDEX (cs_user_id), enabled INT, push_type INT, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP)";
+            $query = "CREATE TABLE notifications_devices (device_token VARCHAR(128) PRIMARY KEY, cs_user_id BIGINT(20) UNSIGNED, INDEX (cs_user_id), enabled INT, push_type INT, environment VARCHAR(16), units VARCHAR(16), ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP)";
             $this->sql->execute_query( $query );
-            $query = "CREATE TABLE notifications (notification_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY, device_token VARCHAR(128), cs_user_id BIGINT(20) UNSIGNED, status INT, apnid VARCHAR(128), ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, received_ts TIMESTAMP)";
+            $query = "CREATE TABLE notifications (notification_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY, device_token VARCHAR(128), cs_user_id BIGINT(20) UNSIGNED, status INT, apnid VARCHAR(128), ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, received_ts TIMESTAMP NULL)";
             $this->sql->execute_query( $query );
             $query = "CREATE TABLE notifications_activities (activity_id BIGINT(20) UNSIGNED PRIMARY KEY,  notification_id BIGINT(20) UNSIGNED, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, create_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP)";
             $this->sql->execute_query( $query );
+            $this->sql->init_tableInfo( true );
         }
     }
-    
+
+    /**
+     *  Register (or update) the device of a user, from the notification_* GET parameters
+     *  the app sends to notifications/register and validateuser:
+     *    notification_enabled (required), notification_device_token, notification_push_type,
+     *    notification_environment ('sandbox' | 'production', optional, default production),
+     *    notification_units ('metric' | 'imperial', optional, default metric)
+     */
     function notification_register($cs_user_id, $getparams){
         $device_token = "";
         $enabled = 0;
@@ -2932,7 +2979,7 @@ class GarminProcess {
             $push_type = intval( $getparams['notification_push_type'] );
         }
         if( strlen( $device_token ) == 0 ){
-            $notification_enabled = 0;
+            $enabled = 0;
         }
 
         $row = array( 'cs_user_id' => $this->validate_input_id( $cs_user_id ) );
@@ -2940,68 +2987,135 @@ class GarminProcess {
         $row['device_token'] = $device_token;
         $row['push_type'] = $push_type;
         $row['enabled'] = $enabled;
+        if( isset( $getparams['notification_environment'] ) && in_array( $getparams['notification_environment'], [ 'sandbox', 'production' ], true ) ){
+            $row['environment'] = $getparams['notification_environment'];
+        }
+        if( isset( $getparams['notification_units'] ) && in_array( $getparams['notification_units'], [ 'metric', 'imperial' ], true ) ){
+            $row['units'] = $getparams['notification_units'];
+        }
 
         if( $row['device_token'] != "" ){
+            $this->ensure_schema();
             $this->sql->insert_or_update( 'notifications_devices', $row, array( 'device_token' ) );
         }
         return( $row );
     }
 
     /**
-     *   Will push notification for activity_id if necessary
+     *   Kept for scripts: push one activity, without waiting for its FIT file
      */
     function notification_push_for_activity( $activity_id ){
-        $query = sprintf( 'SELECT activity_id, notification_id FROM notifications_activities WHERE activity_id = %d', $activity_id );
-        $check = $this->sql->query_first_row( $query );
-        if( isset( $check['notification_id'] ) ){
-            $this->log( 'INFO', 'notification for activity_id %d was already sent as notification_id = %d', $activity_id, intval( $check['notification_id'] ) );
-            return;
-        }
-        $this->log( 'INFO', 'Checking required notification for activity_id = %d', $activity_id );
-
-        $query = sprintf( 'SELECT activity_id,cs_user_id FROM activities WHERE activity_id = %d', $activity_id );
-        $check = $this->sql->query_first_row( $query );
-        if( !isset( $check['cs_user_id' ] ) || intval( $check['cs_user_id'] ) == 0 ){
-            $this->log( 'INFO', 'Skipping notification, no cs_user_id for activity_id %d', $activity_id );
-            return;
-        }
-        $cs_user_id = intval( $check['cs_user_id'] );
-
-        if( $this->user_is_active( $cs_user_id ) ){
-            $notification_id = $this->notification_push_to_user($cs_user_id, $activity_id );
-            if( $notification_id > 0 ){
-                $this->sql->insert_or_update( 'notifications_activities', [ 'activity_id' => $activity_id, 'notification_id' => $notification_id ], [ 'activity_id'] );
-            }else{
-                $this->log( 'INFO', 'No valid notification for cs_user_id %s and activity_id %d', $cs_user_id, $activity_id );
-            }
-        }else{
-            $this->log( 'INFO', 'Skipping notification, cs_user_id %s inactive for activity_id %d', $cs_user_id, $activity_id );
-        }
+        return $this->notification_push_for_activities( [ intval( $activity_id ) ], false );
     }
+
     /**
-     *   Will push notification to all the registered and enabled devices for user_id
-     *   Will return one of the notification_id if at least one was successful
+     *   Push the given activities, at most once each, one push per user.
+     *
+     *   Skips activities that:
+     *     - were already pushed (notifications_activities)
+     *     - started more than notification_max_age_hours ago (default 48), so backfills never push
+     *     - are a leg of a multisport activity, or a transition
+     *     - belong to a user who has not used the app recently
+     *     - when require_ready, have no FIT file saved yet: run_file_callback pushes them
+     *       once it is, and the fallback task (require_ready false) pushes them if it never comes
+     *
+     *   Returns the number of pushes sent.
      */
-    function notification_push_to_user($cs_user_id, $activity_id = NULL){
-        $query = sprintf( 'SELECT device_token,enabled,push_type FROM notifications_devices WHERE cs_user_id = %d', $cs_user_id);
+    function notification_push_for_activities( array $activity_ids, bool $require_ready = true ){
+        $this->ensure_schema();
+        $ids = array_values( array_unique( array_filter( array_map( 'intval', $activity_ids ) ) ) );
+        if( count( $ids ) == 0 ){
+            return 0;
+        }
+        $max_age_hours = floatval( $this->api_config['notification_max_age_hours'] ?? 48 );
+        $min_start = time() - intval( $max_age_hours * 3600 );
+
+        $query = sprintf( 'SELECT a.activity_id, a.cs_user_id, a.startTimeInSeconds, a.json, a.parent_activity_id, f.asset_id, n.activity_id AS notified '
+                          .'FROM activities a LEFT JOIN fitfiles f ON f.file_id = a.file_id '
+                          .'LEFT JOIN notifications_activities n ON n.activity_id = a.activity_id '
+                          .'WHERE a.activity_id IN (%s) ORDER BY a.startTimeInSeconds', implode( ',', $ids ) );
+        $rows = $this->sql->query_as_array( $query );
+
+        $by_user = array();
+        foreach( $rows as $row ){
+            $activity_id = intval( $row['activity_id'] );
+            $summary = json_decode( $row['json'] ?? '', true ) ?: array();
+            $summary['startTimeInSeconds'] = intval( $row['startTimeInSeconds'] );
+            if( isset( $row['notified'] ) ){
+                $this->log( 'INFO', 'notification for activity_id %d already sent', $activity_id );
+                continue;
+            }
+            if( intval( $row['cs_user_id'] ) == 0 ){
+                $this->log( 'INFO', 'Skipping notification, no cs_user_id for activity_id %d', $activity_id );
+                continue;
+            }
+            if( intval( $row['startTimeInSeconds'] ) < $min_start ){
+                $this->log( 'INFO', 'Skipping notification, activity_id %d started more than %s hours ago', $activity_id, $max_age_hours );
+                continue;
+            }
+            if( ! ActivityNotification::is_notifiable( $summary, $row['parent_activity_id'] ) ){
+                $this->log( 'INFO', 'Skipping notification for activity_id %d (multisport leg or transition)', $activity_id );
+                continue;
+            }
+            if( $require_ready && ! isset( $row['asset_id'] ) ){
+                $this->log( 'INFO', 'Notification for activity_id %d waits for its FIT file', $activity_id );
+                continue;
+            }
+            $by_user[ intval( $row['cs_user_id'] ) ][ $activity_id ] = $summary;
+        }
+
+        $sent = 0;
+        foreach( $by_user as $cs_user_id => $activities ){
+            if( ! $this->user_is_active( $cs_user_id ) ){
+                $this->log( 'INFO', 'Skipping notification, cs_user_id %s inactive', $cs_user_id );
+                continue;
+            }
+            // Claim each activity first: the FIT callback and the fallback task can run at the same time
+            $claimed = array();
+            foreach( $activities as $activity_id => $summary ){
+                if( $this->sql->execute_query( sprintf( 'INSERT IGNORE INTO notifications_activities (activity_id, notification_id) VALUES (%d, 0)', $activity_id ) )
+                    && $this->sql->connection->affected_rows == 1 ){
+                    $claimed[ $activity_id ] = $summary;
+                }
+            }
+            if( count( $claimed ) == 0 ){
+                continue;
+            }
+            $notification_id = $this->notification_push_to_user( $cs_user_id, $claimed );
+            $id_list = implode( ',', array_keys( $claimed ) );
+            if( $notification_id > 0 ){
+                $this->sql->execute_query( sprintf( 'UPDATE notifications_activities SET notification_id = %d WHERE activity_id IN (%s)', $notification_id, $id_list ) );
+                $sent++;
+            }else{
+                // nothing delivered: release the claim so the fallback task can try again
+                $this->sql->execute_query( sprintf( 'DELETE FROM notifications_activities WHERE notification_id = 0 AND activity_id IN (%s)', $id_list ) );
+                $this->log( 'INFO', 'No valid notification for cs_user_id %s and activities %s', $cs_user_id, $id_list );
+            }
+        }
+        return $sent;
+    }
+
+    /**
+     *   Push to all the registered and enabled devices of the user.
+     *   activities: activity_id => summary (activities.json + startTimeInSeconds), oldest first.
+     *               Empty sends the generic text (push.php test).
+     *   Returns one notification_id if at least one push was accepted, else false.
+     */
+    function notification_push_to_user($cs_user_id, $activities = array()){
+        if( ! is_array( $activities ) ){
+            // old signature: a single activity_id
+            $activities = intval( $activities ) > 0 ? array( intval( $activities ) => array() ) : array();
+        }
+        $query = sprintf( 'SELECT * FROM notifications_devices WHERE cs_user_id = %d', $cs_user_id);
         $found = $this->sql->query_as_array( $query );
         $sample_notification_id = false;
+        $collapse_id = count( $activities ) > 0 ? strval( max( array_keys( $activities ) ) ) : NULL;
         foreach( $found as $row ){
             $push_type = intval($row['push_type']);
             if( intval($row['enabled']) == 1 && $push_type>0){
-                $msg = NULL;
-                if( $push_type == 1){
-                    $msg = [ "aps" => [ "content-available" => 1, "alert" => "New Activity Available!", "badge" => 1 ] ];
-                }else if( $push_type == 2){
-                    $msg = [ "aps" => [  "alert" => "New Activity Available!", "badge" => 1 ] ];
-                }
-                if( intval($activity_id) > 0 ){
-                    $msg['activity_id'] = $activity_id;
-                }
-                $msg['cs_user_id'] = $cs_user_id;
-                
-                if( $msg ){
-                    $one = $this->notification_push_to_device( $row['device_token'], $msg, $cs_user_id );
+                if( $push_type == 1 || $push_type == 2 ){
+                    $msg = ActivityNotification::payload( array_values( $activities ), array_keys( $activities ), $row['units'] ?? 'metric', $push_type );
+                    $one = $this->notification_push_to_device( $row['device_token'], $msg, $cs_user_id, $row['environment'] ?? NULL, $collapse_id );
                     if( intval($one) > 0 ){
                         $sample_notification_id = intval($one);
                     }
@@ -3015,115 +3129,54 @@ class GarminProcess {
         return $sample_notification_id;
     }
 
+    private $apns = NULL;
+
+    function apns(){
+        if( $this->apns === NULL ){
+            $this->apns = new Apns( $this->api_config, $this->maintenance_writable_path( 'tmp' ) );
+        }
+        return $this->apns;
+    }
+
     /**
-     *   Push a notification to a device_token if config is properly configured. 
-     *   Return notification_id if successfull
+     *   Push a message to one device. Records the result in `notifications` and disables
+     *   the device when APNs says its token is dead.
+     *   Return notification_id if APNs accepted it, else false.
      */
-    function notification_push_to_device($device_token, $message, $cs_user_id)
+    function notification_push_to_device($device_token, $message, $cs_user_id, $environment = NULL, $collapse_id = NULL)
     {
-        if( $this->sandbox() ){
+        if( $this->sandbox() && empty( $this->api_config['apn_allow_in_sandbox'] ) ){
             $this->log( 'SANDBOX', 'skipping push notification to %s for user %s', $device_token, $cs_user_id );
             return false;
         }
-        foreach( array('apn_keyfile', 'apn_keyid', 'apn_teamid', 'apn_bundleid', 'apn_url' ) as $key ){
-            if( ! isset( $this->api_config[$key] ) ){
-                if( $this->verbose ){
-                    $this->log( "INFO", "Missing apn key %s, skipping push notification", $key );
-                    return false;
-                }
-            }
-        }
-        
-        $keyfile = $this->api_config['apn_keyfile'];
-        $keyid = $this->api_config['apn_keyid'];
-        $teamid = $this->api_config['apn_teamid'];
-        $bundleid = $this->api_config['apn_bundleid'];
-        $url = $this->api_config['apn_url'];
-        $token = $device_token;
-
-        $json_message = json_encode($message);
-
-        $key = openssl_pkey_get_private('file://' . $keyfile);
-
-        $header = ['alg' => 'ES256', 'kid' => $keyid];
-        $claims = ['iss' => $teamid, 'iat' => time()];
-
-        $header_encoded = $this->base64($header);
-        $claims_encoded = $this->base64($claims);
-
-        $signature = '';
-        openssl_sign($header_encoded . '.' . $claims_encoded, $signature, $key, 'sha256');
-        $jwt = $header_encoded . '.' . $claims_encoded . '.' . base64_encode($signature);
-
-        // only needed for PHP prior to 5.5.24
-        if (!defined('CURL_HTTP_VERSION_2_0')) {
-            define('CURL_HTTP_VERSION_2_0', 3);
-        }
-        $headers = array(
-                "apns-topic: {$bundleid}",
-                "authorization: bearer $jwt"
-        );
-        if( isset( $message['aps']['alert'] ) ){
-            $headers['apns-priority'] = 10;
-            $headers['apns-push-type'] = 'alert';
-        }else{
-            $headers['apns-priority'] = 5;
-            $headers['apns-push-type'] = 'background';
-        }
-        $http2ch = curl_init();
-        curl_setopt_array($http2ch, array(
-            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_2_0,
-            CURLOPT_URL => "$url/3/device/$token",
-            CURLOPT_PORT => 443,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_POST => TRUE,
-            CURLOPT_POSTFIELDS => $json_message,
-            CURLOPT_RETURNTRANSFER => TRUE,
-            CURLOPT_TIMEOUT => 30,
-            CURLOPT_HEADER => 1
-        ));
-
-        if( $this->verbose ){
-            $this->log( 'INFO', 'apns-priority: %s', $headers['apns-priority'] );
-            $this->log( 'INFO', 'apns-push-type: %s', $headers['apns-push-type'] );
-            $this->log( 'INFO', 'Payload %s', $json_message );
-        }
-        $result = curl_exec($http2ch);
-        if ($result === FALSE) {
-            $this->log( 'ERROR', "Curl failed: %s", curl_error($http2ch));
+        $apns = $this->apns();
+        $missing = $apns->missing_config();
+        if( count( $missing ) > 0 ){
+            $this->log( 'INFO', 'Missing apn config %s, skipping push notification', implode( ', ', $missing ) );
             return false;
         }
-        $header_size = curl_getinfo( $http2ch, CURLINFO_HEADER_SIZE );
-        $response_header = substr( $result, 0, $header_size );
-        $response_body = substr( $result, $header_size );
-        $status = curl_getinfo($http2ch, CURLINFO_HTTP_CODE);
-        $response_header_lines = explode( PHP_EOL, $response_header );
-        $response_headers = [];
-        foreach( $response_header_lines as $line ){
-            $split_line = explode( ':', $line, 2);
-            if( count($split_line) == 2 ){
-                $response_headers[ strtolower(trim($split_line[0])) ] = trim( $split_line[1] );
-            }
+        $hours = intval( $this->api_config['notification_expiration_hours'] ?? 24 );
+        $expiration = time() + 3600 * $hours;
+
+        if( $this->verbose ){
+            $this->log( 'INFO', 'Push to %s (%s): %s', $device_token, $environment ?? 'production', json_encode( $message ) );
         }
-        $this->log( 'INFO', 'apns response status: %s ', $status );
-        $this->log( 'INFO', 'apns response header: %s ', json_encode($response_headers) );
-        $this->sql->insert_or_update( 'notifications', [ 'device_token' => $device_token, 'cs_user_id' => $cs_user_id, 'status' => $status, 'apnsid' => $response_headers['apns-id'] ] );
+        $result = $apns->send( $device_token, $message, $environment, $collapse_id, $expiration );
+        $status = $result['status'];
+
+        $this->sql->insert_or_update( 'notifications', [ 'device_token' => $device_token, 'cs_user_id' => $cs_user_id, 'status' => $status, 'apnid' => $result['apns_id'] ?? '' ] );
         $notification_id = $this->sql->insert_id();
+
         if( $status == 200 ){
-            if( $this->verbose ){
-                $this->log( 'INFO', 'Successfully send notification on %s to %s', $url, $device_token );
-            }
-        }else{
-            if( $this->verbose ){
-                $this->log( 'WARNING', 'Failed to send notification to %s with status %d and info %s (using %s)', $device_token, $status, $response_body, $url );
-            }
-            $notification_id = false;
+            $this->log( 'INFO', 'Successfully sent notification to %s apns-id %s', $device_token, $result['apns_id'] ?? '' );
+            return $notification_id;
         }
-        return $notification_id;
-    }
-    
-    function base64($data) {
-          return rtrim(strtr(base64_encode(json_encode($data)), '+/', '-_'), '=');
+        $this->log( 'WARNING', 'Failed to send notification to %s with status %d reason %s %s', $device_token, $status, $result['reason'] ?? '', $result['error'] ?? '' );
+        if( Apns::is_dead_token( $status, $result['reason'] ) ){
+            $this->log( 'INFO', 'Disabling device %s for user %s (%s)', $device_token, $cs_user_id, $result['reason'] ?? $status );
+            $this->sql->execute_query( sprintf( "UPDATE notifications_devices SET enabled = 0 WHERE device_token = '%s'", $this->sql->escape( $device_token ) ) );
+        }
+        return false;
     }
 
 };
