@@ -1663,6 +1663,20 @@ class GarminProcess {
      *    and if necessary will extract information from the fit file
      *    will be called for table fitfiles, cbids will be file_id of the table (fitfiles)
      */
+    /**
+     *  The activities linked to these FIT files, from fitfiles.activity_id (set with
+     *  activities.file_id when they are linked), by primary key. activities.file_id has no
+     *  index: looking it up scanned the whole table, over a minute per FIT callback.
+     */
+    function activity_ids_for_files( array $file_ids ){
+        $file_ids = array_filter( array_map( 'intval', $file_ids ) );
+        if( count( $file_ids ) == 0 ){
+            return array();
+        }
+        $query = sprintf( 'SELECT activity_id FROM fitfiles WHERE file_id IN (%s) AND activity_id IS NOT NULL', implode( ',', $file_ids ) );
+        return array_map( function( $r ){ return intval( $r['activity_id'] ); }, $this->sql->query_as_array( $query ) );
+    }
+
     function run_file_callback( string $table, array $cbids ){
         $this->ensure_schema();
         $saved = array();
@@ -1675,8 +1689,7 @@ class GarminProcess {
 
         // The FIT file is in: the activity can now be opened in full, push it
         if( $table == 'fitfiles' && count( $saved ) > 0 && isset( $this->api_config['apn_url'] ) ){
-            $query = sprintf( 'SELECT activity_id FROM activities WHERE file_id IN (%s)', implode( ',', $saved ) );
-            $activity_ids = array_map( function( $r ){ return intval( $r['activity_id'] ); }, $this->sql->query_as_array( $query ) );
+            $activity_ids = $this->activity_ids_for_files( $saved );
             if( count( $activity_ids ) > 0 ){
                 $this->notification_push_for_activities( $activity_ids, true );
             }

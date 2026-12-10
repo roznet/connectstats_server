@@ -20,7 +20,7 @@ Garmin ping: file ──▶ runfitfiles.php ──▶ runcallback.php
                                         one push per user ──▶ APNs ──▶ device
 ```
 
-The FIT normally arrives a few seconds to minutes after the summary, so most pushes are sent by `run_file_callback`. The `ready` task covers a FIT that arrived first, the `fallback` task covers activities that never get a FIT (manual entries) or whose download failed.
+The FIT normally arrives a few seconds to minutes after the summary, so most pushes are sent by `run_file_callback`. It finds the activity through `fitfiles.activity_id` (`activity_ids_for_files`, by primary key): `activities.file_id` has no index, and looking it up there scanned the whole table, over a minute per FIT callback on prod (10 Dec 2026). The `ready` task covers a FIT that arrived first, the `fallback` task covers activities that never get a FIT (manual entries) or whose download failed.
 
 ## Rules (`notification_push_for_activities`)
 

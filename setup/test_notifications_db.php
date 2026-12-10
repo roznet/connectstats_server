@@ -144,7 +144,8 @@ function add_activity( int $n, int $user, int $start, array $summary, bool $with
 }
 function add_fit( int $n, int $user, int $start ){
     global $x;
-    $x( sprintf( 'INSERT INTO fitfiles (file_id, cs_user_id, asset_id, startTimeInSeconds) VALUES (%d, %d, %d, %d)', ID0 + $n, $user, ID0 + $n, $start ) );
+    // linked both ways, as process() does
+    $x( sprintf( 'INSERT INTO fitfiles (file_id, cs_user_id, asset_id, startTimeInSeconds, activity_id) VALUES (%d, %d, %d, %d, %d)', ID0 + $n, $user, ID0 + $n, $start, ID0 + $n ) );
     $x( sprintf( 'UPDATE activities SET file_id = %d WHERE activity_id = %d', ID0 + $n, ID0 + $n ) );
 }
 function claim( int $n ){
@@ -179,6 +180,7 @@ check( $p->notification_push_for_activities( [ ID0 + 1 ], true ) == 0, 'summary 
 check( count( mock_requests() ) == 0 && claim( 1 ) === NULL, 'summary alone: nothing sent, nothing claimed' );
 
 add_fit( 1, USER, $now - 3600 );
+check( $p->activity_ids_for_files( [ ID0 + 1, ID0 + 999 ] ) == [ ID0 + 1 ], 'FIT callback finds the activity of its file', json_encode( $p->activity_ids_for_files( [ ID0 + 1, ID0 + 999 ] ) ) );
 check( $p->notification_push_for_activities( [ ID0 + 1 ], true ) == 1, 'FIT in: one push for the user' );
 $requests = mock_requests();
 check( count( $requests ) == 3, 'FIT in: one request per enabled device', count( $requests ) );
