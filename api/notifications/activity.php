@@ -26,28 +26,27 @@
 
 /*
  *
- * usage: activity.php activity_id
- * 
- *       Arg: activity_id should be an activity_id for which some devices may need to be notified
+ * usage: php activity.php MODE activity_id [activity_id ...]
  *
- *       Description: This will check if the activity was already notified, and if not and user has enabled notificaiton and is active will push a notification
+ *   MODE ready     push the activities whose FIT file is already saved (the others wait for
+ *                  run_file_callback, which pushes them once their FIT is in)
+ *   MODE fallback  push the activities still not pushed, FIT or not (scheduled
+ *                  notification_fallback_minutes after the summary arrived)
+ *   MODE activities  tasks queued before this change: same as fallback
+ *
+ *   One push per user, at most once per activity: see notification_push_for_activities
  */
 
 include_once('../shared.php');
 
 $process = new GarminProcess();
 $process->set_verbose(true);
-
 $process->ensure_commandline($argv??NULL);
+
 if( isset( $argv[1] ) ){
     array_shift( $argv ); // get rid of 0
-
-    $table = array_shift( $argv );
-
-    foreach( $argv as $one ){
-        $activity_id = intval($one);
-        $process->notification_push_for_activity( $one );
-    }
+    $mode = array_shift( $argv );
+    $require_ready = ( $mode == 'ready' );
+    $process->notification_push_for_activities( array_map( 'intval', $argv ), $require_ready );
 }
-
 ?>

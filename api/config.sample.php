@@ -127,6 +127,22 @@ $api_config = array(
     // OPTIONAL (default false): for test boxes running on a copy of real data.
     // Skips push notifications, weather queries and S3 writes/deletes (S3 reads still work).
     //'sandbox' => true,
-    
+
+    // OPTIONAL push notifications through APNs (designs/notifications.md). Without apn_url, no push.
+    //'apn_url' => 'https://api.push.apple.com',
+    //'apn_url_sandbox' => 'https://api.sandbox.push.apple.com', // devices registered as 'sandbox' (debug builds)
+    //'apn_keyfile' => '/etc/connectstats/AuthKey_XXXXXXXXXX.p8',
+    //'apn_keyid' => 'XXXXXXXXXX',
+    //'apn_teamid' => 'XXXXXXXXXX',
+    //'apn_bundleid' => 'net.ro-z.connectstats',
+    // minutes after the summary before pushing an activity whose FIT never came (default 10)
+    //'notification_fallback_minutes' => 10,
+    // activities that started longer ago than this never push, so backfills stay quiet (default 48)
+    //'notification_max_age_hours' => 48,
+    // APNs keeps an undelivered push this long (default 24)
+    //'notification_expiration_hours' => 24,
+    // with 'sandbox' => true, still send pushes (test box with its own APNs setup)
+    //'apn_allow_in_sandbox' => false,
+
 );
 ?>

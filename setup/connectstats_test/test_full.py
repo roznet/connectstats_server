@@ -706,11 +706,23 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     api_dir = os.path.join(PROJECT_ROOT, "api")
     garmin_dir = os.path.join(api_dir, "garmin")
 
+    # 0. Push notification unit tests (no database, no network)
+    suite.start_test("notification unit tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_notifications.php")],
+                            capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "notification unit tests", result.stdout[-2000:] + result.stderr[-500:])
+
     # 1. Reset database
     suite.start_test("reset database")
     resp = client.get("api/connectstats/reset", system=True)
     suite.check(resp.ok, "reset database", f"status={resp.status}")
     client.clear_token_cache()
+
+    # 1b. Push notification integration tests: database + mock APNs, own rows only
+    suite.start_test("notification integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_notifications_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "notification integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
     # 2. Register test users
     suite.start_test("register user 1")
