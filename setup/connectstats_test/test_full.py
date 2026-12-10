@@ -655,6 +655,41 @@ def _test_task_timeout(config: Config, suite: TestSuite, max_wait: int = 40) -> 
     suite.check(row is not None and row[0] in (124, 137) and row[1] < 25, "stuck queue task stopped", f"row={row}")
 
 
+def _test_delayed_task(config: Config, suite: TestSuite, max_wait: int = 40) -> None:
+    """A delayed task (not_before_ts) runs once due, even after the workers ran newer tasks.
+
+    Workers look for tasks after the last one they ran: a delayed task has a lower id by the
+    time it is due (the notification fallback, 10 minutes after the summary)."""
+    suite.start_test("delayed queue task runs once due")
+    with config.queue_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO tasks (task_command, task_cwd, not_before_ts) "
+                       "VALUES ('true', '/tmp', NOW() + INTERVAL 4 SECOND)")
+        delayed_id = cursor.lastrowid
+        # newer tasks on every queue index, so each worker's last task is after the delayed one
+        newer = []
+        for _ in range(6):
+            cursor.execute("INSERT INTO tasks (task_command, task_cwd) VALUES ('true', '/tmp')")
+            newer.append(cursor.lastrowid)
+        conn.commit()
+    row = None
+    newer_done = 0
+    for _ in range(max_wait):
+        with config.queue_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT finished_ts, exec_status FROM tasks WHERE task_id = %s AND finished_ts IS NOT NULL",
+                           (delayed_id,))
+            row = cursor.fetchone()
+            cursor.execute("SELECT COUNT(*) FROM tasks WHERE task_id IN (%s) AND finished_ts IS NOT NULL"
+                           % ",".join(str(i) for i in newer))
+            newer_done = cursor.fetchone()[0]
+        if row:
+            break
+        time.sleep(1)
+    suite.check(row is not None and row[1] == 0 and newer_done == len(newer), "delayed queue task runs once due",
+                f"row={row} newer_done={newer_done}/{len(newer)}")
+
+
 def _test_health_and_smoke(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:
     cs_dir = os.path.join(api_dir, "connectstats")
 
@@ -893,6 +928,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     # 13b. Health endpoint, smoke account and smoke test, scripts skip the smoke account
     _test_health_and_smoke(client, config, suite, api_dir)
     _test_task_timeout(config, suite)
+    _test_delayed_task(config, suite)
 
     # 14. Run schema checks
     test_schema.run(config, suite)

@@ -66,7 +66,7 @@ health_level( $status, $checks['db']['status'] );
 $queue_count = intval( $api_config['queue_count'] ?? 5 );
 $qsql = new sql_helper( $api_config, 'db_queue' );
 $workers = $qsql->query_first_row( "SELECT COUNT(*) AS n FROM queues WHERE status = 'running' AND heartbeat_ts > NOW() - INTERVAL 2 MINUTE" );
-$pending = $qsql->query_first_row( 'SELECT COUNT(*) AS n, TIMESTAMPDIFF(SECOND, MIN(created_ts), NOW()) AS oldest_s FROM tasks WHERE finished_ts IS NULL AND ( not_before_ts IS NULL OR not_before_ts < NOW() )' );
+$pending = $qsql->query_first_row( 'SELECT COUNT(*) AS n, TIMESTAMPDIFF(SECOND, MIN(GREATEST(created_ts, COALESCE(not_before_ts, created_ts))), NOW()) AS oldest_s FROM tasks WHERE finished_ts IS NULL AND ( not_before_ts IS NULL OR not_before_ts < NOW() )' );
 $done = $qsql->query_first_row( 'SELECT COUNT(*) AS n, SUM(exec_status <> 0) AS failed FROM tasks WHERE finished_ts > NOW() - INTERVAL 1 HOUR' );
 $q = array(
     'workers_alive' => intval( $workers['n'] ?? 0 ),
