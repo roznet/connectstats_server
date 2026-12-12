@@ -95,7 +95,6 @@ class BugReport
             $this->sql->create_or_alter('gc_bugreports', $this->fields, true);
             $this->sql->ensure_field('gc_bugreports', 'replied', 'DATETIME');
         }
-        $this->list_url = sprintf('https://%s/%s', $_SERVER['HTTP_HOST'], str_replace('new.php', 'list.php', $_SERVER['REQUEST_URI']));
         $this->updated = false;
 
         if ($this->debug) {
@@ -318,6 +317,17 @@ class BugReport
         return mail($to, $subject, $msg, $headers);
     }
 
+    /**
+     * Admin link to one report, for the notification email: same host and directory as this
+     * request, a single slash after the host (a '//' path makes Safari ask for the Basic auth
+     * password again on every page), and without the reporter's update token.
+     */
+    function list_url($id)
+    {
+        $dir = rtrim(dirname(strtok($_SERVER['REQUEST_URI'] ?? '/', '?')), '/');
+        return sprintf('https://%s%s/list?id=%d', $_SERVER['HTTP_HOST'], $dir, intval($id));
+    }
+
     function send_email_if_necesssary()
     {
         // Report/email control
@@ -364,8 +374,7 @@ class BugReport
                 } else {
                     $reply_to = $row['email'];
                 }
-                $listurl = sprintf('https://%s/%s', $_SERVER['HTTP_HOST'], str_replace('bugreport/new', 'bugreport/list', $_SERVER['REQUEST_URI']));
-                $msg .= sprintf('Bug report: %s', $listurl, PHP_EOL);
+                $msg .= sprintf('Bug report: %s', $this->list_url($this->new_id));
                 if ($this->email_bug_to) {
                     if (!$this->send_email($this->email_bug_to, $subject, $msg, $reply_to)) {
                         print('<div class="card warning"><p>Failed to email! Please go to the <a href="https://ro-z.net">web site</a> or twitter <a href="https://twitter.com/connectstats">@connectstats</a> to report.</p></div>' . PHP_EOL);
