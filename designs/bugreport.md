@@ -45,6 +45,8 @@ Two-stage process driven by the iOS app:
 
 2. **Stage 2 - Description form**: Server renders an HTML form with the `id`. User enters description + optional email, submits. Server updates the DB row, then optionally sends an email notification.
 
+The page is shown in the app's web view, so it is styled like the app's iOS settings screens (system font, grouped background, rounded cards, the app's `#3583f3` accent, light and dark mode) with inline CSS and no external assets. Two pieces of its markup are a contract with the app: the app reads the hidden `#commonid` input with JavaScript to link follow-up reports, and the app's test target checks for `<input type="submit" class="buttonbox" value="submit" id="submit_button"/>` verbatim. Restyle through CSS, not by changing those elements.
+
 ### Gatekeeping (checked before showing the form)
 
 - **Minimum version**: `gc_minimum_version` table stores required app/system versions. Outdated apps get a "please update" message.

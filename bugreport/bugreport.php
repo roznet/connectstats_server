@@ -368,9 +368,9 @@ class BugReport
                 $msg .= sprintf('Bug report: %s', $listurl, PHP_EOL);
                 if ($this->email_bug_to) {
                     if (!$this->send_email($this->email_bug_to, $subject, $msg, $reply_to)) {
-                        print('<p>Failed to email!, please go to the <a href="https://ro-z.net">web site</a> or twitter <a href="https://twitter.com/connectstats">@connectstats</a> to report</p>' . PHP_EOL);
+                        print('<div class="card warning"><p>Failed to email! Please go to the <a href="https://ro-z.net">web site</a> or twitter <a href="https://twitter.com/connectstats">@connectstats</a> to report.</p></div>' . PHP_EOL);
                     } else {
-                        print('<h3>Email sent!</h3>');
+                        print('<p class="status-note">Email sent!</p>');
                     }
                 }
             } catch (Exception $e) {
