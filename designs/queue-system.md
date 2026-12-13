@@ -110,6 +110,7 @@ $queue->add_task('php runfitfiles.php 456', '/path/to/cwd', time() + 60);
 | fitfiles | runfitfiles.php | Process file webhook |
 | callback | runcallback.php | Download FIT file |
 | fitextract | runfitextract.php | Extract FIT session data |
+| backfill | runbackfill.php | Send one Garmin backfill window, paced (backfill.md) |
 | maintenance | maintenance.php | Database cleanup (e.g. from /api/garmin/maintenance.php) |
 | notification | activity.php / push.php | Send push notifications (from /api/notifications/) |
 

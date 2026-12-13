@@ -107,10 +107,23 @@ $api_config = array(
     's3_secret_key'=> '',
     's3_region'=>'',
 
-    // Threshold to ignore activities when getting data from server
+    // FIT files of activities older than this are not downloaded (summaries are always stored).
+    // Keep it above backfill_initial_days, or backfilled history has no FIT files
     'ignore_activities_months_threshold' => 12,
-    // Threshold to ignore fit extraction, weather queries
+    // No weather query for activities older than this (the FIT extract itself runs at any age)
     'ignore_fitextract_hours_threshold' => 24*5,
+
+    // Garmin backfill (designs/backfill.md). A new user's first use of the app asks Garmin for
+    // this many days of history (default 90, 0 turns it off)
+    //'backfill_initial_days' => 90,
+    // Days per Garmin request (default 30: Garmin refuses longer ranges)
+    //'backfill_window_days' => 30,
+    // Seconds between two requests of the same user (default 120)
+    //'backfill_pace_seconds' => 120,
+    // A user counts as new this many days after they first logged in (default 7)
+    //'backfill_new_user_days' => 7,
+    // Garmin's backfill endpoint (default https://apis.garmin.com/wellness-api/rest/backfill/activities)
+    //'url_backfill_activities' => 'https://apis.garmin.com/wellness-api/rest/backfill/activities',
     // OPTIONAL a date to ignore any activities before that date in any processing
     //'ignore_activities_date_threshold' => 1575158293,
 

@@ -10,7 +10,7 @@ MAIN_TABLES = [
     "cache_activities", "cache_activities_map",
     "cache_fitfiles", "cache_fitfiles_map",
     "activities", "weather", "fitsession", "fitfiles",
-    "assets", "assets_s3", "garmin_oauth2", "schema",
+    "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
 ]
 
 # Tables in the queue database
@@ -23,6 +23,7 @@ KEY_COLUMNS = {
     "garmin_oauth2": ["userId", "access_token", "refresh_token", "access_expires_ts", "refresh_expires_ts"],
     "fitfiles": ["file_id", "callbackURL", "summaryId", "activity_id"],
     "users": ["cs_user_id", "userId"],
+    "backfills": ["backfill_id", "cs_user_id", "kind", "seq", "start_ts", "end_ts", "status"],
 }
 
 # Tables that need AUTO_INCREMENT on their primary key
@@ -36,6 +37,7 @@ AUTO_INCREMENT_TABLES = {
     "assets": "asset_id",
     "assets_s3": "asset_id",
     "usage": "usage_id",
+    "backfills": "backfill_id",
 }
 
 
