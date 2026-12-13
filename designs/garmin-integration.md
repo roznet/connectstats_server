@@ -267,10 +267,12 @@ For activities like triathlons:
 The server implements configurable retention:
 
 ```php
-// Ignore activities older than this
+// FIT files of activities older than this are not downloaded (file_callback_one).
+// Summaries are always stored. Must stay above the 3-month initial backfill (backfill.md)
 'ignore_activities_months_threshold' => 12,
 
-// Don't re-extract FIT data more often than this
+// No weather query for activities older than this (fit_extract). The FIT extract itself
+// (fitsession) runs at any age since the backfill (backfill.md)
 'ignore_fitextract_hours_threshold' => 120,
 ```
 

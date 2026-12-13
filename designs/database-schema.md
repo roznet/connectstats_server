@@ -308,6 +308,32 @@ CREATE TABLE notifications_activities (
 );
 ```
 
+## Backfill Tables
+
+### backfills
+
+One row per Garmin backfill window of a user (schema v12, created with its unique key by `Backfill::create_table`). See backfill.md for the statuses.
+
+```sql
+CREATE TABLE backfills (
+    backfill_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL,
+    userId VARCHAR(128),
+    kind VARCHAR(16) NOT NULL,       -- 'initial'
+    seq INT UNSIGNED NOT NULL,       -- 0 = newest window
+    start_ts BIGINT(20) UNSIGNED NOT NULL,
+    end_ts BIGINT(20) UNSIGNED NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'queued',
+    http_status INT,
+    attempts INT UNSIGNED DEFAULT 0,
+    message VARCHAR(256),
+    requested_ts DATETIME,
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY user_kind_seq (cs_user_id, kind, seq)
+);
+```
+
 ## Queue Tables (Separate Database)
 
 Schema for tables managed by `api/queue.php`.

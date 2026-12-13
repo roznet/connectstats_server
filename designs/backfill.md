@@ -1,475 +1,159 @@
-# Backfill System Design
+# Backfill
 
 ## Overview
 
-The backfill system allows retrieval of historical activity data from Garmin Health API for users who register with ConnectStats. This addresses the limitation that Garmin only pushes new activities via webhooks - historical data must be explicitly requested.
+Garmin only pushes activities a user uploads after connecting to ConnectStats. A backfill asks
+Garmin to push a past time window again: Garmin answers `202` and the activity summaries and
+FIT files then arrive later through the ordinary webhooks (`garmin/activities`, `garmin/file`),
+which store them as usual. Nothing else changes in the pipeline.
 
-## Design Goals
+Two phases (roznet/connectstats_server#15, parent roznet/connectstats#149):
 
-1. **Automatic initial backfill**: 3 months of history after user registration
-2. **User-initiated extended backfill**: Up to 2 years total, triggered from the app
-3. **Cost-conscious**: Minimize storage for users who try the app but don't return
-4. **Reliable**: Track backfill state to avoid duplicate requests and handle failures
+1. **Built: initial backfill.** A new user gets the last 3 months (90 days) automatically
+   (decided 2026-12-08).
+2. **Not built: longer history on request.** Established users ask for older history from the
+   app ("Load older history"), summaries first and FIT on demand (decided 2026-12-13). See the
+   issue for the open points.
 
-## Workflow
+Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
 
-### Initial Backfill (Server-Initiated)
-
-```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  User registers │────▶│  Server waits    │────▶│  Trigger 3-month│
-│  (OAuth flow)   │     │  for first sync  │     │  backfill       │
-└─────────────────┘     └──────────────────┘     └─────────────────┘
-                                                          │
-                        ┌──────────────────┐              │
-                        │  Garmin sends    │◀─────────────┘
-                        │  data via webhook│
-                        └──────────────────┘
-                                 │
-                        ┌────────▼─────────┐
-                        │  Normal webhook  │
-                        │  processing      │
-                        └──────────────────┘
-```
-
-**Trigger condition**: First successful `/api/connectstats/search` call after registration (indicates user is actively using the app).
-
-### Extended Backfill (User-Initiated)
+## Initial backfill
 
 ```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  User taps      │────▶│  App calls       │────▶│  Server requests│
-│  "Load More"    │     │  backfill API    │     │  next 3-month   │
-└─────────────────┘     └──────────────────┘     │  window         │
-                                                 └─────────────────┘
+ app: first search / json / file of the day
+        │  record_usage → maybe_start_initial_backfill
+        ▼
+ Backfill::maybe_start_initial
+   new user? OAuth 2.0 credentials? no backfill yet?
+        │  3 rows in `backfills` (status queued), 3 queue tasks paced
+        ▼
+ garmin/runbackfill.php <backfill_id>          (queue worker, one per window)
+   GET url_backfill_activities?summaryStartTimeInSeconds=&summaryEndTimeInSeconds=
+   Authorization: Bearer <user's OAuth 2.0 access token>
+        │  202
+        ▼
+ Garmin pushes the window's activities and files to the webhooks, later
 ```
 
-**Constraints**:
-- Maximum 2 years total backfill (8 × 3-month windows)
-- Only one pending backfill request per user at a time
-- Minimum 1 hour between backfill requests (rate limiting)
+**Trigger.** `record_usage` (called by `search`, `json` and `file` after a successful,
+authenticated request) already writes `users_usage` once a day per user. That branch, which
+also runs on the user's very first request, calls `maybe_start_initial_backfill`. So the check
+costs nothing on other requests, and no endpoint changed. It never fails the request:
+exceptions are logged and swallowed.
 
-## Database Schema
+**Who gets it.** All of these must hold:
 
-### New Table: `backfills`
+- the `users` row was created less than `backfill_new_user_days` (7) ago. Existing users never
+  start one automatically: `users` is keyed by the Garmin `userId`, so a returning user who
+  logs in again keeps their old `created_ts`
+- the user has OAuth 2.0 credentials (`garmin_oauth2`): Garmin only accepts the request with a
+  Bearer token. Without them, nothing is stored and the next day's first request tries again
+- the user has no `initial` backfill yet
+- not the smoke account
+
+**Windows.** `backfill_initial_days` (90) is split into windows of `backfill_window_days` (30,
+Garmin refuses longer ranges), newest first, ending at the time of the trigger. Each window is
+one row, inserted with `INSERT IGNORE` on `UNIQUE (cs_user_id, kind, seq)`, so two concurrent
+triggers queue each window once and a window is never requested twice.
+
+**Pacing.** One queue task per window: the newest now, then one every
+`backfill_pace_seconds` (120). Keeps the burst of FIT downloads that follows each window
+spread out, and stays well inside Garmin's rate limits.
+
+**Garmin's answers** (`Backfill::run`):
+
+| HTTP | Status | What happens |
+|---|---|---|
+| 202 (or 200) | `requested` | Done: Garmin will push the data |
+| 409 | `duplicate` | Garmin already has this range requested: done, nothing to do |
+| 412 | `no_permission` | The user didn't grant historical data in Garmin Connect (off by default). The user's other queued windows are marked the same, as Garmin would refuse them too. Logged in `error_backfills` |
+| 401 | `failed` | After one token refresh (`GarminOAuth2::bearer_request`): the grant is gone |
+| 429, 5xx, no answer | `queued` | Retried by a new task, waiting longer each time, up to `MAX_ATTEMPTS` (4), then `failed` |
+| anything else (400...) | `failed` | Logged in `error_backfills` |
+
+A task only sends a request for a row still `queued`, so running a task twice does nothing.
+
+## Pipeline changes for history
+
+- **No pushes.** `notification_push_for_activities` already skipped activities older than
+  `notification_max_age_hours` (48). It now also skips activities that started before the end
+  of the user's latest backfill window (`Backfill::backfill_end_for_users`). The initial window
+  ends when the user first used the app, so a new user isn't pushed the last 2 days of their
+  history either. Activities after that push as before.
+- **FIT extract at any age.** `should_fit_extract` no longer checks the activity's age: the
+  backfilled history gets its `fitsession` row (and the MCP reads it). It still checks the file
+  is a FIT and the user is active.
+- **Weather stays recent only.** `fit_extract` still queries weather only for activities newer
+  than `ignore_fitextract_hours_threshold` (5 days): it's a paid call per activity.
+- **FIT downloads.** `file_callback_one` skips FIT files older than
+  `ignore_activities_months_threshold` (12 in the sample config); summaries are always stored.
+  It must stay above 3 months for the backfill to bring FIT files: check the production value.
+
+## Table `backfills`
+
+Created by `Backfill::create_table` from `ensure_schema` (schema v12), with its keys, since the
+`ensure_schema` loop only adds columns.
 
 ```sql
 CREATE TABLE backfills (
     backfill_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     cs_user_id BIGINT(20) UNSIGNED NOT NULL,
-    token_id BIGINT(20) UNSIGNED NOT NULL,
-
-    -- Time window requested (epoch seconds)
-    window_start BIGINT(20) UNSIGNED NOT NULL,
-    window_end BIGINT(20) UNSIGNED NOT NULL,
-
-    -- Garmin job tracking
-    job_id VARCHAR(128),
-
-    -- Status: pending, completed, failed, expired
-    status VARCHAR(32) DEFAULT 'pending',
-    error_message TEXT,
-
-    -- Timestamps
-    requested_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    completed_ts DATETIME,
-
-    -- Tracking
-    activities_received INT UNSIGNED DEFAULT 0,
-    files_received INT UNSIGNED DEFAULT 0,
-
-    INDEX idx_user_status (cs_user_id, status),
-    INDEX idx_token (token_id),
-    INDEX idx_job (job_id)
+    userId VARCHAR(128),                  -- Garmin userId, for the Bearer token
+    kind VARCHAR(16) NOT NULL,            -- 'initial' (phase 2 adds its own)
+    seq INT UNSIGNED NOT NULL,            -- window number within the kind, 0 = newest
+    start_ts BIGINT(20) UNSIGNED NOT NULL,
+    end_ts BIGINT(20) UNSIGNED NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'queued',  -- queued, requested, duplicate, no_permission, failed
+    http_status INT,                      -- Garmin's last answer
+    attempts INT UNSIGNED DEFAULT 0,
+    message VARCHAR(256),                 -- Garmin's last body, cut
+    requested_ts DATETIME,                -- last attempt
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY user_kind_seq (cs_user_id, kind, seq)
 );
 ```
 
-### Modified Table: `users`
+Garmin sends no "backfill complete" signal and the pushed data carries no backfill id, so
+nothing tracks what arrived per window: `requested` means Garmin accepted it.
 
-Add field to track backfill eligibility:
+## Manual runs
 
-```sql
-ALTER TABLE users ADD COLUMN initial_backfill_done TINYINT(1) DEFAULT 0;
-ALTER TABLE users ADD COLUMN backfill_eligible_ts DATETIME;
+```bash
+cd api/connectstats
+php backfill.php <cs_user_id>                     # show the user's windows
+php backfill.php <cs_user_id> --execute [--days=N] # queue an initial backfill (default 90 days)
 ```
 
-## API Endpoints
-
-### 1. Check Backfill Status
-
-**Endpoint**: `GET /api/connectstats/backfill_status`
-
-**Authentication**: OAuth 1.0 header (existing)
-
-**Parameters**:
-- `token_id`: User's token ID
-
-**Response**:
-```json
-{
-    "initial_backfill_done": true,
-    "total_months_backfilled": 3,
-    "max_months_allowed": 24,
-    "can_request_more": true,
-    "pending_request": null,
-    "oldest_activity_date": "2024-01-15",
-    "backfill_history": [
-        {
-            "window_start": 1704067200,
-            "window_end": 1711929600,
-            "status": "completed",
-            "activities_received": 45
-        }
-    ]
-}
-```
-
-### 2. Request Extended Backfill
-
-**Endpoint**: `POST /api/connectstats/backfill_request`
-
-**Authentication**: OAuth 1.0 header (existing)
-
-**Parameters**:
-- `token_id`: User's token ID
-- `months`: Number of additional months to backfill (default: 3, max: 3)
-
-**Response** (success):
-```json
-{
-    "status": "requested",
-    "backfill_id": 123,
-    "window_start": 1696118400,
-    "window_end": 1704067200,
-    "message": "Backfill requested. Activities will appear shortly."
-}
-```
-
-**Response** (error):
-```json
-{
-    "error": "backfill_pending",
-    "message": "A backfill request is already in progress.",
-    "pending_since": "2024-01-20T10:30:00Z"
-}
-```
-
-## Server Implementation
-
-### 1. Trigger Initial Backfill
-
-Location: `api/shared.php` - modify `search_activities()` or create wrapper
-
-```php
-function maybe_trigger_initial_backfill($token_id) {
-    // Check if initial backfill already done
-    $user = $this->sql->query_first_row(
-        "SELECT u.cs_user_id, u.initial_backfill_done, t.token_id
-         FROM users u
-         JOIN tokens t ON u.cs_user_id = t.cs_user_id
-         WHERE t.token_id = $token_id"
-    );
-
-    if ($user && !$user['initial_backfill_done']) {
-        $this->request_backfill($token_id, 3); // 3 months
-        $this->sql->execute_query(
-            "UPDATE users SET initial_backfill_done = 1
-             WHERE cs_user_id = {$user['cs_user_id']}"
-        );
-    }
-}
-```
-
-### 2. Request Backfill from Garmin
-
-Location: `api/lib/Backfill.php` (new file)
-
-```php
-class Backfill {
-    private $sql;
-    private $auth;
-    private $api_config;
-
-    const SECONDS_PER_MONTH = 2592000; // 30 days
-    const MAX_MONTHS = 24;
-    const WINDOW_MONTHS = 3;
-
-    function request_backfill($token_id, $months = 3) {
-        // Calculate time window
-        $end_time = $this->get_earliest_backfill_end($token_id);
-        $start_time = $end_time - ($months * self::SECONDS_PER_MONTH);
-
-        // Check limits
-        if (!$this->can_request_backfill($token_id, $start_time)) {
-            return ['error' => 'limit_reached'];
-        }
-
-        // Get user token
-        $token = $this->sql->query_first_row(
-            "SELECT * FROM tokens WHERE token_id = $token_id"
-        );
-
-        // Build Garmin backfill URL
-        $url = sprintf(
-            'https://healthapi.garmin.com/wellness-api/rest/backfill/activities?summaryStartTimeInSeconds=%d&summaryEndTimeInSeconds=%d',
-            $start_time,
-            $end_time
-        );
-
-        // Make OAuth-signed request to Garmin
-        $response = $this->auth->get_url_data(
-            $url,
-            $token['userAccessToken'],
-            $token['userAccessTokenSecret']
-        );
-
-        // Parse job ID from response
-        $result = json_decode($response, true);
-        $job_id = $result['jobId'] ?? null;
-
-        // Record backfill request
-        $this->sql->insert_or_update('backfills', [
-            'cs_user_id' => $token['cs_user_id'],
-            'token_id' => $token_id,
-            'window_start' => $start_time,
-            'window_end' => $end_time,
-            'job_id' => $job_id,
-            'status' => 'pending'
-        ]);
-
-        return [
-            'status' => 'requested',
-            'backfill_id' => $this->sql->insert_id(),
-            'window_start' => $start_time,
-            'window_end' => $end_time
-        ];
-    }
-
-    function get_earliest_backfill_end($token_id) {
-        // Find the earliest window we've already backfilled
-        $row = $this->sql->query_first_row(
-            "SELECT MIN(window_start) as earliest
-             FROM backfills
-             WHERE token_id = $token_id AND status = 'completed'"
-        );
-
-        if ($row && $row['earliest']) {
-            return $row['earliest'];
-        }
-
-        // No backfill yet - start from now
-        return time();
-    }
-
-    function can_request_backfill($token_id, $proposed_start) {
-        // Check max 2 years limit
-        $two_years_ago = time() - (self::MAX_MONTHS * self::SECONDS_PER_MONTH);
-        if ($proposed_start < $two_years_ago) {
-            return false;
-        }
-
-        // Check no pending request
-        $pending = $this->sql->query_first_row(
-            "SELECT backfill_id FROM backfills
-             WHERE token_id = $token_id AND status = 'pending'"
-        );
-        if ($pending) {
-            return false;
-        }
-
-        // Check rate limit (1 hour between requests)
-        $recent = $this->sql->query_first_row(
-            "SELECT backfill_id FROM backfills
-             WHERE token_id = $token_id
-             AND requested_ts > DATE_SUB(NOW(), INTERVAL 1 HOUR)"
-        );
-        if ($recent) {
-            return false;
-        }
-
-        return true;
-    }
-}
-```
-
-### 3. Track Backfill Completion
-
-When activities arrive via webhook, check if they're from a backfill and update tracking.
-
-Location: `api/shared.php` - modify `process()` for activities
-
-```php
-function update_backfill_tracking($token_id, $activity_start_time) {
-    // Find matching pending backfill
-    $backfill = $this->sql->query_first_row(
-        "SELECT backfill_id, window_start, window_end
-         FROM backfills
-         WHERE token_id = $token_id
-         AND status = 'pending'
-         AND $activity_start_time BETWEEN window_start AND window_end"
-    );
-
-    if ($backfill) {
-        $this->sql->execute_query(
-            "UPDATE backfills
-             SET activities_received = activities_received + 1
-             WHERE backfill_id = {$backfill['backfill_id']}"
-        );
-    }
-}
-```
-
-### 4. Backfill Completion Detection
-
-Garmin doesn't send a "backfill complete" signal. Options:
-
-**Option A**: Mark complete after timeout (e.g., 1 hour with no new activities in window)
-```php
-// Cron job: check for stale pending backfills
-function check_backfill_completion() {
-    $this->sql->execute_query(
-        "UPDATE backfills
-         SET status = 'completed', completed_ts = NOW()
-         WHERE status = 'pending'
-         AND requested_ts < DATE_SUB(NOW(), INTERVAL 1 HOUR)
-         AND activities_received > 0"
-    );
-}
-```
-
-**Option B**: Mark complete when user requests next window (assumes previous is done)
-
-## iOS App Changes
-
-### 1. Settings Screen Addition
-
-Add "Activity History" section:
-
-```
-┌─────────────────────────────────────┐
-│ Activity History                    │
-├─────────────────────────────────────┤
-│ Oldest activity: Jan 15, 2024       │
-│ History loaded: 3 months            │
-│                                     │
-│ [Load More History]                 │
-│ (Up to 2 years available)           │
-└─────────────────────────────────────┘
-```
-
-### 2. API Calls
-
-```objc
-// Check backfill status
-- (void)checkBackfillStatus {
-    GCConnectStatsRequest *req = [GCConnectStatsRequest
-        requestWithPath:@"backfill_status"
-        parameters:@{@"token_id": self.tokenId}];
-    // ...
-}
-
-// Request more history
-- (void)requestMoreHistory {
-    GCConnectStatsRequest *req = [GCConnectStatsRequest
-        requestWithPath:@"backfill_request"
-        method:@"POST"
-        parameters:@{@"token_id": self.tokenId, @"months": @3}];
-    // ...
-}
-```
-
-## Error Handling
-
-### Garmin API Errors
-
-| Error | Action |
-|-------|--------|
-| 401 Unauthorized | Mark token invalid, user needs to re-auth |
-| 429 Rate Limited | Retry after delay, mark backfill as pending |
-| 500 Server Error | Retry with exponential backoff |
-| Timeout | Mark as failed, allow retry |
-
-### Edge Cases
-
-1. **User deregisters during backfill**: Cancel pending backfill, mark as failed
-2. **Token expires during backfill**: Mark as failed, backfill resumes after re-auth
-3. **Duplicate backfill request**: Return existing pending request info
-4. **No activities in window**: Mark as completed with 0 activities
+For users the automatic trigger doesn't cover (existing users, see the open question in the
+issue). Same rules: one `initial` backfill per user, OAuth 2.0 credentials needed.
+`php ../garmin/runbackfill.php <backfill_id>` sends one queued window now.
 
 ## Configuration
 
-Add to `config.php`:
-
-```php
-// Backfill settings
-'backfill_initial_months' => 3,
-'backfill_max_months' => 24,
-'backfill_window_months' => 3,
-'backfill_rate_limit_hours' => 1,
-'backfill_completion_timeout_hours' => 1,
-
-// Garmin backfill endpoints
-'url_backfill_activities' => 'https://healthapi.garmin.com/wellness-api/rest/backfill/activities',
-'url_backfill_activityDetails' => 'https://healthapi.garmin.com/wellness-api/rest/backfill/activityDetails',
-```
-
-## Implementation Phases
-
-### Phase 1: Database & Core Logic
-1. Add `backfills` table to schema
-2. Create `Backfill.php` class
-3. Implement `request_backfill()` function
-4. Add backfill status endpoint
-
-### Phase 2: Automatic Initial Backfill
-1. Hook into first search call
-2. Trigger 3-month backfill
-3. Track completion
-
-### Phase 3: User-Initiated Backfill
-1. Add `backfill_request` endpoint
-2. Implement rate limiting and validation
-3. iOS app UI for requesting more history
-
-### Phase 4: Monitoring & Cleanup
-1. Add cron job for completion detection
-2. Add admin endpoint to view backfill stats
-3. Cleanup old failed backfill records
+| Key | Default | |
+|---|---|---|
+| `backfill_initial_days` | 90 | History asked for a new user. 0 turns the automatic backfill off |
+| `backfill_window_days` | 30 | Days per Garmin request |
+| `backfill_pace_seconds` | 120 | Between two windows of a user (dev config: 2) |
+| `backfill_new_user_days` | 7 | A user is new this long after their `users` row was created |
+| `url_backfill_activities` | `https://apis.garmin.com/wellness-api/rest/backfill/activities` | Dev config: the mock |
 
 ## Testing
 
-### Unit Tests
-- `can_request_backfill()` with various states
-- Time window calculations
-- Rate limiting logic
+- `setup/test_backfill_db.php` (run by `test.py full`): windows, trigger rules, pacing of the
+  queued tasks, 202/409/412/503 handling and retries against the mock
+  (`docker/dev/mock/garmin/backfill.php`, served by `php -S`), the `record_usage` trigger,
+  FIT extract at any age.
+- `setup/test_notifications_db.php`: an activity started before the backfill end doesn't push,
+  one after does.
+- `test_full.py`: the OAuth 2.0 test user's first Bearer search queues 3 windows and the queue
+  worker gets them `requested` from the mock.
 
-### Integration Tests
-- Full backfill request flow (mock Garmin API)
-- Webhook processing with backfill tracking
-- Completion detection
+## Not verified against Garmin yet
 
-### Manual Testing
-1. Register new user → verify 3-month backfill triggered
-2. Wait for activities to arrive
-3. Request extended backfill from app
-4. Verify rate limiting works
-5. Test error scenarios (invalid token, etc.)
-
-## Monitoring
-
-Track these metrics:
-- Backfill requests per day
-- Average activities per backfill
-- Failure rate
-- Storage impact per user
-
-## Storage Considerations
-
-Estimated storage per user for 2 years of data:
-- Activities: ~730 records × 2KB = ~1.5MB
-- FIT files: ~730 files × 100KB = ~73MB (S3)
-- Weather data: ~730 records × 1KB = ~730KB
-
-**Total**: ~75MB per active user for full 2-year backfill
-
-For 1000 users with full backfill: ~75GB (mostly in S3)
+- The endpoint host for OAuth 2.0 (`apis.garmin.com`, as the other OAuth 2.0 endpoints) and the
+  30-day limit per request: both from the plan, not checked in Garmin's Activity API spec.
+  Both are config, so a wrong value is a config change.
+- That a backfill of `activities` also re-sends the activity files (FIT). If it doesn't, the
+  history arrives as summaries only.

@@ -36,6 +36,9 @@ $api_config = array(
     'url_oauth2_user_id' => 'http://app/mock/garmin/oauth2.php?op=user_id',
     'url_oauth2_user_permissions' => 'http://app/mock/garmin/oauth2.php?op=permissions',
     'url_oauth2_user_registration' => 'http://app/mock/garmin/oauth2.php?op=registration',
+    // Garmin activity backfill, mocked (docker/dev/mock/garmin/backfill.php); paced 2 s apart for the tests
+    'url_backfill_activities' => 'http://app/mock/garmin/backfill.php',
+    'backfill_pace_seconds' => 2,
 
     'tmp' => '/var/www/tmp',
     'log' => '/var/www/log',

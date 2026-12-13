@@ -1,0 +1,274 @@
+<?php
+/**
+ *  Integration tests for the Garmin backfill (api/lib/Backfill.php): the real server code
+ *  against the database, with the backfill mock (docker/dev/mock/garmin/backfill.php) served
+ *  by `php -S` on localhost.
+ *
+ *      php setup/test_backfill_db.php [-v]   # exit code 0 when all pass, -v shows the server log
+ *
+ *  Needs config.php on the include path, like every api script (test.py full runs it).
+ *  It only touches its own rows (cs_user_id 990101-990107, file_id 99100000+, the tasks it
+ *  queues), deletes them before and after, and points url_backfill_activities at the mock
+ *  in memory, so it never talks to Garmin.
+ */
+
+chdir( __DIR__ . '/../api/garmin' );
+include_once( '../shared.php' );
+
+$failures = 0;
+$count = 0;
+$verbose = in_array( '-v', $argv );
+
+function check( $cond, $name, $detail = '' ){
+    global $failures, $count, $verbose;
+    $logs = $verbose ? '' : ob_get_clean();
+    $count++;
+    if( $cond ){
+        printf( "  ok   %s\n", $name );
+    }else{
+        $failures++;
+        printf( "  FAIL %s %s\n", $name, is_string( $detail ) ? $detail : json_encode( $detail ) );
+        echo $logs;
+    }
+    if( ! $verbose ){
+        ob_start();
+    }
+}
+
+const NEW_USER = 990101;      // created today, OAuth 2.0
+const OLD_USER = 990102;      // created years ago
+const NO_CREDS = 990103;      // created today, OAuth 1.0 only
+const NO_HISTORY = 990104;    // Garmin answers 412
+const FLAKY = 990105;         // Garmin answers 503
+const USAGE_USER = 990106;    // started through record_usage
+const SMOKE = 990107;         // the smoke account
+const FILE0 = 99100000;
+const PACE = 60;
+$users = [ NEW_USER => 'bf-new', OLD_USER => 'bf-old', NO_CREDS => 'bf-nocreds', NO_HISTORY => 'nohistory-bf',
+           FLAKY => 'flaky-bf', USAGE_USER => 'bf-usage', SMOKE => GarminProcess::SMOKE_USER_ID ];
+
+// --- mock Garmin backfill endpoint
+
+$work = sys_get_temp_dir() . '/cs_test_backfill_' . getmypid();
+@mkdir( $work );
+$log = "$work/backfill.log";
+
+$port = 0;
+for( $try = 0; $try < 20 && $port == 0; $try++ ){
+    $candidate = rand( 20000, 40000 );
+    $sock = @stream_socket_server( "tcp://127.0.0.1:$candidate" );
+    if( $sock ){
+        fclose( $sock );
+        $port = $candidate;
+    }
+}
+$server = proc_open( [ PHP_BINARY, '-S', "127.0.0.1:$port", __DIR__ . '/../docker/dev/mock/garmin/backfill.php' ],
+                     [ 0 => [ 'file', '/dev/null', 'r' ], 1 => [ 'file', "$work/server.log", 'a' ], 2 => [ 'file', "$work/server.log", 'a' ] ],
+                     $pipes, NULL, [ 'MOCK_BACKFILL_LOG' => $log ] );
+for( $i = 0; $i < 50; $i++ ){
+    if( $s = @fsockopen( '127.0.0.1', $port ) ){
+        fclose( $s );
+        break;
+    }
+    usleep( 100000 );
+}
+
+function mock_requests( ?string $userId = NULL ) : array {
+    global $log;
+    if( ! file_exists( $log ) ){
+        return [];
+    }
+    $all = array_map( function( $l ){ return json_decode( $l, true ); }, file( $log, FILE_IGNORE_NEW_LINES ) );
+    return array_values( array_filter( $all, function( $r ) use ( $userId ){ return $userId === NULL || $r['userId'] === $userId; } ) );
+}
+
+// --- server pointing at the mock, tasks queued but not run
+
+if( ! $verbose ){
+    ob_start();
+}
+$p = new GarminProcess();
+$p->verbose = false;
+$p->use_queue = true;
+$p->api_config = array_merge( $p->api_config, [
+    'url_backfill_activities' => "http://127.0.0.1:$port/wellness-api/rest/backfill/activities",
+    'backfill_initial_days' => 90,
+    'backfill_window_days' => 30,
+    'backfill_pace_seconds' => PACE,
+    'backfill_new_user_days' => 7,
+    'queue_autostart' => false,
+] );
+$p->ensure_schema();
+$backfill = $p->backfill();
+$queue = new Queue();
+
+$sql = $p->sql;
+$q = function( $s ) use ( $sql ){ return $sql->query_as_array( $s ); };
+$x = function( $s ) use ( $sql ){
+    if( ! $sql->execute_query( $s ) ){
+        printf( "  SQL ERROR %s: %s\n", $s, $sql->lasterror );
+    }
+};
+$first_task = intval( $queue->sql->query_first_row( 'SELECT MAX(task_id) AS m FROM tasks' )['m'] ?? 0 );
+
+function cleanup(){
+    global $x, $users, $queue, $first_task;
+    $ids = implode( ',', array_keys( $users ) );
+    $names = implode( ',', array_map( function( $u ){ return "'$u'"; }, array_slice( array_values( $users ), 0, 6 ) ) );
+    $x( "DELETE FROM backfills WHERE cs_user_id IN ($ids)" );
+    $x( "DELETE FROM users WHERE cs_user_id IN ($ids)" );
+    $x( "DELETE FROM users_usage WHERE cs_user_id IN ($ids)" );
+    $x( "DELETE FROM `usage` WHERE cs_user_id IN ($ids)" );
+    $x( "DELETE FROM garmin_oauth2 WHERE userId IN ($names)" );
+    $x( sprintf( 'DELETE FROM fitfiles WHERE file_id >= %d AND file_id < %d', FILE0, FILE0 + 100 ) );
+    $queue->sql->execute_query( sprintf( "DELETE FROM tasks WHERE task_id > %d AND task_command LIKE '%%runbackfill.php%%'", $first_task ) );
+}
+cleanup();
+
+$now = time();
+foreach( $users as $id => $userId ){
+    $created = $id == OLD_USER ? '2020-01-01' : date( 'Y-m-d H:i:s', $now - 3600 );
+    $x( sprintf( "INSERT INTO users (cs_user_id, userId, created_ts) VALUES (%d, '%s', '%s')", $id, $userId, $created ) );
+    if( $id != NO_CREDS ){
+        $token = 'at.' . rtrim( strtr( base64_encode( $userId ), '+/', '-_' ), '=' ) . '.test';
+        $x( sprintf( "INSERT INTO garmin_oauth2 (userId, access_token, refresh_token, access_expires_ts, refresh_expires_ts, source) VALUES ('%s', '%s', 'rt.none', %d, %d, 'login')",
+                     $userId, $token, $now + 86400, $now + 80 * 86400 ) );
+    }
+}
+
+function rows( int $cs_user_id ) : array {
+    global $q;
+    return $q( sprintf( 'SELECT * FROM backfills WHERE cs_user_id = %d ORDER BY seq', $cs_user_id ) );
+}
+function tasks_for( array $rows ) : array {
+    global $queue, $first_task;
+    $rv = [];
+    foreach( $rows as $r ){
+        $rv[ intval( $r['backfill_id'] ) ] = $queue->sql->query_as_array( sprintf( "SELECT task_id, not_before_ts FROM tasks WHERE task_id > %d AND task_command LIKE '%%runbackfill.php %d'",
+                                                                                   $first_task, $r['backfill_id'] ) );
+    }
+    return $rv;
+}
+
+fwrite( STDOUT, "Windows\n" );
+
+$w = Backfill::windows( $now - 90 * 86400, $now, 30 * 86400 );
+check( count( $w ) == 3 && $w[0][1] == $now && $w[2][0] == $now - 90 * 86400, '90 days: three windows, newest first', $w );
+check( $w[0][0] == $w[1][1] && $w[1][0] == $w[2][1], 'windows are contiguous' );
+$w = Backfill::windows( $now - 95 * 86400, $now, 30 * 86400 );
+check( count( $w ) == 4 && $w[3][1] - $w[3][0] == 5 * 86400, 'remainder in a short last window', $w );
+
+fwrite( STDOUT, "Initial backfill of a new user\n" );
+
+check( $backfill->maybe_start_initial( NEW_USER ) == 3, 'new user: three windows queued' );
+$rows = rows( NEW_USER );
+check( count( $rows ) == 3 && count( array_filter( $rows, function( $r ){ return $r['status'] == 'queued' && $r['kind'] == 'initial'; } ) ) == 3, 'stored as queued', $rows );
+check( intval( $rows[0]['end_ts'] ) >= $now && intval( $rows[2]['start_ts'] ) <= $now - 90 * 86400 + 5, 'covers the last 90 days' );
+$tasks = tasks_for( $rows );
+$first = $tasks[ intval( $rows[0]['backfill_id'] ) ][0] ?? NULL;
+$second = $tasks[ intval( $rows[1]['backfill_id'] ) ][0] ?? NULL;
+$third = $tasks[ intval( $rows[2]['backfill_id'] ) ][0] ?? NULL;
+check( $first && empty( $first['not_before_ts'] ), 'newest window requested now', $tasks );
+check( $second && $third && strtotime( $second['not_before_ts'] ) >= $now + PACE && strtotime( $third['not_before_ts'] ) >= $now + 2 * PACE,
+       'the others paced', $tasks );
+
+check( $backfill->maybe_start_initial( NEW_USER ) == 0 && count( rows( NEW_USER ) ) == 3, 'second start: nothing more' );
+check( $backfill->start( NEW_USER, 'bf-new', Backfill::KIND_INITIAL, $now - 90 * 86400, $now ) == 0, 'concurrent start: same windows not queued again' );
+
+fwrite( STDOUT, "Not started\n" );
+
+check( $backfill->maybe_start_initial( OLD_USER ) == 0 && count( rows( OLD_USER ) ) == 0, 'existing user: not started' );
+check( $backfill->maybe_start_initial( NO_CREDS ) == 0 && count( rows( NO_CREDS ) ) == 0, 'no OAuth 2.0 credentials: not started' );
+check( $backfill->maybe_start_initial( SMOKE ) == 0 && count( rows( SMOKE ) ) == 0, 'smoke account: not started' );
+check( $backfill->maybe_start_initial( 0 ) == 0, 'no user: not started' );
+$p->api_config['backfill_initial_days'] = 0;
+check( $p->backfill()->maybe_start_initial( USAGE_USER ) == 0, 'backfill_initial_days 0: off' );
+$p->api_config['backfill_initial_days'] = 90;
+
+fwrite( STDOUT, "Requests\n" );
+
+$statuses = array_map( function( $r ) use ( $backfill ){ return $backfill->run( $r['backfill_id'] ); }, rows( NEW_USER ) );
+check( $statuses == [ 'requested', 'requested', 'requested' ], '202: requested', $statuses );
+$requests = mock_requests( 'bf-new' );
+check( count( $requests ) == 3 && $requests[0]['start'] == intval( $rows[0]['start_ts'] ) && $requests[0]['end'] == intval( $rows[0]['end_ts'] ),
+       'one Bearer request per window, with its range', $requests );
+$rows = rows( NEW_USER );
+check( intval( $rows[0]['http_status'] ) == 202 && intval( $rows[0]['attempts'] ) == 1 && ! empty( $rows[0]['requested_ts'] ), 'http status, attempts and time recorded', $rows[0] );
+check( $backfill->run( $rows[0]['backfill_id'] ) == 'requested' && count( mock_requests( 'bf-new' ) ) == 3, 'task run again: not sent again' );
+check( $backfill->run( 999999999 ) === NULL, 'unknown backfill_id: nothing' );
+
+// The same range again (as a second kind, which the unique key allows): Garmin says 409
+$x( sprintf( "INSERT INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts) VALUES (%d, 'bf-new', 'test', 0, %d, %d)",
+             NEW_USER, $rows[0]['start_ts'], $rows[0]['end_ts'] ) );
+$dup = $q( sprintf( "SELECT backfill_id FROM backfills WHERE cs_user_id = %d AND kind = 'test'", NEW_USER ) )[0]['backfill_id'];
+check( $backfill->run( $dup ) == 'duplicate', '409: duplicate, done' );
+
+fwrite( STDOUT, "No historical data permission\n" );
+
+check( $backfill->maybe_start_initial( NO_HISTORY ) == 3, 'started' );
+$nh = rows( NO_HISTORY );
+check( $backfill->run( $nh[0]['backfill_id'] ) == 'no_permission', '412: no_permission' );
+$nh = rows( NO_HISTORY );
+check( count( array_filter( $nh, function( $r ){ return $r['status'] == 'no_permission'; } ) ) == 3, 'the other windows stopped too', $nh );
+check( $backfill->run( $nh[1]['backfill_id'] ) == 'no_permission' && count( mock_requests( 'nohistory-bf' ) ) == 1, 'their tasks send nothing' );
+
+fwrite( STDOUT, "Retry\n" );
+
+check( $backfill->maybe_start_initial( FLAKY ) == 3, 'started' );
+$fl = rows( FLAKY )[0];
+$before = intval( $queue->sql->query_first_row( 'SELECT MAX(task_id) AS m FROM tasks' )['m'] ?? 0 );
+check( $backfill->run( $fl['backfill_id'] ) == 'queued', '503: stays queued' );
+$retry = $queue->sql->query_as_array( sprintf( "SELECT not_before_ts FROM tasks WHERE task_id > %d AND task_command LIKE '%%runbackfill.php %d'", $before, $fl['backfill_id'] ) );
+check( count( $retry ) == 1 && strtotime( $retry[0]['not_before_ts'] ) >= $now + PACE, 'retry queued later', $retry );
+for( $i = 1; $i < Backfill::MAX_ATTEMPTS; $i++ ){
+    $last = $backfill->run( $fl['backfill_id'] );
+}
+$fl = rows( FLAKY )[0];
+check( $last == 'failed' && intval( $fl['attempts'] ) == Backfill::MAX_ATTEMPTS, 'failed after the last attempt', $fl );
+check( count( mock_requests( 'flaky-bf' ) ) == Backfill::MAX_ATTEMPTS, 'one request per attempt' );
+
+fwrite( STDOUT, "Trigger from app use\n" );
+
+$paging = new stdClass();
+$paging->cs_user_id = USAGE_USER;
+$p->record_usage( $paging, 401 );
+check( count( rows( USAGE_USER ) ) == 0, 'failed request: not started' );
+$x( sprintf( 'DELETE FROM users_usage WHERE cs_user_id = %d', USAGE_USER ) );
+$p->record_usage( $paging );
+check( count( rows( USAGE_USER ) ) == 3, 'first use of the app: started' );
+$p->record_usage( $paging );
+check( count( rows( USAGE_USER ) ) == 3, 'later use: nothing more' );
+
+fwrite( STDOUT, "FIT extract for history\n" );
+
+$x( sprintf( 'INSERT INTO users_usage (cs_user_id, days, last_ts) VALUES (%d, 1, NOW()) ON DUPLICATE KEY UPDATE last_ts = NOW()', NEW_USER ) );
+$x( sprintf( "INSERT INTO fitfiles (file_id, cs_user_id, fileType, startTimeInSeconds) VALUES (%d, %d, 'FIT', %d), (%d, %d, 'FIT', %d), (%d, %d, 'TCX', %d), (%d, %d, 'FIT', %d)",
+             FILE0, NEW_USER, $now - 60 * 86400,
+             FILE0 + 1, NEW_USER, $now - 3600,
+             FILE0 + 2, NEW_USER, $now - 3600,
+             FILE0 + 3, OLD_USER, $now - 3600 ) );
+check( $p->should_fit_extract( FILE0 ), '60 day old FIT of an active user: extracted' );
+check( $p->should_fit_extract( FILE0 + 1 ), 'recent FIT: extracted' );
+check( ! $p->should_fit_extract( FILE0 + 2 ), 'TCX: not extracted' );
+check( ! $p->should_fit_extract( FILE0 + 3 ), 'inactive user: not extracted' );
+
+fwrite( STDOUT, "Notifications\n" );
+
+$ends = $backfill->backfill_end_for_users( [ NEW_USER, OLD_USER, NEW_USER ] );
+check( count( $ends ) == 1 && $ends[ NEW_USER ] == intval( rows( NEW_USER )[0]['end_ts'] ), 'backfill end per user', $ends );
+
+// --- cleanup
+
+if( ! $verbose ){
+    ob_end_clean();
+}
+
+cleanup();
+proc_terminate( $server );
+proc_close( $server );
+array_map( 'unlink', glob( "$work/*" ) );
+@rmdir( $work );
+
+printf( "%d tests, %d failures\n", $count, $failures );
+exit( $failures == 0 ? 0 : 1 );
+?>

@@ -80,6 +80,7 @@ include_once( 'S3.php' );
 include_once( 'lib/Auth.php' );
 include_once( 'lib/GarminOAuth2.php' );
 include_once( 'lib/Apns.php' );
+include_once( 'lib/Backfill.php' );
 
 class garmin_sql extends sql_helper{
 	function __construct() {
@@ -523,9 +524,9 @@ class GarminProcess {
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
                 // dynamic tables
                 'notifications', 'notifications_devices', 'notifications_activities',
-                'users_active',
+                'users_active', 'backfills',
                 // error tables
-                'error_cache_activities', 'error_cache_fitfiles', 'error_users', 'error_garmin_oauth2'
+                'error_cache_activities', 'error_cache_fitfiles', 'error_users', 'error_garmin_oauth2', 'error_backfills'
             );
             foreach( $tables as $table ){
                 $this->sql->execute_query( "DROP TABLE IF EXISTS `$table`" );
@@ -553,7 +554,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 11;
+        $schema_version = 12;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -706,6 +707,8 @@ class GarminProcess {
         if( $create ){
             // creates the notification tables with their keys, the loop below only adds columns
             $this->create_notification_table();
+            // Garmin backfill windows (v12, lib/Backfill.php)
+            Backfill::create_table( $this->sql );
             foreach( $schema as $table => $defs ){
                 $this->sql->create_or_alter( $table, $defs );
             }
@@ -1525,9 +1528,12 @@ class GarminProcess {
 
     /**
      * Check that conditions are met to do extract of the fit file
-     *   1. the file is not too old, Garmin Health sometimes sends very old file triggered by external backfill, 
-     *      to protect against that we check that the file is more recent thant 'ignore_fitextract_hours_threashold'
+     *   1. it is a FIT file
      *   2. some user never deregister but don't use the service anymore, so also check if the user is active
+     * Any age: backfilled history needs its fitsession too (the MCP reads it). Only the weather
+     * query in fit_extract keeps the 'ignore_fitextract_hours_threshold' limit, as it costs a
+     * paid call per activity. Files older than 'ignore_activities_months_threshold' are never
+     * downloaded (file_callback_one), so never get here.
      */
     function should_fit_extract( $file_id ){
         $query = sprintf( 'select file_id,cs_user_id,startTimeInSeconds,fileType FROM fitfiles WHERE file_id = %d', $file_id );
@@ -1539,12 +1545,8 @@ class GarminProcess {
             return false;
         }
         
-        if( isset($should['startTimeInSeconds']) ){
-            if( ! $this->ignore_time_threshold( intval( $should['startTimeInSeconds'] ), 'ignore_fitextract_hours_threshold', NULL ) ){
-                if( isset( $should['cs_user_id'] ) ){
-                    return $this->user_is_active( intval( $should['cs_user_id'] ) );
-                }
-            }
+        if( isset( $should['cs_user_id'] ) ){
+            return $this->user_is_active( intval( $should['cs_user_id'] ) );
         }
         return false;
     }
@@ -1612,8 +1614,8 @@ class GarminProcess {
                 $ts =  $fit_mesgs['session']['timestamp'];
                 $st =  $fit_mesgs['session']['start_time'];
 
-                // We will only query weather for activities that were done less than 24h ago
-                // This is to avoid blast update during backfill
+                // Weather only for activities newer than 'ignore_fitextract_hours_threshold' (5 days):
+                // a backfill would otherwise send one paid query per activity of its history
                 if( $this->sandbox() ){
                     if( $this->verbose ){
                         $this->log( 'SANDBOX', 'skipping weather query for file_id %s', $file_id );
@@ -3060,10 +3062,37 @@ class GarminProcess {
                 } else {
                     $this->sql->execute_query(sprintf('INSERT INTO `users_usage` (`cs_user_id`,`days`) VALUES( %d,%d )',  intval($paging->cs_user_id), $ndays,));
                 }
+                // First use of the day (and first use ever): a new user gets their history
+                if( $status == 0 ){
+                    $this->maybe_start_initial_backfill( intval( $paging->cs_user_id ) );
+                }
             }
         }
     }
 
+
+    private $backfill = NULL;
+
+    function backfill(){
+        if( $this->backfill === NULL ){
+            $this->backfill = new Backfill( $this );
+        }
+        return $this->backfill;
+    }
+
+    /**
+     *  Queue the initial Garmin backfill of a new user (designs/backfill.md). Never fails the
+     *  request it runs in: the user is waiting for their activity list.
+     */
+    function maybe_start_initial_backfill( $cs_user_id ){
+        try {
+            $this->ensure_schema();
+            return $this->backfill()->maybe_start_initial( $cs_user_id );
+        } catch( \Throwable $e ){
+            error_log( sprintf( 'backfill start failed for cs_user_id %d: %s', $cs_user_id, $e->getMessage() ) );
+            return 0;
+        }
+    }
 
     function create_notification_table(){
         if( ! $this->sql->table_exists( 'notifications' ) ){
@@ -3136,6 +3165,8 @@ class GarminProcess {
      *   Skips activities that:
      *     - were already pushed (notifications_activities)
      *     - started more than notification_max_age_hours ago (default 48), so backfills never push
+     *     - started before the end of the user's backfill: the initial backfill window ends when
+     *       the user first used the app, so the last 48 h of their history doesn't push either
      *     - are a leg of a multisport activity, or a transition
      *     - belong to a user who has not used the app recently
      *     - when require_ready, have no FIT file saved yet: run_file_callback pushes them
@@ -3157,6 +3188,7 @@ class GarminProcess {
                           .'LEFT JOIN notifications_activities n ON n.activity_id = a.activity_id '
                           .'WHERE a.activity_id IN (%s) ORDER BY a.startTimeInSeconds', implode( ',', $ids ) );
         $rows = $this->sql->query_as_array( $query );
+        $backfill_end = $this->backfill()->backfill_end_for_users( array_column( $rows, 'cs_user_id' ) );
 
         $by_user = array();
         foreach( $rows as $row ){
@@ -3173,6 +3205,10 @@ class GarminProcess {
             }
             if( intval( $row['startTimeInSeconds'] ) < $min_start ){
                 $this->log( 'INFO', 'Skipping notification, activity_id %d started more than %s hours ago', $activity_id, $max_age_hours );
+                continue;
+            }
+            if( intval( $row['startTimeInSeconds'] ) < ( $backfill_end[ intval( $row['cs_user_id'] ) ] ?? 0 ) ){
+                $this->log( 'INFO', 'Skipping notification, activity_id %d started before the end of its backfill', $activity_id );
                 continue;
             }
             if( ! ActivityNotification::is_notifiable( $summary, $row['parent_activity_id'] ) ){

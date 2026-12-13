@@ -113,6 +113,7 @@ Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
 1. **Reset**: `GET /api/connectstats/reset` with system auth (requires `serviceKey`)
 1b. **Push notifications (integration)**: `php setup/test_notifications_db.php`, run from `api/garmin`: database rules against a mock APNs, see [notifications](notifications.md#testing)
+1c. **Backfill (integration)**: `php setup/test_backfill_db.php`, run from `api/garmin`: trigger rules, pacing, Garmin's answers against the backfill mock, see [backfill](backfill.md#testing). The OAuth 2.0 part (12) also checks that the new user's first Bearer search gets their backfill requested
 2. **Register**: 2 test users via `/api/connectstats/user_register`
 3. **Upload**: POST `sample-backfill-activities.json` (24 activities) and `sample-file-local.json` to Garmin webhook endpoints
 4. **Process**: Wait for queue worker (polls `processed_ts`), fall back to running `runactivities.php` / `runfitfiles.php` directly
