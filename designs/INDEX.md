@@ -47,7 +47,7 @@ Push per new activity through APNs, sent once the FIT file is in, with type, dis
 → Full doc: notifications.md
 
 ### backfill
-Historical activity retrieval from Garmin (3-month auto, 2-year max).
+Garmin history for new users: 3 months requested automatically at first use, in paced 30-day windows (`lib/Backfill.php`). Longer history on request is phase 2.
 → Full doc: backfill.md
 
 ### bugreport

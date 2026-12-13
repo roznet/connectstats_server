@@ -481,6 +481,8 @@ def _test_oauth2(client: ConnectStatsClient, config: Config, suite: TestSuite, a
     suite.start_test("bearer search")
     resp = client.get_bearer(f"api/connectstats/search?token_id={token_id}&start=0&limit=5", server_token)
     suite.check(resp.ok and resp.json_data is not None and "activityList" in resp.json_data, "bearer search", f"status={resp.status}")
+    # That was the new user's first search: their 3-month backfill (before the disconnect below)
+    _test_initial_backfill(config, suite, garmin_dir)
     suite.start_test("bearer with another token_id rejected")
     resp = client.get_bearer("api/connectstats/search?token_id=1&start=0&limit=5", server_token)
     suite.check(resp.status == 401, "bearer with another token_id rejected", f"status={resp.status}")
@@ -616,6 +618,27 @@ def _test_oauth2(client: ConnectStatsClient, config: Config, suite: TestSuite, a
     live = _db_query(config, "SELECT userAccessTokenSecret FROM tokens WHERE token_id = %s", (disc_id,))[0][0]
     suite.check(resp.ok and data.get("garmin") == "oauth1" and data.get("garmin_http") == 204 and live is None,
                 "disconnect oauth1 user", f"status={resp.status} body={resp.body[:200]!r}")
+
+
+def _test_initial_backfill(config: Config, suite: TestSuite, garmin_dir: str, max_wait: int = 30) -> None:
+    """_test_oauth2's new user searched with Bearer: their 3-month backfill is queued, and the
+    queue worker sends it to the Garmin mock, paced (backfill_pace_seconds 2 in the dev config)."""
+    query = ("SELECT b.backfill_id, b.status FROM backfills b, users u "
+             "WHERE b.cs_user_id = u.cs_user_id AND u.userId = 'oauth2-user' AND b.kind = 'initial' ORDER BY b.seq")
+    rows = _db_query(config, query)
+    suite.start_test("first search of a new user queues the backfill")
+    suite.check(len(rows) == 3, "first search of a new user queues the backfill", f"got {rows}")
+    for _ in range(max_wait):
+        if rows and all(r[1] != "queued" for r in rows):
+            break
+        time.sleep(1)
+        rows = _db_query(config, query)
+    for backfill_id, status in rows:
+        if status == "queued":
+            _run_php("runbackfill.php", [str(backfill_id)], garmin_dir, verbose=suite.verbose)
+    rows = _db_query(config, query)
+    suite.start_test("backfill requested from Garmin")
+    suite.check(len(rows) == 3 and all(r[1] == "requested" for r in rows), "backfill requested from Garmin", f"got {rows}")
 
 
 def _test_user_id_header(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> None:
@@ -853,6 +876,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_notifications_db.php")],
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "notification integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
+    # 1c. Garmin backfill integration tests: database + backfill mock, own rows only
+    suite.start_test("backfill integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_backfill_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "backfill integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
     # 2. Register test users
     suite.start_test("register user 1")

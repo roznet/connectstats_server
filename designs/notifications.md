@@ -27,6 +27,7 @@ The FIT normally arrives a few seconds to minutes after the summary, so most pus
 An activity is pushed at most once (`notifications_activities`), and is skipped when:
 
 - it started more than `notification_max_age_hours` ago (default 48): backfills and first syncs never push
+- it started before the end of the user's latest backfill window (`backfills.end_ts`): the initial backfill ends when the user first used the app, so the last 48 h of a new user's history doesn't push either (backfill.md)
 - it is a leg of a multisport activity (`parent_activity_id`, or `parentSummaryId` in the summary) or a `TRANSITION`: the parent is pushed
 - its user has not used the app within the active window (`user_is_active`)
 - in `ready` mode, its FIT file is not saved yet (`activities.file_id` → `fitfiles.asset_id`)

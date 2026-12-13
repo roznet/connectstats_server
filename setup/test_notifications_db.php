@@ -124,6 +124,7 @@ function cleanup(){
     $x( "DELETE FROM notifications WHERE cs_user_id IN ($users)" );
     $x( "DELETE FROM notifications_devices WHERE cs_user_id IN ($users)" );
     $x( "DELETE FROM users_usage WHERE cs_user_id IN ($users)" );
+    $x( "DELETE FROM backfills WHERE cs_user_id IN ($users)" );
 }
 cleanup();
 
@@ -256,6 +257,16 @@ reset_mock();
 $sent = $p->notification_push_for_activities( range( ID0 + 100, ID0 + 299 ), true )
       + $p->notification_push_for_activities( range( ID0 + 100, ID0 + 299 ), false );
 check( $sent == 0 && count( mock_requests() ) == 0, '200 backfilled activities: no push' );
+
+// Within 48 h but before the end of the user's backfill window: history, no push
+$x( sprintf( "INSERT INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status) VALUES (%d, 'test', 'initial', 0, %d, %d, 'requested')",
+             USER, $now - 30 * 86400, $now - 1000 ) );
+add_activity( 20, USER, $now - 2000, $run, true );
+add_activity( 21, USER, $now - 500, $run, true );
+reset_mock();
+check( $p->notification_push_for_activities( [ ID0 + 20 ], true ) == 0 && claim( 20 ) === NULL, 'started before the backfill end: no push' );
+check( $p->notification_push_for_activities( [ ID0 + 21 ], true ) == 1 && claim( 21 ) > 0, 'started after the backfill end: push' );
+$x( sprintf( 'DELETE FROM backfills WHERE cs_user_id = %d', USER ) );
 
 fwrite( STDOUT, "Provider token\n" );
 
