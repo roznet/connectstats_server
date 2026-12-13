@@ -735,6 +735,101 @@ def _test_health_and_smoke(client: ConnectStatsClient, config: Config, suite: Te
     suite.check(ok, "smoke test passes after the scripts")
 
 
+def _search(client: ConnectStatsClient, query: str, token_id: int = 1) -> dict:
+    resp = client.get(f"api/connectstats/search?token_id={token_id}&{query}", token_id=token_id)
+    return resp.json_data if resp.ok and isinstance(resp.json_data, dict) else {}
+
+
+def _test_sync_cursor(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> None:
+    """search with after_activity_id: insertion order cursor (connectstats_server#14)."""
+    cs_user_id = _db_query(config, "SELECT cs_user_id FROM tokens WHERE token_id = 1")[0][0]
+    db_ids = [r[0] for r in _db_query(config, "SELECT activity_id FROM activities WHERE cs_user_id = %s ORDER BY activity_id", (cs_user_id,))]
+    db_max = db_ids[-1] if db_ids else 0
+
+    # Plain offset calls report the user's max activity_id, so the app can detect and seed the cursor
+    suite.start_test("offset search reports max_activity_id")
+    paging = _search(client, "start=0&limit=20").get("paging", {})
+    suite.check(paging.get("max_activity_id") == db_max and paging.get("start") == 0 and paging.get("limit") == 20,
+                "offset search reports max_activity_id", f"paging={paging}, db max={db_max}")
+
+    # Whole history from 0, ascending, every row once
+    suite.start_test("cursor from 0 returns all in activity_id order")
+    answer = _search(client, "after_activity_id=0&limit=100")
+    # cs_activity_id is a string, as it has always been (mysqli); the paging ids are ints
+    ids = [int(a["cs_activity_id"]) for a in answer.get("activityList", [])]
+    paging = answer.get("paging", {})
+    suite.check(ids == db_ids and paging.get("max_activity_id") == db_max and paging.get("more") is False
+                and paging.get("after_activity_id") == 0 and paging.get("limit") == 100,
+                "cursor from 0 returns all in activity_id order", f"ids={ids}, db={db_ids}, paging={paging}")
+
+    # Limit is capped
+    suite.start_test("cursor limit capped at 100")
+    paging = _search(client, "after_activity_id=0&limit=1000").get("paging", {})
+    suite.check(paging.get("limit") == 100, "cursor limit capped at 100", f"paging={paging}")
+
+    # Paging across pages: follow max_activity_id while more, union is everything
+    suite.start_test("cursor pages cover everything")
+    cursor, seen, pages, ok = 0, set(), 0, True
+    while pages < 50:
+        answer = _search(client, f"after_activity_id={cursor}&limit=7")
+        paging = answer.get("paging", {})
+        new = [int(a["cs_activity_id"]) for a in answer.get("activityList", []) if int(a["cs_activity_id"]) > cursor]
+        ok = ok and len(new) <= 7 and (not new or max(new) == paging.get("max_activity_id"))
+        seen.update(new)
+        pages += 1
+        cursor = paging.get("max_activity_id", cursor)
+        if not paging.get("more"):
+            break
+    suite.check(ok and seen == set(db_ids) and cursor == db_max, "cursor pages cover everything",
+                f"pages={pages}, seen={len(seen)}, db={len(db_ids)}, cursor={cursor}")
+
+    # Children stored before their parent are re-sent with the parent, now linked
+    suite.start_test("cursor re-sends earlier children with their parent")
+    linked = _db_query(config, "SELECT c.activity_id, p.activity_id FROM activities c, activities p "
+                               "WHERE c.parent_activity_id = p.activity_id AND c.activity_id < p.activity_id AND p.cs_user_id = %s "
+                               "ORDER BY p.activity_id LIMIT 1", (cs_user_id,))
+    if linked:
+        child_id, parent_id = linked[0]
+        answer = _search(client, f"after_activity_id={parent_id - 1}&limit=1")
+        rows = {int(a["cs_activity_id"]): a for a in answer.get("activityList", [])}
+        suite.check(parent_id in rows and child_id in rows and int(rows[child_id].get("cs_parent_activity_id") or 0) == parent_id
+                    and answer.get("paging", {}).get("max_activity_id") == parent_id,
+                    "cursor re-sends earlier children with their parent", f"child={child_id}, parent={parent_id}, got {sorted(rows)}")
+    else:
+        suite.check(True, "cursor re-sends earlier children with their parent", "no child stored before its parent, skipped")
+
+    # Nothing new: empty list, cursor echoed
+    suite.start_test("cursor at the end is empty")
+    answer = _search(client, f"after_activity_id={db_max}")
+    paging = answer.get("paging", {})
+    suite.check(answer.get("activityList") == [] and paging.get("max_activity_id") == db_max and paging.get("more") is False,
+                "cursor at the end is empty", f"answer={answer}")
+
+    # An old activity arriving late (backfill) is after the cursor, though older than everything
+    template = copy.deepcopy(_load_sample("sample-backfill-activities.json")["activities"][0])
+    old = dict(template, summaryId="9100000001", startTimeInSeconds=1262304000)  # 2010-01-01
+    old.pop("parentSummaryId", None)
+    suite.start_test("late old activity accepted")
+    resp = client.post_json("api/garmin/activities", {"activities": [old]})
+    suite.check(resp.ok, "late old activity accepted", f"status={resp.status}")
+    _wait_for_caches(config, garmin_dir, suite)
+
+    suite.start_test("cursor returns late old activity")
+    answer = _search(client, f"after_activity_id={db_max}")
+    found = [a.get("summaryId") for a in answer.get("activityList", [])]
+    paging = answer.get("paging", {})
+    suite.check(found == ["9100000001"] and paging.get("max_activity_id", 0) > db_max and paging.get("more") is False,
+                "cursor returns late old activity", f"found={found}, paging={paging}")
+
+    # Another user's cursor never sees these rows; a user without activities gets 0
+    suite.start_test("cursor only returns own activities")
+    answer = _search(client, "after_activity_id=0", token_id=2)
+    other = [a.get("summaryId") for a in answer.get("activityList", []) if a.get("summaryId") in {"9100000001"} | {str(x) for x in found}]
+    user2 = _db_query(config, "SELECT COUNT(*) FROM activities a, tokens t WHERE t.token_id = 2 AND a.cs_user_id = t.cs_user_id")[0][0]
+    suite.check(not other and len(answer.get("activityList", [])) == user2 and "max_activity_id" in answer.get("paging", {}),
+                "cursor only returns own activities", f"answer paging={answer.get('paging')}, user2 rows={user2}")
+
+
 def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     """Run the full destructive integration test."""
 
@@ -892,6 +987,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
         suite.start_test("parent/child relationships valid")
         suite.check(parent_ok, "parent/child relationships valid", parent_msg)
+
+    # 6b. Sync cursor: after_activity_id
+    _test_sync_cursor(client, config, suite, garmin_dir)
 
     # 7. Validate auth: wrong token rejected
     suite.start_test("wrong token rejected after rebuild")

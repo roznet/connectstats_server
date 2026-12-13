@@ -185,9 +185,21 @@ class StatusCollector {
  *   - activity_id: will only return data for that activity id, limit will be irrelevant
  *   
  *   - from_activity_id: will return only activities with a higher activity_id than `from_activity_id`
+ *
+ *   - after_activity_id: sync cursor, see GarminProcess::query_activities_cursor().
+ *     Returns the user's activities with activity_id > after_activity_id in activity_id order,
+ *     `limit` defaults to and is capped at CURSOR_MAX_LIMIT. Other paging parameters are ignored.
  */
 class Paging {
     const SYSTEM_TOKEN = -1;
+    const CURSOR_MAX_LIMIT = 100;
+
+    /** @var int|null sync cursor: only activities with activity_id > after_activity_id */
+    public $after_activity_id = null;
+    /** @var int|null highest activity_id covered by the answer, reported in paging */
+    public $max_activity_id = null;
+    /** @var bool|null cursor mode: more rows exist after max_activity_id */
+    public $more = null;
 
     function __construct( $getparams, $token_id, $sql ){
         $this->sql = $sql;
@@ -231,6 +243,12 @@ class Paging {
             $this->summary_id = intval( $getparams['summary_id'] );
         }
 
+        if( isset( $getparams['after_activity_id'] ) ){
+            $this->after_activity_id = max( 0, intval( $getparams['after_activity_id'] ) );
+            $limit = isset( $getparams['limit'] ) ? intval( $getparams['limit'] ) : 0;
+            $this->limit = ( $limit >= 1 && $limit <= Paging::CURSOR_MAX_LIMIT ) ? $limit : Paging::CURSOR_MAX_LIMIT;
+        }
+
         if( $token_id != Paging::SYSTEM_TOKEN ){
             $token = $this->sql->query_first_row( "SELECT cs_user_id FROM tokens WHERE token_id = $token_id" );
 
@@ -264,6 +282,22 @@ class Paging {
         return implode( ' AND ', $conditions );
     }
 
+
+    function cursor_mode(){
+        return isset( $this->after_activity_id );
+    }
+
+    /**
+     * Highest activity_id of the user, all rows (NULL json included), 0 if none.
+     * Reported as paging.max_activity_id on non cursor calls, so the app can seed its cursor.
+     */
+    function user_max_activity_id(){
+        if( ! isset( $this->cs_user_id ) || $this->token_id == Paging::SYSTEM_TOKEN ){
+            return null;
+        }
+        $row = $this->sql->query_first_row( sprintf( 'SELECT MAX(activity_id) AS max_id FROM activities WHERE cs_user_id = %d', $this->cs_user_id ) );
+        return isset( $row['max_id'] ) ? intval( $row['max_id'] ) : 0;
+    }
 
     function activities_only_one(){
         return $this->limit ==1 || ( !isset( $this->summary_start_time_in_seconds ) );
@@ -316,6 +350,23 @@ class Paging {
 
     function json(){
         $count = $this->activities_total_count();
+        if( $this->cursor_mode() ){
+            return array( 'total' => $count,
+                          'after_activity_id' => $this->after_activity_id,
+                          'limit' => $this->limit,
+                          'max_activity_id' => $this->max_activity_id ?? $this->after_activity_id,
+                          'more' => (bool)$this->more );
+        }
+        $rv = $this->json_offset();
+        $max_activity_id = $this->max_activity_id ?? $this->user_max_activity_id();
+        if( isset( $max_activity_id ) ){
+            // lets the app detect a server with the sync cursor and seed it
+            $rv['max_activity_id'] = $max_activity_id;
+        }
+        return $rv;
+    }
+
+    function json_offset(){
         if( isset( $this->limit ) ){
             return array( 'total' => $count, 'start' => $this->start??0, 'limit' => $this->limit );
         }elseif( isset( $this->summary_end_time_in_seconds ) && isset( $this->summary_start_time_in_seconds ) ){
@@ -2831,6 +2882,9 @@ class GarminProcess {
      * To retrieve the summaries of activities in that server for a specific user
      */
     function query_activities( $paging ) {
+        if( $paging->cursor_mode() ){
+            return $this->query_activities_cursor( $paging );
+        }
         $query = sprintf( "SELECT activity_id,parent_activity_id,json FROM activities WHERE %s ORDER BY startTimeInSeconds DESC %s", $paging->activities_where(), $paging->activities_paging() );
         $json = $this->query_activities_json($query);
         $count = $paging->activities_total_count();
@@ -2913,8 +2967,63 @@ class GarminProcess {
         print( json_encode( array( 'activityFiles' => $rv ) ) );
     }
 
+    /**
+     * Sync cursor: the user's activities inserted after `after_activity_id`.
+     * activity_id is AUTO_INCREMENT, so it is insertion order whatever the activity's date:
+     * an old activity that arrives late (backfill, late upload) is still after the cursor.
+     *
+     * paging.max_activity_id is the cursor to send next, from the rows matched in SQL
+     * (NULL json rows included). paging.more is true when rows exist after it.
+     *
+     * A multisport child stored before its parent gets parent_activity_id by UPDATE when the
+     * parent arrives, so it was synced without the link. When a page holds a parent, its
+     * children at or below the cursor are sent again, now with cs_parent_activity_id.
+     */
+    function query_activities_cursor( $paging ) {
+        $rows = array();
+        $more = false;
+        $max_activity_id = $paging->after_activity_id;
+
+        if( isset( $paging->cs_user_id ) && $paging->cs_user_id > 0 && $paging->token_id != Paging::SYSTEM_TOKEN ){
+            $query = sprintf( 'SELECT activity_id,parent_activity_id,json FROM activities WHERE cs_user_id = %d AND activity_id > %d ORDER BY activity_id ASC LIMIT %d',
+                              $paging->cs_user_id, $paging->after_activity_id, $paging->limit + 1 );
+            $rows = $this->sql->query_as_array( $query );
+            if( count( $rows ) > $paging->limit ){
+                $more = true;
+                $rows = array_slice( $rows, 0, $paging->limit );
+            }
+
+            $parent_ids = array();
+            foreach( $rows as $row ){
+                $max_activity_id = max( $max_activity_id, intval( $row['activity_id'] ) );
+                if( isset( $row['json'] ) ){
+                    $summary = json_decode( $row['json'], true );
+                    if( isset( $summary['isParent'] ) && intval( $summary['isParent'] ) == 1 ){
+                        $parent_ids[] = intval( $row['activity_id'] );
+                    }
+                }
+            }
+
+            if( count( $parent_ids ) > 0 ){
+                $query = sprintf( 'SELECT activity_id,parent_activity_id,json FROM activities WHERE cs_user_id = %d AND activity_id <= %d AND parent_activity_id IN (%s) ORDER BY activity_id ASC',
+                                  $paging->cs_user_id, $paging->after_activity_id, implode( ',', $parent_ids ) );
+                $rows = array_merge( $this->sql->query_as_array( $query ), $rows );
+            }
+        }
+
+        $paging->max_activity_id = $max_activity_id;
+        $paging->more = $more;
+
+        $rv = array( 'activityList' => $this->activities_rows_json( $rows ), 'paging' => $paging->json() );
+        print( json_encode( $rv ) );
+        return $rv;
+    }
+
     function query_activities_json( $query ){
-        $res = $this->sql->query_as_array( $query );
+        return $this->activities_rows_json( $this->sql->query_as_array( $query ) );
+    }
+
+    function activities_rows_json( $res ){
         $json = array();
         foreach( $res as  $one ){
             if( isset($one['json']) ){

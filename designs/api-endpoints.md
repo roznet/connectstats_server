@@ -110,43 +110,54 @@ Authorization: OAuth oauth_consumer_key="...", oauth_token="...",
 
 **Endpoint:** `GET /api/connectstats/search`
 
-Returns a paginated list of activities for the authenticated user.
+Returns the authenticated user's activities. Two paging styles: offset paging (all app versions) and the sync cursor `after_activity_id` (from the cursor sync app, connectstats#147).
 
 **Parameters:**
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | token_id | int | Yes | Token ID |
-| start | int | No | Pagination offset (default: 0) |
-| limit | int | No | Results per page (default: 50) |
-| activity_id | int | No | Filter to specific activity |
-| start_ts | int | No | Filter activities after timestamp |
-| end_ts | int | No | Filter activities before timestamp |
+| start | int | No | Offset from the most recent activity (by `startTimeInSeconds`) |
+| limit | int | No | Results per page. Default 1 for offset paging; default and max 100 with `after_activity_id` |
+| activity_id | int | No | Only that activity |
+| from_activity_id | int | No | Activities with `activity_id >= from_activity_id` (legacy, unchanged) |
+| summaryStartTimeInSeconds, summaryEndTimeInSeconds | int | No | Activities starting in that window (when `limit` is not given) |
+| after_activity_id | int | No | Sync cursor, see below. When present, the other paging parameters are ignored |
 
-**Headers:** OAuth 1.0 Authorization header required
+**Headers:** OAuth 1.0 or Bearer Authorization header required
 
-**Response:**
+**Response (offset paging):**
 ```json
 {
   "activityList": [
     {
-      "cs_activity_id": 123,
-      "activityId": "garmin_activity_id",
-      "userId": "garmin_user_id",
+      "cs_activity_id": "123",
+      "cs_parent_activity_id": "120",
       "summaryId": "unique_summary_id",
       "startTimeInSeconds": 1234567890,
       "durationInSeconds": 3600,
-      "distanceInMeters": 10000,
-      "activityType": "RUNNING",
-      "file_id": 456
+      "activityType": "RUNNING"
     }
   ],
   "paging": {
+    "total": 250,
     "start": 0,
-    "limit": 50,
-    "total": 250
+    "limit": 20,
+    "max_activity_id": 980
   }
 }
 ```
+
+Entries are the stored Garmin summary JSON plus `cs_activity_id` and, for a linked multisport child, `cs_parent_activity_id` (both JSON strings). Ordered by `startTimeInSeconds` descending. `paging.max_activity_id` is the user's highest `activity_id` (all rows, 0 if none): it tells the app the server supports the cursor and seeds it.
+
+#### Sync cursor (`after_activity_id`)
+
+`activities.activity_id` is AUTO_INCREMENT, so it is insertion order: an old activity that arrives late (backfill, late upload) still gets a higher id than everything synced before. The app stores the last cursor and asks for what arrived since, whatever the activities' dates.
+
+- Returns the user's activities with `activity_id > after_activity_id`, ordered by `activity_id` ascending, at most `limit` (default and max 100, out of range values become 100). `after_activity_id=0` is the whole history.
+- `paging` is `{ "total", "after_activity_id", "limit", "max_activity_id", "more" }`. `max_activity_id` (int) is the next cursor: the highest `activity_id` matched in SQL, so rows with NULL json (left out of `activityList`) still move it; it echoes `after_activity_id` on an empty page. `more` is true while rows exist after it: keep calling until it is false.
+- Re-sent children: a multisport child stored before its parent gets `parent_activity_id` by UPDATE when the parent arrives, after it may have been synced unlinked. When a page holds a parent (`isParent`), its children with `activity_id <= after_activity_id` are included again, now with `cs_parent_activity_id`. So `activityList` can hold ids at or below the cursor: store `paging.max_activity_id`, not the list's max, and upsert.
+- Not covered (as with offset sync): an update to a stored activity keeps its `activity_id` and is not re-sent; deletions are not signalled.
+- Query: `WHERE cs_user_id = ? AND activity_id > ? ORDER BY activity_id LIMIT n+1`. `ensure_schema()` creates no index on `activities.cs_user_id`. With an index on `cs_user_id` (by hand: `CREATE INDEX idx_activities_cs_user_id ON activities (cs_user_id)`), this is a range on `(cs_user_id, activity_id)` since InnoDB secondary indexes carry the primary key, and the `MAX(activity_id)` for offset calls is read from the index. Without it, the cursor walks the primary key from the cursor: cheap for a routine sync (only rows inserted since), a full scan for `after_activity_id=0`, like the offset query today.
 
 ---
 
