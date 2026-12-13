@@ -33,6 +33,9 @@
  *   start: the offset from the latest activities to start the list from.
  *   limit: the maximum number of activities to return
  *   activity_id: the first activity_id to base the start of the list
+ *   after_activity_id: sync cursor, returns the activities with activity_id > after_activity_id
+ *             in activity_id order (limit default and max 100); paging.max_activity_id is the next
+ *             cursor and paging.more says whether to call again. See designs/api-endpoints.md
  * OPTIONAL format parameters:
  *   activities_garmin_health: if set to 1, the output format will match the one of a backfill call from
  *                   the garmin health api for the API end point `activites`. This can be useful for testing.
