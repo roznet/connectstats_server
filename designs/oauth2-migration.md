@@ -2,7 +2,7 @@
 
 > Garmin retires OAuth 1.0 on **31 Dec 2026**. This is the tracking doc: update the checklists as work lands. Rewritten 2026-11-02; replaces the February plan, which moved every app install to Bearer tokens.
 
-**Status (2026-12-08):** **ready to tell Garmin the migration is complete** (owner sends the email; decided 2 Dec not to wait). OAuth 2.0 login on for everyone since 1 Dec (`garmin_login` = `oauth2`): app 10.0 uses it for new logins, older versions still use OAuth 1.0. **4,799 Garmin users have OAuth 2.0 credentials** and downloads use Bearer. Last check 8 Dec (2 Dec 21:15 to 8 Dec 21:05 UTC): 23 OAuth 2.0 logins, all with credentials; 1 OAuth 1.0 login (7 Dec, new user, old build on iOS 15), exchanged 8 Dec; no refresh failures, refresh job OK every day; webhooks since the ~6 Dec app restart all 200 (7,590 activities, 5,449 files), no 5xx. Left: the email, a check of the new-format activity and file webhooks around 23 Dec, then close the issue; January cleanup.
+**Status (2026-12-14):** **Garmin told the migration is complete (14 Dec)**: from now on OAuth 1.0 can't connect new users. OAuth 2.0 login on for everyone since 1 Dec (`garmin_login` = `oauth2`): app 10.0 uses it; builds before 10.0 can no longer log in (Garmin refuses their OAuth 1.0 sign-in before our server sees it), while signed-in users on any version keep working. **4,826 Garmin users have OAuth 2.0 credentials** and downloads use Bearer. Last check 14 Dec (8 Dec 21:05 to 14 Dec 19:30 UTC): 71 OAuth 2.0 logins, all with credentials except one user who deregistered at Garmin on 14 Dec; 1 OAuth 1.0 login (13 Dec, old build), exchanged 14 Dec before the email; no refresh failures, refresh job OK every day, no refresh token expiring before 20 Feb; webhooks all 200 (8,836 activities, 6,198 files), no 5xx. Left: a check of the new-format activity and file webhooks around 23 Dec, then close the issue; January cleanup.
 
 ## Decisions
 
@@ -90,7 +90,7 @@ Revised 2026-11-21 (the 2 Nov proposal slipped by about 3 weeks). Hard limit: OA
 | Done 1 Dec | Setting on for everyone (`garmin_login` = `oauth2`, test IPs removed); exchange re-run: 33 of 34 new OAuth 1.0 logins exchanged |
 | Done 2 Dec | Last exchange check (dry run): 106 tokens left, matching the 101 dead + 5 failed of 1 Dec; no new OAuth 1.0 login, so no run needed |
 | Done 8 Dec | Last check before telling Garmin: one new OAuth 1.0 login since 2 Dec (7 Dec, old app build on iOS 15), exchanged; everything else clean |
-| Now (from 2 Dec) | Tell Garmin the migration is complete: from then on OAuth 1.0 can't connect new users (old app versions can't log in; signed-in users keep working) |
+| Done 14 Dec | Last check (token 33453 exchanged), then **Garmin told the migration is complete**: from then on OAuth 1.0 can't connect new users (old app versions can't log in; signed-in users keep working) |
 | ~23 Dec | 30 days after the 22 Nov exchange: check that real activity and file webhooks without `userAccessToken` arrive and link to their users (`activities` / `fitfiles` with `cs_user_id`, FIT files downloaded), then close the issue |
 | January | Old-format webhooks should have stopped (the 1 Dec exchanges reach 30 days on 31 Dec); remove what's no longer needed (see Cleanup) |
 
@@ -202,6 +202,7 @@ Versions without this only have OAuth 1.0 login. They keep working for anyone si
 - [x] Re-run 1 Dec after `garmin_login` went on: 33 exchanged (the OAuth 1.0 logins since 22 Nov but one dead), 101 dead and 5 failed retried, 0 × 429. 4,793 Garmin users with OAuth 2.0 credentials. 113 live tokens not exchanged, only 8 of them for a user without OAuth 2.0 credentials (the 5 "Invalid signature" and 3 dead). **The first attempt stopped on `--max-dead` (100)**: the 101 known dead tokens sit together at the head of the list (oldest first), so it hit the limit before reaching the new logins, changing nothing. Re-runs need `--max-dead=1000`, or record dead tokens so they're skipped
 - [x] Last run: not needed, the 2 Dec dry run found nothing new (106 left, same count as the dead and failed). If an OAuth 1.0 login still appears before Garmin closes it: `php exchange_oauth2_tokens.php --execute --max-dead=1000`
 - [x] 8 Dec check: dry run found 108 tokens for 105 users (106 on 2 Dec). One was a new OAuth 1.0 login (token 33392, 7 Dec 21:47 UTC, `ConnectStats/3 CFNetwork/1335.0.3.4 Darwin/21.6.0`, an app build before 10.0 on iOS 15.6+), exchanged with `--execute --cs-user-id=32158`: 200, credentials stored. Old builds can log in with OAuth 1.0 until Garmin is told the migration is complete
+- [x] 14 Dec check, before the email: dry run found 108 tokens for 105 users. One was a new OAuth 1.0 login (token 33453, 13 Dec 20:16 UTC, old build), exchanged with `--execute --cs-user-id=15735`: 200, credentials stored; dry run then 107 tokens for 104 users, only the known dead and "Invalid signature" ones. Also seen: since 4 Dec about 8 OAuth 2.0 logins got a 403 from `/user/permissions` (logged as "oauth2 permissions failed" in `error_users`); not fatal, login and credentials fine, probably users who didn't grant sharing. The "unregistered user" FIT download errors in `error_assets` (45 to 70 a day) predate the migration and are unrelated
 - [ ] Around 23 Dec: confirm new-format activity and file webhooks on real Garmin. So far only seen on the mock, plus real deregistration webhooks with `userId` only
 
 ## Cleanup (January 2027)
@@ -223,7 +224,7 @@ Watch during the transition: 401 rate, `error_*` tables, refresh failures, activ
 ## Rollback
 
 - **Webhooks, Bearer auth:** additive, old paths keep working; revert the deploy
-- **OAuth 2.0 login:** turn the setting off, which works until the migration is declared complete or 31 Dec. Users who already logged in with OAuth 2.0 keep their `server_token`
+- **OAuth 2.0 login:** turn the setting off, which worked until the migration was declared complete (14 Dec): no longer an option. Users who already logged in with OAuth 2.0 keep their `server_token`
 - **Exchange, first 30 days:** the OAuth 1.0 tokens are still valid at Garmin, so calls can go back to OAuth 1.0
 - **Exchange, after 30 days:** no rollback, only fixing forward
 - **Deregistration:** no rollback; the user logs in again
