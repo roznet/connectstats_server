@@ -94,8 +94,10 @@ class Backfill {
         return max(1, $this->config_int('backfill_new_user_days', 7));
     }
 
+    // Not 'url_backfill_activities': older configs still hold that OAuth 1.0 key, a sprintf
+    // template on the OAuth 1.0 host that a Bearer request can't use.
     function url() {
-        return $this->process->api_config['url_backfill_activities'] ?? self::DEFAULT_URL;
+        return $this->process->api_config['url_oauth2_backfill_activities'] ?? self::DEFAULT_URL;
     }
 
     // =========================================================================

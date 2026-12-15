@@ -28,7 +28,7 @@ Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
         │  3 rows in `backfills` (status queued), 3 queue tasks paced
         ▼
  garmin/runbackfill.php <backfill_id>          (queue worker, one per window)
-   GET url_backfill_activities?summaryStartTimeInSeconds=&summaryEndTimeInSeconds=
+   GET url_oauth2_backfill_activities?summaryStartTimeInSeconds=&summaryEndTimeInSeconds=
    Authorization: Bearer <user's OAuth 2.0 access token>
         │  202
         ▼
@@ -137,7 +137,7 @@ issue). Same rules: one `initial` backfill per user, OAuth 2.0 credentials neede
 | `backfill_window_days` | 30 | Days per Garmin request |
 | `backfill_pace_seconds` | 120 | Between two windows of a user (dev config: 2) |
 | `backfill_new_user_days` | 7 | A user is new this long after their `users` row was created |
-| `url_backfill_activities` | `https://apis.garmin.com/wellness-api/rest/backfill/activities` | Dev config: the mock |
+| `url_oauth2_backfill_activities` | `https://apis.garmin.com/wellness-api/rest/backfill/activities` | Dev config: the mock. Not `url_backfill_activities`: older configs still hold that OAuth 1.0 key (a `%s` template on the OAuth 1.0 host) |
 
 ## Testing
 

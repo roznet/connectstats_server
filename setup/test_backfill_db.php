@@ -8,7 +8,7 @@
  *
  *  Needs config.php on the include path, like every api script (test.py full runs it).
  *  It only touches its own rows (cs_user_id 990101-990107, file_id 99100000+, the tasks it
- *  queues), deletes them before and after, and points url_backfill_activities at the mock
+ *  queues), deletes them before and after, and points url_oauth2_backfill_activities at the mock
  *  in memory, so it never talks to Garmin.
  */
 
@@ -91,7 +91,7 @@ $p = new GarminProcess();
 $p->verbose = false;
 $p->use_queue = true;
 $p->api_config = array_merge( $p->api_config, [
-    'url_backfill_activities' => "http://127.0.0.1:$port/wellness-api/rest/backfill/activities",
+    'url_oauth2_backfill_activities' => "http://127.0.0.1:$port/wellness-api/rest/backfill/activities",
     'backfill_initial_days' => 90,
     'backfill_window_days' => 30,
     'backfill_pace_seconds' => PACE,
