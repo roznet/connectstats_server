@@ -123,7 +123,7 @@ $api_config = array(
     // A user counts as new this many days after they first logged in (default 7)
     //'backfill_new_user_days' => 7,
     // Garmin's backfill endpoint (default https://apis.garmin.com/wellness-api/rest/backfill/activities)
-    //'url_backfill_activities' => 'https://apis.garmin.com/wellness-api/rest/backfill/activities',
+    //'url_oauth2_backfill_activities' => 'https://apis.garmin.com/wellness-api/rest/backfill/activities',
     // OPTIONAL a date to ignore any activities before that date in any processing
     //'ignore_activities_date_threshold' => 1575158293,
 
