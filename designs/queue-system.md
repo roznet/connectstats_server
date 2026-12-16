@@ -335,3 +335,9 @@ This isolation ensures:
 - Memory is released between tasks
 - Crashes don't affect the processor
 - Logs are captured per-task (in `log/YYYYMMDD/task_{task_id}.log`)
+
+Task scripts run verbose, so their logs hold the SQL they execute (`EXECUTE:` lines). The
+logs are deleted after 15 days (`docker/worker/crontab`). Values of token columns
+(`sql_helper::$secret_columns`: OAuth 1.0 token and secret, `server_token_hash`, OAuth 2.0
+tokens) are printed as `'***'` by `sql_helper::redact()`, which every `sql_helper` and
+`GarminProcess` log line goes through. Queries that bind values as parameters never log them.

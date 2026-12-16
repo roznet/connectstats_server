@@ -361,7 +361,8 @@ class Auth {
         if ($userAccessToken && $userAccessTokenSecret) {
             $headers = [$this->authorization_header($url, $userAccessToken, $userAccessTokenSecret)];
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-            $this->log('CURL', 'AuthToken: %s URL: %s', $userAccessToken, $url);
+            // The token stays out of the log: task logs are kept for days
+            $this->log('CURL', 'OAuth1 URL: %s', $url);
         } else {
             $this->log('CURL', '%s', $url);
         }

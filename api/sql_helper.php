@@ -15,6 +15,11 @@ class sql_helper {
 	var $readOnly = 0;	
 	var $verbose = false;
     var $debug = false;
+
+    // Columns whose values never go into a log line (verbose logs print the queries)
+    var $secret_columns = array( 'userAccessToken', 'userAccessTokenSecret', 'server_token_hash', 'access_token', 'refresh_token' );
+    // Values seen in those columns, to mask them in INSERT ... VALUES (...) too
+    private $secret_values = array();
 	
 	var $fieldsInfo = NULL;
 	var $tableInfo = NULL;
@@ -175,8 +180,27 @@ class sql_helper {
 		if( !is_numeric( $value ) || $type == "datetime" || $strtype ){
 			$rv = "'$rv'";
 		};
+        if( in_array( $field, $this->secret_columns ) && strlen( (string)$value ) >= 8 ){
+            if( count( $this->secret_values ) > 1000 ){
+                $this->secret_values = array();
+            }
+            $this->secret_values[ $this->escape( $value ) ] = true;
+        }
 		return( $rv );
 	}
+
+    /**
+     *  Mask the values of $secret_columns in a log message: `col` = '...' anywhere,
+     *  and values formatted by format_sqlvalue (INSERT ... VALUES lists).
+     */
+    function redact( $msg ){
+        $cols = join( '|', array_map( function( $c ){ return preg_quote( $c, '/' ); }, $this->secret_columns ) );
+        $msg = preg_replace( "/(`?\\b(?:$cols)`?\\s*=\\s*)'(?:[^'\\\\]|\\\\.)*'/", "\\1'***'", $msg );
+        foreach( array_keys( $this->secret_values ) as $value ){
+            $msg = str_replace( (string)$value, '***', $msg );
+        }
+        return $msg;
+    }
 	function fields_equal_values( $table, $row, $id_array = NULL, $separator = ", " ){
 		if( $id_array == NULL ){
 			$id_array = array_keys( $row );
@@ -350,7 +374,7 @@ class sql_helper {
 
         // No arguments: $fmt is the message itself (often a query), and a '%' in it
         // would make vsprintf throw a ValueError on PHP 8
-        $msg = count( $args ) > 0 ? vsprintf( $fmt, $args ) : $fmt;
+        $msg = $this->redact( count( $args ) > 0 ? vsprintf( $fmt, $args ) : $fmt );
         if( $this->debug ){
             $bt = debug_backtrace();
             foreach( $bt as $frame ){
