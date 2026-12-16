@@ -501,6 +501,9 @@ class GarminProcess {
 
         // No arguments: $fmt is the message itself; a '%' in it makes vsprintf throw on PHP 8
         $msg = count( $args ) > 0 ? vsprintf( $fmt, $args ) : $fmt;
+        if( isset( $this->sql ) ){
+            $msg = $this->sql->redact( $msg );
+        }
         if( $this->debug ){
             $bt = debug_backtrace(false);
             foreach( $bt as $frame ){
@@ -804,7 +807,7 @@ class GarminProcess {
             }else{
                 # If failed, still registeer token/secret as it may be valid later (race condition in creation once in a while)
                 if( !$this->sql->insert_or_update( 'tokens', $values, array( 'userAccessToken' ) ) ){
-                    $this->status->error( sprintf( 'failed to get save data for %s', $userAccessToken ) );
+                    $this->status->error( sprintf( 'failed to get save data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
                 }
                 $this->status->error( "missing userId in response $user" );
                 $this->status->record( $this->sql, $values  );
@@ -815,11 +818,11 @@ class GarminProcess {
             }
             $values['cs_user_id'] = $cs_user_id;
         }else{
-            $this->status->error( sprintf( 'failed to get url data for %s', $userAccessToken ) );
+            $this->status->error( sprintf( 'failed to get url data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
         }
 
         if( !$this->sql->insert_or_update( 'tokens', $values, array( 'userAccessToken' ) ) ){
-            $this->status->error( sprintf( 'failed to get save data for %s', $userAccessToken ) );
+            $this->status->error( sprintf( 'failed to get save data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
         }
         $token_id = $this->sql->insert_id();
         
