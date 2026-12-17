@@ -34,7 +34,7 @@ Assuming a `{baseurl}` for your server, it will provide implementation for the f
 | Activity Files             | `https://{baseurl}/api/garmin/file`           |
 | Deregistration             | `https://{baseurl}/api/garmin/deregistration` |
 
-Note that this is assuming your are using apache and using the [`.htaccess`](https://github.com/roznet/connectstats_server/blob/master/.htaccess) file in the distribution that redirect url to the corresponding file with php extension
+Note that this is assuming your are using apache and using the [`.htaccess`](https://github.com/roznet/connectstats_server/blob/main/.htaccess) file in the distribution that redirect url to the corresponding file with php extension
 
 
 ## Using the api from an app
