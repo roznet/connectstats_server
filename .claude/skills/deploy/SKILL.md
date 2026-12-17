@@ -11,12 +11,12 @@ First version (2026-11-29), modelled on flyfun-weather's deploy skill, first run
 "Robustness backlog" at the end lists what to turn into a `deploy.py preflight / verify`
 script as this matures.
 
-Production: `brice@connectstats.app`, checkout `~/connectstats_server` on `master`, Docker
+Production: `brice@connectstats.app`, checkout `~/connectstats_server` on `main`, Docker
 compose with `db`, `app`, `worker`, `caddy`. The code is baked into the `app`/`worker` image, so
 a deploy is `git pull` + build + recreate those two. Background: `docker/README.md`
 ("Deploying"), `designs/testing.md`.
 
-What this skill deploys is **code from `origin/master`**. Server config (`config.json`,
+What this skill deploys is **code from `origin/main`**. Server config (`config.json`,
 `compose.env`, `crontab`) lives outside this repo and has its own procedure: if a change needs
 a config change, do that separately and say so in the summary.
 
@@ -28,14 +28,14 @@ Each Bash call is a fresh zsh: carry `SERVER_SHA`, `TARGET_SHA`, `SINCE` as lite
    ```bash
    git fetch -q origin
    ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && git status --short'
-   git rev-parse origin/master
+   git rev-parse origin/main
    ```
-   `SERVER_SHA` = server HEAD, `TARGET_SHA` = `origin/master`.
+   `SERVER_SHA` = server HEAD, `TARGET_SHA` = `origin/main`.
    - Equal → nothing to deploy, say so and stop.
-   - Server not an ancestor of `origin/master` (`git merge-base --is-ancestor`) → stop and ask
+   - Server not an ancestor of `origin/main` (`git merge-base --is-ancestor`) → stop and ask
      (hotfix or rollback on the server).
    - Dirty server checkout → stop and ask: someone edited prod by hand.
-   - Local commits not on `origin/master` don't deploy: push them first if they belong in
+   - Local commits not on `origin/main` don't deploy: push them first if they belong in
      this deploy (ask), otherwise say they're left out.
 2. **Review the range**, including other sessions' commits:
    ```bash
@@ -81,7 +81,7 @@ Each Bash call is a fresh zsh: carry `SERVER_SHA`, `TARGET_SHA`, `SINCE` as lite
 ## Tests (local)
 
 The local stack bind-mounts the working tree, so test **the tree that deploys**: a clean
-checkout at `TARGET_SHA` (no uncommitted changes, `git status` empty, `HEAD == origin/master`).
+checkout at `TARGET_SHA` (no uncommitted changes, `git status` empty, `HEAD == origin/main`).
 
 - Docs only → no tests needed, say so.
 - PHP changes → `php -l` on each changed `.php` file (Homebrew PHP: `/opt/homebrew/bin/php`,
@@ -200,8 +200,8 @@ Any failure → not deployed: diagnose or roll back. Never report success on a p
   `prod` = `cac859d` after the first run.
 - Roll back: on the server `git checkout $SERVER_SHA` (detached) + the same build/up as above,
   then Verify. Schema upgrades are **not** undone by checking out old code: added
-  columns/tables are harmless to old code; a changed column type isn't. Return to `master`
-  with `git checkout master && git pull --ff-only` on the next deploy.
+  columns/tables are harmless to old code; a changed column type isn't. Return to `main`
+  with `git checkout main && git pull --ff-only` on the next deploy.
 
 ## Summary
 
