@@ -91,7 +91,7 @@ YYYY-MM-DD HH:MM:SS.sss pid LEVEL:filename:line:method; message
 
 Parsed lines get:
 - Color coding: info (black), warn (green), err (red bold), web (blue), start (bold)
-- GitHub source links: `https://github.com/roznet/connectstats/blob/master/ConnectStats/src/<file>#L<line>`
+- GitHub source links: `https://github.com/roznet/connectstats/blob/main/ConnectStats/src/<file>#L<line>`
 - Duplicate collapsing: consecutive identical lines become `[REPEATED N]`
 - Compact/full toggle: compact omits pid, shows shorter source references
 
