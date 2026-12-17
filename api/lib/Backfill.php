@@ -104,13 +104,31 @@ class Backfill {
     // Schema
     // =========================================================================
 
-    /** Created with its keys, as ensure_schema's loop only creates plain columns */
-    static function create_table($sql) {
-        if ($sql->table_exists('backfills')) {
-            return;
+    /**
+     * Created with its keys, as ensure_schema's loop only creates plain columns.
+     *
+     * Databases from before 2020 may still hold a `backfills` table of the old OAuth 1.0
+     * backfill code (removed in e26eef7: token_id, summaryStartTimeInSeconds...). Production
+     * had one, empty: kept as is, every insert of the new code failed silently. An old-format
+     * table is dropped when empty, renamed `<table>_legacy` otherwise, then created anew.
+     * ($table is for the tests only)
+     */
+    static function create_table($sql, $table = 'backfills') {
+        if ($sql->table_exists($table)) {
+            if ($sql->query_first_row(sprintf("SHOW COLUMNS FROM `%s` LIKE 'kind'", $table))) {
+                return;
+            }
+            $row = $sql->query_first_row(sprintf('SELECT COUNT(*) AS n FROM `%s`', $table));
+            if ($row && intval($row['n']) == 0) {
+                error_log(sprintf('backfill: dropping the empty old-format %s table', $table));
+                $sql->execute_query(sprintf('DROP TABLE `%s`', $table));
+            } else {
+                error_log(sprintf('backfill: renaming the old-format %s table to %s_legacy', $table, $table));
+                $sql->execute_query(sprintf('RENAME TABLE `%s` TO `%s_legacy`', $table, $table));
+            }
         }
         $sql->execute_query(
-            'CREATE TABLE IF NOT EXISTS backfills ('
+            'CREATE TABLE IF NOT EXISTS `' . $table . '` ('
             . 'backfill_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY, '
             . 'cs_user_id BIGINT(20) UNSIGNED NOT NULL, '
             . 'userId VARCHAR(128), '
