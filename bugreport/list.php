@@ -151,7 +151,7 @@ class BugReport {
             if( $is_compact ){
                 $prefix = sprintf( '%s', $line['time'] );
                 $type   = $line['level'];
-                $url = sprintf( 'https://github.com/roznet/connectstats/blob/master/ConnectStats/src/%s#L%s', $line['filename'], $line['line'] );
+                $url = sprintf( 'https://github.com/roznet/connectstats/blob/main/ConnectStats/src/%s#L%s', $line['filename'], $line['line'] );
                 $method = $line['method'];
                 if( strpos( $method, '[' ) === false ){
                     // objective c method include class, otherwise add file in compact mode
@@ -163,7 +163,7 @@ class BugReport {
             }else{
                 $prefix = sprintf( '%s %s', $line['time'], $line['pid'] );
                 $type   = $line['level'];
-                $url = sprintf( 'https://github.com/roznet/connectstats/blob/master/ConnectStats/src/%s#L%s', $line['filename'], $line['line'] );
+                $url = sprintf( 'https://github.com/roznet/connectstats/blob/main/ConnectStats/src/%s#L%s', $line['filename'], $line['line'] );
                 $source = sprintf( '<a href="%s" class="method">%s:%s</a>', $url, $line['filename'], $line['line'] );
                 $class = $this->class_bugreport( $line['raw'] );
                 return sprintf( '<td class="line_prefix">%s</td> <td class="%s">%s</td> <td class="line_source">%s</td><td class="%s"><div class="method">%s</div> %s</td>', $prefix, $class, $type, $source, $class, $line['method'], $line['message'] );
@@ -176,7 +176,7 @@ class BugReport {
             $filename = $matches[2];
             $number = $matches[3];
 						
-            $url = sprintf( 'https://github.com/roznet/connectstats/blob/master/ConnectStats/src/%s#L%s', $filename, $number );
+            $url = sprintf( 'https://github.com/roznet/connectstats/blob/main/ConnectStats/src/%s#L%s', $filename, $number );
             #$url = sprintf( "javascript:github('%s',%s')", $filename, $number );
             $txt = str_replace( sprintf( ':%s:%s:', $filename, $number ), sprintf( ':<a href="%s">%s:%s</a>:', $url, $filename, $number ), $txt );
         }
