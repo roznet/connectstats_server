@@ -63,17 +63,17 @@ docker compose run --rm tests full    # resets the DB: local stack only
 
 ## Development cycle
 
-- Work in a branch or worktree and open a PR to `master`; update the design docs in the
+- Work in a branch or worktree and open a PR to `main`; update the design docs in the
   same PR (`/sync-designs <doc path>`).
-- Production deploys only what is on `origin/master`, through `/deploy`, as its own step
+- Production deploys only what is on `origin/main`, through `/deploy`, as its own step
   after the PR has landed. Never chain a deploy onto a push in one command.
 
 ## Git workflow
 
-- Default branch is `master`.
+- Default branch is `main` (renamed from `master` on 2026-12-17; an old clone switches with `git branch -m master main && git fetch --prune && git branch -u origin/main main && git remote set-head origin -a`).
 - Keep history linear: prefer **rebase** over merge commits.
-  - Update a branch with `git rebase origin/master` (or `git pull --rebase`), not `git merge master`.
+  - Update a branch with `git rebase origin/main` (or `git pull --rebase`), not `git merge main`.
   - Land pull requests with **Rebase and merge** (`gh pr merge --rebase`), not "Create a merge commit".
-  - Before landing, rebase the branch onto the latest `master` and resolve conflicts there.
-- Never force-push `master`; force-pushing (`--force-with-lease`) your own feature branch after a rebase is fine.
+  - Before landing, rebase the branch onto the latest `main` and resolve conflicts there.
+- Never force-push `main`; force-pushing (`--force-with-lease`) your own feature branch after a rebase is fine.
 - Never commit `api/config.php`, `config.json`, `.env` or other secrets.
