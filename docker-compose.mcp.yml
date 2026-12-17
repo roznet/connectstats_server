@@ -1,0 +1,42 @@
+# MCP service overlay (proof of concept, designs/health-mcp.md): read-only access to the
+# activities for Claude. Not on the droplet yet. Enable by appending it to COMPOSE_FILE:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml:docker-compose.mcp.yml
+#
+# Needs, in .env:
+#   CS_MCP_DB_PASSWORD  password of the read-only MySQL user (mcp_server/create_db_user.sh)
+#   CS_MCP_DB_NAME      the main database (local: connectstats_dev)
+#   CS_MCP_TOKENS       '<sha256>:<cs_user_id>' from `docker compose run --rm mcp token <cs_user_id>`
+#
+#   docker compose run --rm mcp-tests                 # unit + HTTP tests, no database needed
+#   docker compose up -d mcp                          # http://localhost:8090/mcp, Bearer token
+#   docker compose run --rm -T mcp stdio --cs-user-id N   # stdio, for `claude mcp add`
+
+services:
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+      target: mcp
+    image: connectstats-mcp:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CS_MCP_DB_HOST: db
+      CS_MCP_DB_USER: ${CS_MCP_DB_USER:-connectstats_mcp}
+      CS_MCP_DB_PASSWORD: ${CS_MCP_DB_PASSWORD:-}
+      CS_MCP_DB_NAME: ${CS_MCP_DB_NAME:-}
+      CS_MCP_TOKENS: ${CS_MCP_TOKENS:-}
+      CS_MCP_PUBLIC_URL: ${CS_MCP_PUBLIC_URL:-http://localhost:8090}
+      CS_MCP_ALLOWED_HOSTS: ${CS_MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*}
+    ports:
+      - "${MCP_BIND:-127.0.0.1}:${MCP_PORT:-8090}:8090"
+
+  mcp-tests:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+      target: test
+    image: connectstats-mcp-test:latest
+    profiles: ["tests"]
