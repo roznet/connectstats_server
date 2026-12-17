@@ -257,6 +257,37 @@ fwrite( STDOUT, "Notifications\n" );
 $ends = $backfill->backfill_end_for_users( [ NEW_USER, OLD_USER, NEW_USER ] );
 check( count( $ends ) == 1 && $ends[ NEW_USER ] == intval( rows( NEW_USER )[0]['end_ts'] ), 'backfill end per user', $ends );
 
+fwrite( STDOUT, "Old-format table\n" );
+
+// the pre-2020 backfills table (production had one, empty), under test names
+$legacy_columns = 'backfill_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, token_id BIGINT(20) UNSIGNED, '
+                . 'summaryStartTimeInSeconds BIGINT(20) UNSIGNED, summaryEndTimeInSeconds BIGINT(20) UNSIGNED, backfillEndTime BIGINT(20) UNSIGNED';
+$has_key = function( $table ) use ( $p ){
+    $rows = $p->sql->query_as_array( "SHOW INDEX FROM `$table` WHERE Key_name = 'user_kind_seq'" ) ?: [];
+    return count( $rows ) == 3;
+};
+foreach( [ 'backfills_t1', 'backfills_t2', 'backfills_t2_legacy' ] as $t ){
+    $x( "DROP TABLE IF EXISTS `$t`" );
+}
+$x( "CREATE TABLE backfills_t1 ($legacy_columns)" );
+Backfill::create_table( $p->sql, 'backfills_t1' );
+check( $has_key( 'backfills_t1' ), 'empty old-format table: replaced, with its unique key' );
+
+$x( "CREATE TABLE backfills_t2 ($legacy_columns)" );
+$x( 'INSERT INTO backfills_t2 (token_id) VALUES (1)' );
+Backfill::create_table( $p->sql, 'backfills_t2' );
+$kept = $p->sql->query_first_row( 'SELECT COUNT(*) AS n FROM backfills_t2_legacy' );
+check( $has_key( 'backfills_t2' ) && intval( $kept['n'] ?? 0 ) == 1, 'old-format table with rows: renamed _legacy, new one created', $kept );
+
+$x( "INSERT INTO backfills_t1 (cs_user_id, kind, seq, start_ts, end_ts) VALUES (1, 'initial', 0, 1, 2)" );
+Backfill::create_table( $p->sql, 'backfills_t1' );
+$n = $p->sql->query_first_row( 'SELECT COUNT(*) AS n FROM backfills_t1' );
+check( intval( $n['n'] ?? 0 ) == 1, 'current-format table: left alone', $n );
+
+foreach( [ 'backfills_t1', 'backfills_t2', 'backfills_t2_legacy' ] as $t ){
+    $x( "DROP TABLE IF EXISTS `$t`" );
+}
+
 // --- cleanup
 
 if( ! $verbose ){

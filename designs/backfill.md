@@ -114,6 +114,13 @@ CREATE TABLE backfills (
 );
 ```
 
+**Old-format table.** Databases from before 2020 can hold a `backfills` table of the removed
+OAuth 1.0 backfill code (`token_id`, `summaryStartTimeInSeconds`, ...). `create_table` used to
+keep any table of that name, so on production (empty old table) every insert of v12 failed
+silently until the table was replaced by hand at the 17 Dec 2026 deploy. It now checks for
+the `kind` column: an old-format table is dropped when empty, renamed `backfills_legacy`
+otherwise, and the new one is created.
+
 Garmin sends no "backfill complete" signal and the pushed data carries no backfill id, so
 nothing tracks what arrived per window: `requested` means Garmin accepted it.
 
@@ -144,7 +151,7 @@ issue). Same rules: one `initial` backfill per user, OAuth 2.0 credentials neede
 - `setup/test_backfill_db.php` (run by `test.py full`): windows, trigger rules, pacing of the
   queued tasks, 202/409/412/503 handling and retries against the mock
   (`docker/dev/mock/garmin/backfill.php`, served by `php -S`), the `record_usage` trigger,
-  FIT extract at any age.
+  FIT extract at any age, and the old-format table replaced (below).
 - `setup/test_notifications_db.php`: an activity started before the backfill end doesn't push,
   one after does.
 - `test_full.py`: the OAuth 2.0 test user's first Bearer search queues 3 windows and the queue
