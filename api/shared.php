@@ -3085,15 +3085,22 @@ class GarminProcess {
 
     /**
      *  Queue the initial Garmin backfill of a new user (designs/backfill.md). Never fails the
-     *  request it runs in: the user is waiting for their activity list.
+     *  request it runs in: the user is waiting for their activity list. log() prints, which
+     *  would end up in the JSON answer, so the output goes to the error log instead.
      */
     function maybe_start_initial_backfill( $cs_user_id ){
+        ob_start();
         try {
             $this->ensure_schema();
             return $this->backfill()->maybe_start_initial( $cs_user_id );
         } catch( \Throwable $e ){
             error_log( sprintf( 'backfill start failed for cs_user_id %d: %s', $cs_user_id, $e->getMessage() ) );
             return 0;
+        } finally {
+            $output = trim( (string)ob_get_clean() );
+            if( $output !== '' ){
+                error_log( $output );
+            }
         }
     }
 
