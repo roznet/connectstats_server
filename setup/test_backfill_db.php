@@ -234,8 +234,11 @@ $paging->cs_user_id = USAGE_USER;
 $p->record_usage( $paging, 401 );
 check( count( rows( USAGE_USER ) ) == 0, 'failed request: not started' );
 $x( sprintf( 'DELETE FROM users_usage WHERE cs_user_id = %d', USAGE_USER ) );
+ob_start();
 $p->record_usage( $paging );
+$output = ob_get_clean();
 check( count( rows( USAGE_USER ) ) == 3, 'first use of the app: started' );
+check( $output === '', 'nothing printed into the JSON answer', $output );
 $p->record_usage( $paging );
 check( count( rows( USAGE_USER ) ) == 3, 'later use: nothing more' );
 
