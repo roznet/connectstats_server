@@ -469,6 +469,8 @@ def _test_oauth2(client: ConnectStatsClient, config: Config, suite: TestSuite, a
     suite.check(resp.ok and (resp.json_data or {}).get("activity_export") is False,
                 "oauth2 login without activity export flagged", f"status={resp.status} body={resp.body[:200]!r}")
 
+    _test_backfill_permission(client, config, suite, login)
+
     for name, method, fields, expected in (
             ("oauth2 login with bad code", "POST", {"code": "bad", "code_verifier": VERIFIER, "redirect_uri": REDIRECT}, 401),
             ("oauth2 login with GET refused", "GET", None, 405),
@@ -481,7 +483,7 @@ def _test_oauth2(client: ConnectStatsClient, config: Config, suite: TestSuite, a
     suite.start_test("bearer search")
     resp = client.get_bearer(f"api/connectstats/search?token_id={token_id}&start=0&limit=5", server_token)
     suite.check(resp.ok and resp.json_data is not None and "activityList" in resp.json_data, "bearer search", f"status={resp.status}")
-    # That was the new user's first search: their 3-month backfill (before the disconnect below)
+    # The new user's 3-month backfill, started at login (before the disconnect below)
     _test_initial_backfill(config, suite, garmin_dir)
     suite.start_test("bearer with another token_id rejected")
     resp = client.get_bearer("api/connectstats/search?token_id=1&start=0&limit=5", server_token)
@@ -620,14 +622,42 @@ def _test_oauth2(client: ConnectStatsClient, config: Config, suite: TestSuite, a
                 "disconnect oauth1 user", f"status={resp.status} body={resp.body[:200]!r}")
 
 
+def _test_backfill_permission(client: ConnectStatsClient, config: Config, suite: TestSuite, granted_login: dict) -> None:
+    """Logins with and without HISTORICAL_DATA_EXPORT: the app is told when the history needs it."""
+    name = "login and search with historical data: no backfill field"
+    suite.start_test(name)
+    resp = client.get_bearer(f"api/connectstats/search?token_id={granted_login['token_id']}&start=0&limit=5", granted_login["server_token"])
+    suite.check("backfill" not in granted_login and resp.ok and b'"backfill"' not in resp.body, name, f"{granted_login} {resp.body[:200]!r}")
+
+    resp = _oauth2_login(client, "nohistory-user")
+    login = resp.json_data or {}
+    name = "login without historical data: needs_permission"
+    suite.start_test(name)
+    suite.check(resp.ok and login.get("backfill") == "needs_permission" and login.get("activity_export") is True, name, f"got {login}")
+    for mode in ("start=0&limit=20", "after_activity_id=0"):
+        name = f"search ({mode}): strict JSON, needs_permission"
+        suite.start_test(name)
+        resp = client.get_bearer(f"api/connectstats/search?token_id={login.get('token_id')}&{mode}", login.get("server_token", ""))
+        try:
+            data = json.loads(resp.body)  # like the app: nothing allowed after the JSON
+        except ValueError:
+            data = {}
+        suite.check(data.get("backfill") == "needs_permission" and data.get("activityList") == [] and "paging" in data,
+                    name, f"got {resp.body[:200]!r}")
+    name = "nothing sent to Garmin without the permission"
+    suite.start_test(name)
+    rows = _db_query(config, "SELECT status, http_status, attempts FROM backfills WHERE userId = 'nohistory-user'")
+    suite.check([tuple(r) for r in rows] == [("no_permission", None, 0)], name, f"got {rows}")
+
+
 def _test_initial_backfill(config: Config, suite: TestSuite, garmin_dir: str, max_wait: int = 30) -> None:
-    """_test_oauth2's new user searched with Bearer: their 3-month backfill is queued, and the
+    """_test_oauth2's new user logged in: their 3-month backfill is queued, and the
     queue worker sends it to the Garmin mock, paced (backfill_pace_seconds 2 in the dev config)."""
     query = ("SELECT b.backfill_id, b.status FROM backfills b, users u "
              "WHERE b.cs_user_id = u.cs_user_id AND u.userId = 'oauth2-user' AND b.kind = 'initial' ORDER BY b.seq")
     rows = _db_query(config, query)
-    suite.start_test("first search of a new user queues the backfill")
-    suite.check(len(rows) == 3, "first search of a new user queues the backfill", f"got {rows}")
+    suite.start_test("login of a new user queues the backfill")
+    suite.check(len(rows) == 3, "login of a new user queues the backfill", f"got {rows}")
     for _ in range(max_wait):
         if rows and all(r[1] != "queued" for r in rows):
             break

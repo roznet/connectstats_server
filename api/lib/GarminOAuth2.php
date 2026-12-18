@@ -149,6 +149,16 @@ class GarminOAuth2 {
         return $ok;
     }
 
+    /**
+     * Whether the user granted a permission ('HISTORICAL_DATA_EXPORT'...), as last read at login.
+     * @return bool|null NULL if unknown (no credentials, or never read: exchanged users)
+     */
+    function has_permission($userId, $permission) {
+        $row = $userId ? $this->credentials($userId) : null;
+        $permissions = isset($row['permissions']) ? json_decode($row['permissions'], true) : null;
+        return is_array($permissions) ? in_array($permission, $permissions, true) : null;
+    }
+
     function store_permissions($userId, $permissions) {
         $stmt = $this->sql->connection->prepare('UPDATE garmin_oauth2 SET permissions = ? WHERE userId = ?');
         if (!$stmt) {
@@ -159,6 +169,15 @@ class GarminOAuth2 {
         $ok = $stmt->execute();
         $stmt->close();
         return $ok;
+    }
+
+    /** Garmin refused a call for lack of this permission: drop it from the stored list, if known */
+    function remove_permission($userId, $permission) {
+        if ($this->has_permission($userId, $permission) !== true) {
+            return true;
+        }
+        $permissions = json_decode($this->credentials($userId)['permissions'], true);
+        return $this->store_permissions($userId, array_values(array_diff($permissions, [$permission])));
     }
 
     /**
