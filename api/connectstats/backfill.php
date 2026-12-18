@@ -33,7 +33,8 @@
  * Shows the user's backfill windows. With --execute, and if the user has no initial backfill
  * yet, queues one over the last --days (default backfill_initial_days, 90), paced like the
  * automatic one. A user gets one initial backfill: run again, it changes nothing, unless it
- * was refused for lack of permission, then it's tried again.
+ * was refused for lack of permission: then it's tried again, for the dates refused (or the
+ * last --days if given, which replaces them).
  * The user needs OAuth 2.0 credentials, and Garmin's "historical data" permission for
  * Garmin to accept (412 otherwise). The permission shown is as of their last login.
  */
@@ -98,8 +99,12 @@ if (!$oauth2) {
     exit(1);
 }
 $days = isset($options['days']) ? max(1, intval($options['days'])) : max(1, $backfill->initial_days());
-$n = $backfill->start($cs_user_id, $user['userId'], Backfill::KIND_INITIAL, time() - $days * 86400, time());
-printf("Queued %d windows over %d days\n", $n, $days);
+$range = [time() - $days * 86400, time()];
+if (!isset($options['days'])) {
+    $range = $backfill->refused_range($cs_user_id, Backfill::KIND_INITIAL) ?? $range;
+}
+$n = $backfill->start($cs_user_id, $user['userId'], Backfill::KIND_INITIAL, $range[0], $range[1]);
+printf("Queued %d windows from %s to %s\n", $n, date('Y-m-d', $range[0]), date('Y-m-d', $range[1]));
 $print();
 exit(0);
 ?>

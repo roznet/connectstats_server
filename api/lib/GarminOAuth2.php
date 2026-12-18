@@ -115,7 +115,9 @@ class GarminOAuth2 {
      * Save a token response (exchange, code exchange or refresh) for a Garmin user.
      * Replaces any previous grant: the latest one is the one that works.
      *
-     * @param string $source 'exchange', 'login' or 'refresh', kept for diagnostics
+     * @param string $source 'exchange', 'login' or 'refresh'
+     * @param array|null $permissions NULL if not known. A login always replaces the stored list,
+     *        as the user may just have changed it: not read means unknown. Otherwise it's kept.
      */
     function store($userId, $response, $source, $permissions = null) {
         if (!$userId || empty($response['access_token']) || empty($response['refresh_token'])) {
@@ -132,7 +134,7 @@ class GarminOAuth2 {
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
                   ON DUPLICATE KEY UPDATE access_token = VALUES(access_token), refresh_token = VALUES(refresh_token),
                       access_expires_ts = VALUES(access_expires_ts), refresh_expires_ts = VALUES(refresh_expires_ts),
-                      scope = COALESCE(VALUES(scope), scope), permissions = COALESCE(VALUES(permissions), permissions),
+                      scope = COALESCE(VALUES(scope), scope), permissions = IF(VALUES(source) = \'login\', VALUES(permissions), COALESCE(VALUES(permissions), permissions)),
                       source = VALUES(source), refresh_failures = 0';
         $stmt = $this->sql->connection->prepare($query);
         if (!$stmt) {
@@ -150,8 +152,8 @@ class GarminOAuth2 {
     }
 
     /**
-     * Whether the user granted a permission ('HISTORICAL_DATA_EXPORT'...), as last read at login.
-     * @return bool|null NULL if unknown (no credentials, or never read: exchanged users)
+     * Whether the user granted a permission ('HISTORICAL_DATA_EXPORT'...), as read at the last login.
+     * @return bool|null NULL if unknown (no credentials, never read: exchanged users, or the read failed)
      */
     function has_permission($userId, $permission) {
         $row = $userId ? $this->credentials($userId) : null;
@@ -171,13 +173,34 @@ class GarminOAuth2 {
         return $ok;
     }
 
-    /** Garmin refused a call for lack of this permission: drop it from the stored list, if known */
-    function remove_permission($userId, $permission) {
-        if ($this->has_permission($userId, $permission) !== true) {
+    /**
+     * Garmin refused a call for lack of this permission: drop it from the stored list, if known.
+     *
+     * @param array $credentials the row the refusal is about: nothing is changed if the tokens
+     *                           were replaced since, as a new login may have granted it
+     */
+    function remove_permission($credentials, $permission) {
+        $permissions = isset($credentials['permissions']) ? json_decode($credentials['permissions'], true) : null;
+        if (!is_array($permissions) || !in_array($permission, $permissions, true)) {
             return true;
         }
-        $permissions = json_decode($this->credentials($userId)['permissions'], true);
-        return $this->store_permissions($userId, array_values(array_diff($permissions, [$permission])));
+        $stmt = $this->sql->connection->prepare('UPDATE garmin_oauth2 SET permissions = ? WHERE userId = ? AND access_token = ?');
+        if (!$stmt) {
+            return false;
+        }
+        $perm = json_encode(array_values(array_diff($permissions, [$permission])));
+        $stmt->bind_param('sss', $perm, $credentials['userId'], $credentials['access_token']);
+        $ok = $stmt->execute();
+        $stmt->close();
+        return $ok;
+    }
+
+    /**
+     * Whether the user logged in between two reads of their credentials(). The permissions
+     * don't tell, they can be the same; a refresh also changes the token, but not as 'login'.
+     */
+    static function logged_in_between($before, $after) {
+        return $after && $after['source'] === 'login' && $after['access_token'] !== ($before['access_token'] ?? null);
     }
 
     /**

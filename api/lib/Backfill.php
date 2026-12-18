@@ -172,9 +172,11 @@ class Backfill {
      * connectstats/backfill.php by hand), users without OAuth 2.0 credentials (Garmin only
      * accepts the request with a Bearer token; tried again the next day), the smoke account.
      *
+     * @param bool $at_login the user just logged in: if their permissions couldn't be read, a
+     *                       backfill refused earlier is tried once, Garmin's answer will tell
      * @return int number of windows queued (0 if nothing was started)
      */
-    function maybe_start_initial($cs_user_id) {
+    function maybe_start_initial($cs_user_id, $at_login = false) {
         $cs_user_id = intval($cs_user_id);
         if ($cs_user_id <= 0 || $this->initial_days() == 0) {
             return 0;
@@ -197,8 +199,8 @@ class Backfill {
         }
         $granted = $this->process->oauth2->has_permission($user['userId'], self::PERMISSION);
         if ($refused) {
-            // Already refused once: only try again when we know it was granted since
-            return $granted === true ? $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $refused[0], $refused[1]) : 0;
+            // Already refused once: only try again when it was, or may have been, granted since
+            return $granted === true || ($granted === NULL && $at_login) ? $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $refused[0], $refused[1]) : 0;
         }
         $from = time() - $this->initial_days() * 86400;
         if ($granted === false) {
@@ -217,10 +219,21 @@ class Backfill {
     }
 
     /** @return array|null [from_ts, to_ts] still owed to the user for lack of permission */
-    private function refused_range($cs_user_id, $kind) {
+    function refused_range($cs_user_id, $kind) {
         $row = $this->sql->query_first_row(sprintf("SELECT MIN(start_ts) AS from_ts, MAX(end_ts) AS to_ts FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
                                                    intval($cs_user_id), $this->sql->escape($kind), self::NO_PERMISSION));
         return isset($row['from_ts']) ? [intval($row['from_ts']), intval($row['to_ts'])] : NULL;
+    }
+
+    /**
+     * Whether an activity is in the user's initial backfill: then its FIT file is downloaded
+     * at any age (the range gets older while it waits for the permission).
+     */
+    function in_initial_backfill($cs_user_id, $start_ts) {
+        $row = $this->sql->query_first_row(sprintf("SELECT backfill_id FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND start_ts <= %d AND end_ts >= %d AND status IN ('%s', '%s', '%s') LIMIT 1",
+                                                   intval($cs_user_id), self::KIND_INITIAL, intval($start_ts), intval($start_ts),
+                                                   self::QUEUED, self::REQUESTED, self::DUPLICATE));
+        return $row ? true : false;
     }
 
     /** One row for the whole range, never sent: start() replaces it by the real windows */
@@ -247,8 +260,11 @@ class Backfill {
      * earlier for lack of permission are replaced.
      *
      * @return int number of windows queued
+     * @throws RuntimeException if the queue can't be reached: nothing is changed then, so it
+     *                          can be tried again (a window without a task would never be sent)
      */
     function start($cs_user_id, $userId, $kind, $from_ts, $to_ts) {
+        $queue = $this->process->open_queue();
         $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
                                           intval($cs_user_id), $this->sql->escape($kind), self::NO_PERMISSION));
         $windows = self::windows($from_ts, $to_ts, $this->window_seconds());
@@ -270,7 +286,7 @@ class Backfill {
                 continue;
             }
             $not_before = $queued == 0 ? NULL : $now + $queued * $this->pace_seconds();
-            $this->queue_task($backfill_id, $not_before);
+            $this->queue_task($backfill_id, $not_before, $queue);
             $queued++;
         }
         $this->process->log('INFO', 'backfill: %s for cs_user_id %d, %d windows queued from %s', $kind, $cs_user_id, $queued, date('Y-m-d', $from_ts));
@@ -293,9 +309,9 @@ class Backfill {
         return $rv;
     }
 
-    function queue_task($backfill_id, $not_before_ts = NULL) {
+    function queue_task($backfill_id, $not_before_ts = NULL, $queue = NULL) {
         // relative to the caller's directory, api/connectstats or api/garmin
-        $this->process->exec(sprintf('php ../garmin/runbackfill.php %d', intval($backfill_id)), '/dev/null', $not_before_ts);
+        $this->process->exec(sprintf('php ../garmin/runbackfill.php %d', intval($backfill_id)), '/dev/null', $not_before_ts, $queue);
     }
 
     // =========================================================================
@@ -321,13 +337,20 @@ class Backfill {
         $attempts = intval($row['attempts']) + 1;
         $url = sprintf('%s%ssummaryStartTimeInSeconds=%d&summaryEndTimeInSeconds=%d',
                        $this->url(), strpos($this->url(), '?') === false ? '?' : '&', intval($row['start_ts']), intval($row['end_ts']));
+        $before = $this->process->oauth2->credentials($row['userId']);
         list($http, $body) = $this->process->oauth2->bearer_request('GET', $url, $row['userId']);
         $message = substr(trim((string)$body), 0, 250);
+        // Read again: the call can take a minute
+        $credentials = $http == 412 ? $this->process->oauth2->credentials($row['userId']) : NULL;
 
         if ($http == 202 || $http == 200) {
             $status = self::REQUESTED;
         } else if ($http == 409) {
             $status = self::DUPLICATE;
+        } else if ($http == 412 && GarminOAuth2::logged_in_between($before, $credentials)) {
+            // They may have granted it since, and that login started nothing as these windows
+            // were queued: ask again. Each time takes a new login, so this ends.
+            $status = self::QUEUED;
         } else if ($http == 412) {
             $status = self::NO_PERMISSION;
         } else if ($http == 0 && !$this->process->oauth2->has_credentials($row['userId'])) {
@@ -352,7 +375,7 @@ class Backfill {
                                               self::NO_PERMISSION, intval($row['cs_user_id']), $this->sql->escape($row['kind']), self::QUEUED));
             // What we stored at login is wrong or unknown (turned off in Garmin Connect since):
             // correct it, so the next try waits for a login that grants it
-            $this->process->oauth2->remove_permission($row['userId'], self::PERMISSION);
+            $this->process->oauth2->remove_permission($credentials, self::PERMISSION);
         }
         if ($status === self::FAILED || $status === self::NO_PERMISSION) {
             $status_collector = new StatusCollector();

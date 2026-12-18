@@ -458,6 +458,10 @@ def _test_oauth2(client: ConnectStatsClient, config: Config, suite: TestSuite, a
         return
     token_id, server_token = login["token_id"], login["server_token"]
 
+    suite.start_test("oauth2 login counts as use of the app")
+    rows = _db_query(config, "SELECT days FROM users_usage WHERE cs_user_id = %s", (login["cs_user_id"],))
+    suite.check([tuple(r) for r in rows] == [(1,)], "oauth2 login counts as use of the app", f"got {rows}")
+
     suite.start_test("oauth2 login stores a hash, not the server token")
     rows = _db_query(config, "SELECT server_token_hash, userAccessToken, userAccessTokenSecret FROM tokens WHERE token_id = %s", (token_id,))
     suite.check(bool(rows) and rows[0][0] == hashlib.sha256(server_token.encode()).hexdigest() and rows[0][1] is None and rows[0][2] is None,

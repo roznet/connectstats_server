@@ -108,12 +108,12 @@ $api_config = array(
     's3_region'=>'',
 
     // FIT files of activities older than this are not downloaded (summaries are always stored).
-    // Keep it above backfill_initial_days, or backfilled history has no FIT files
+    // Except those of a user's initial backfill, downloaded at any age
     'ignore_activities_months_threshold' => 12,
     // No weather query for activities older than this (the FIT extract itself runs at any age)
     'ignore_fitextract_hours_threshold' => 24*5,
 
-    // Garmin backfill (designs/backfill.md). A new user's first use of the app asks Garmin for
+    // Garmin backfill (designs/backfill.md). A new user's login asks Garmin for
     // this many days of history (default 90, 0 turns it off)
     //'backfill_initial_days' => 90,
     // Days per Garmin request (default 30: Garmin refuses longer ranges)
