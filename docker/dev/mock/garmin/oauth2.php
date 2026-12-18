@@ -13,7 +13,7 @@
  *    refresh token rt.<base64url userId>.<random>     single use, like Garmin's
  *    auth code     code.<base64url userId>            ("bad..." gets a 400)
  *  userIds starting with "revoked" can't refresh (400), "flaky" get a 503 on refresh,
- *  "noexport" don't have the ACTIVITY_EXPORT permission.
+ *  "noexport" don't have the ACTIVITY_EXPORT permission, with "nohistory" HISTORICAL_DATA_EXPORT.
  *  OAuth 1.0 token -> userId as in user_id.php; exchange signatures are checked with the
  *  test secrets (testtoken/testsecret...) or "secret-" + token; tokens starting "dead" get a 401.
  */
@@ -143,7 +143,13 @@ if ($op === 'user_id') {
 if ($op === 'permissions') {
     $userId = bearer_user();
     // Garmin's format (seen 2026-11-22): {"permissions":[...]}
-    reply(200, ['permissions' => strpos($userId, 'noexport') === 0 ? ['HEALTH_EXPORT'] : ['ACTIVITY_EXPORT', 'HEALTH_EXPORT', 'WORKOUT_IMPORT']]);
+    $permissions = ['ACTIVITY_EXPORT', 'HEALTH_EXPORT', 'WORKOUT_IMPORT', 'HISTORICAL_DATA_EXPORT'];
+    if (strpos($userId, 'noexport') === 0) {
+        $permissions = ['HEALTH_EXPORT'];
+    } else if (strpos($userId, 'nohistory') === 0) {
+        array_pop($permissions);
+    }
+    reply(200, ['permissions' => $permissions]);
 }
 if ($op === 'registration') {
     if ($_SERVER['REQUEST_METHOD'] !== 'DELETE') reply(405);

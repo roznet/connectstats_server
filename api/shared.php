@@ -910,6 +910,10 @@ class GarminProcess {
             $this->status->record( $this->sql, array( 'userId' => $userId ) );
         }
 
+        // Here rather than at the first search, so the app knows right after the login if the
+        // user's history is missing a permission; also restarts a backfill refused earlier
+        $this->maybe_start_initial_backfill( $cs_user_id );
+
         return array( 200, array(
             'token_id' => $token_id,
             'cs_user_id' => $cs_user_id,
@@ -918,7 +922,7 @@ class GarminProcess {
             'permissions' => $permissions,
             // Unknown permissions: don't warn the user about something we couldn't check
             'activity_export' => $permissions === NULL || in_array( 'ACTIVITY_EXPORT', $permissions ),
-        ) );
+        ) + $this->backfill_for_app( $cs_user_id ) );
     }
 
     /**
@@ -2894,7 +2898,7 @@ class GarminProcess {
         $json = $this->query_activities_json($query);
         $count = $paging->activities_total_count();
 
-        $rv = array( 'activityList' => $json, 'paging' => $paging->json() );
+        $rv = array( 'activityList' => $json, 'paging' => $paging->json() ) + $this->backfill_for_app( $paging->cs_user_id ?? 0 );
         
         print( json_encode( $rv ) );
 
@@ -3019,7 +3023,7 @@ class GarminProcess {
         $paging->max_activity_id = $max_activity_id;
         $paging->more = $more;
 
-        $rv = array( 'activityList' => $this->activities_rows_json( $rows ), 'paging' => $paging->json() );
+        $rv = array( 'activityList' => $this->activities_rows_json( $rows ), 'paging' => $paging->json() ) + $this->backfill_for_app( $paging->cs_user_id ?? 0 );
         print( json_encode( $rv ) );
         return $rv;
     }
@@ -3102,6 +3106,17 @@ class GarminProcess {
                 error_log( $output );
             }
         }
+    }
+
+    /**
+     *  Extra field of the login and search answers, only there when the app has something to
+     *  tell the user: array( 'backfill' => 'needs_permission' ), otherwise empty.
+     */
+    function backfill_for_app( $cs_user_id ){
+        if( intval( $cs_user_id ) > 0 && $this->backfill()->needs_permission( $cs_user_id ) ){
+            return array( 'backfill' => Backfill::APP_NEEDS_PERMISSION );
+        }
+        return array();
     }
 
     function create_notification_table(){
