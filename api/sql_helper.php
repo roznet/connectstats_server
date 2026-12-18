@@ -60,7 +60,11 @@ class sql_helper {
 	function make_read_write(){
 		$this->readOnly = 0;
 	}
-	function __construct( $input, $db_key = 'database' ) {
+    /**
+     *  $throw_on_error: throw a RuntimeException if the connection fails, for callers that can
+     *  do without it. By default it ends the request (503) or the script (exit 1).
+     */
+	function __construct( $input, $db_key = 'database', $throw_on_error = false ) {
         if( is_array( $input ) ){
             $api_config = $input;
             $db = $api_config[$db_key];
@@ -79,6 +83,9 @@ class sql_helper {
 		$this->connection = new mysqli($api_config['db_host'], $this->db_username, $this->db_password );
 		if( $this->connection->connect_errno ){
 			$message = "Could not connect to the database: ".$this->connection->connect_error;
+			if( $throw_on_error ){
+				throw new RuntimeException( $message );
+			}
 			if( PHP_SAPI == 'cli' ){
 				// Non-zero exit: recorded in tasks.exec_status, and cronjob reports a failure
 				fwrite( STDERR, $message.PHP_EOL );
