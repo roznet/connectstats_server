@@ -60,6 +60,8 @@ Login with Garmin OAuth 2.0 (PKCE). The app gets the authorization code from Gar
 }
 ```
 
+`"backfill": "needs_permission"` is added when the user's past activities can't be loaded because they didn't allow historical data (`HISTORICAL_DATA_EXPORT`) at Garmin; absent otherwise. Logging in again and allowing it starts the backfill ([backfill](backfill.md)).
+
 Errors: 400 bad fields, 401 Garmin refused the code, 405 not POST, 502 no Garmin user id.
 
 Afterwards the app authenticates with `Authorization: Bearer <server_token>` and `token_id`, on every endpoint that takes `token_id`.
@@ -148,6 +150,8 @@ Returns the authenticated user's activities. Two paging styles: offset paging (a
 ```
 
 Entries are the stored Garmin summary JSON plus `cs_activity_id` and, for a linked multisport child, `cs_parent_activity_id` (both JSON strings). Ordered by `startTimeInSeconds` descending. `paging.max_activity_id` is the user's highest `activity_id` (all rows, 0 if none): it tells the app the server supports the cursor and seeds it.
+
+`"backfill": "needs_permission"` is added at the top level, in both paging modes, while the user's history is waiting for Garmin's historical data permission (same as in the OAuth 2.0 login answer). Absent otherwise.
 
 #### Sync cursor (`after_activity_id`)
 

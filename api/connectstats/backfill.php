@@ -32,9 +32,10 @@
  *
  * Shows the user's backfill windows. With --execute, and if the user has no initial backfill
  * yet, queues one over the last --days (default backfill_initial_days, 90), paced like the
- * automatic one. A user gets one initial backfill: run again, it changes nothing.
+ * automatic one. A user gets one initial backfill: run again, it changes nothing, unless it
+ * was refused for lack of permission, then it's tried again.
  * The user needs OAuth 2.0 credentials, and Garmin's "historical data" permission for
- * Garmin to accept (412 otherwise).
+ * Garmin to accept (412 otherwise). The permission shown is as of their last login.
  */
 
 include_once('../shared.php');
@@ -68,7 +69,9 @@ if (!$user) {
     exit(1);
 }
 $oauth2 = $process->oauth2->has_credentials($user['userId']);
-printf("User %d created %s, OAuth 2.0 credentials: %s\n", $cs_user_id, $user['created_ts'], $oauth2 ? 'yes' : 'no');
+$granted = $process->oauth2->has_permission($user['userId'], Backfill::PERMISSION);
+printf("User %d created %s, OAuth 2.0 credentials: %s, historical data permission: %s\n", $cs_user_id, $user['created_ts'],
+       $oauth2 ? 'yes' : 'no', $granted === NULL ? 'unknown' : ($granted ? 'yes' : 'no'));
 
 $print = function () use ($process, $cs_user_id) {
     $rows = $process->sql->query_as_array(sprintf('SELECT * FROM backfills WHERE cs_user_id = %d ORDER BY kind, seq', $cs_user_id));

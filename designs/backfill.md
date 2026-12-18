@@ -20,11 +20,11 @@ Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
 ## Initial backfill
 
 ```
- app: first search / json / file of the day
-        │  record_usage → maybe_start_initial_backfill
+ app: OAuth 2.0 login, or first search / json / file of the day
+        │  register_user_oauth2, record_usage → maybe_start_initial_backfill
         ▼
  Backfill::maybe_start_initial
-   new user? OAuth 2.0 credentials? no backfill yet?
+   new user? OAuth 2.0 credentials? no backfill yet? historical data allowed?
         │  3 rows in `backfills` (status queued), 3 queue tasks paced
         ▼
  garmin/runbackfill.php <backfill_id>          (queue worker, one per window)
@@ -35,11 +35,14 @@ Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
  Garmin pushes the window's activities and files to the webhooks, later
 ```
 
-**Trigger.** `record_usage` (called by `search`, `json` and `file` after a successful,
+**Trigger.** `register_user_oauth2` calls `maybe_start_initial_backfill` at each login, so the
+login answer can already say that a permission is missing. Also, `record_usage` (called by `search`, `json` and `file` after a successful,
 authenticated request) already writes `users_usage` once a day per user. That branch, which
 also runs on the user's very first request, calls `maybe_start_initial_backfill`. So the check
 costs nothing on other requests, and no endpoint changed. It never fails the request:
-exceptions are logged and swallowed.
+exceptions are logged and swallowed, and what `log()` prints goes to the error log (printed, it
+would follow the JSON and the app couldn't parse the answer: every new user's first search until
+18 Dec 2026).
 
 **Who gets it.** All of these must hold:
 
@@ -48,8 +51,26 @@ exceptions are logged and swallowed.
   logs in again keeps their old `created_ts`
 - the user has OAuth 2.0 credentials (`garmin_oauth2`): Garmin only accepts the request with a
   Bearer token. Without them, nothing is stored and the next day's first request tries again
-- the user has no `initial` backfill yet
+- the user has no `initial` backfill yet (`no_permission` rows don't count)
+- historical data isn't known to be refused (below)
 - not the smoke account
+
+**Historical data permission.** A backfill needs the user's `HISTORICAL_DATA_EXPORT` consent at
+Garmin, separate from `ACTIVITY_EXPORT`. The server reads the permissions at each login
+(`garmin_oauth2.permissions`):
+
+- Not granted: nothing is sent. One `no_permission` row keeps the dates owed, and the app is told.
+- Unknown (NULL, the user was exchanged from OAuth 1.0 or the read failed): sent, and a 412
+  says no. The 412 also removes the permission from the stored list, so it isn't asked again
+  every day.
+- Granted at a later login: the `no_permission` rows are replaced by real windows over the
+  **same dates**, even if the user isn't new any more. Later activities were pushed normally.
+
+The app is told with `"backfill": "needs_permission"` in the login and `search` answers, only
+while `no_permission` rows are all the user has. Established users nobody tried a backfill for
+don't get it. The stored permissions are only read at login: allowing historical data in Garmin
+Connect without logging in again changes nothing here (Garmin's `userPermissionsChange` webhook
+isn't handled).
 
 **Windows.** `backfill_initial_days` (90) is split into windows of `backfill_window_days` (30,
 Garmin refuses longer ranges), newest first, ending at the time of the trigger. Each window is
@@ -66,7 +87,7 @@ spread out, and stays well inside Garmin's rate limits.
 |---|---|---|
 | 202 (or 200) | `requested` | Done: Garmin will push the data |
 | 409 | `duplicate` | Garmin already has this range requested: done, nothing to do |
-| 412 | `no_permission` | The user didn't grant historical data in Garmin Connect (off by default). The user's other queued windows are marked the same, as Garmin would refuse them too. Logged in `error_backfills` |
+| 412 | `no_permission` | The user didn't grant historical data. The user's other queued windows are marked the same, as Garmin would refuse them too. Logged in `error_backfills`. Tried again after a login that grants it (above) |
 | 401 | `failed` | After one token refresh (`GarminOAuth2::bearer_request`): the grant is gone |
 | 429, 5xx, no answer | `queued` | Retried by a new task, waiting longer each time, up to `MAX_ATTEMPTS` (4), then `failed` |
 | anything else (400...) | `failed` | Logged in `error_backfills` |
@@ -133,7 +154,8 @@ php backfill.php <cs_user_id> --execute [--days=N] # queue an initial backfill (
 ```
 
 For users the automatic trigger doesn't cover (existing users, see the open question in the
-issue). Same rules: one `initial` backfill per user, OAuth 2.0 credentials needed.
+issue). Same rules: one `initial` backfill per user (a refused one can be run again), OAuth 2.0
+credentials needed. It shows the historical data permission as of the last login.
 `php ../garmin/runbackfill.php <backfill_id>` sends one queued window now.
 
 ## Configuration
@@ -154,13 +176,15 @@ issue). Same rules: one `initial` backfill per user, OAuth 2.0 credentials neede
   FIT extract at any age, and the old-format table replaced (below).
 - `setup/test_notifications_db.php`: an activity started before the backfill end doesn't push,
   one after does.
-- `test_full.py`: the OAuth 2.0 test user's first Bearer search queues 3 windows and the queue
-  worker gets them `requested` from the mock.
+- `test_full.py`: the OAuth 2.0 test user's login queues 3 windows and the queue
+  worker gets them `requested` from the mock. A login without historical data gets
+  `needs_permission` at login and in `search`, and nothing is sent.
 
-## Not verified against Garmin yet
+## Verified against Garmin (17-18 Dec 2026)
 
-- The endpoint host for OAuth 2.0 (`apis.garmin.com`, as the other OAuth 2.0 endpoints) and the
-  30-day limit per request: both from the plan, not checked in Garmin's Activity API spec.
-  Both are config, so a wrong value is a config change.
-- That a backfill of `activities` also re-sends the activity files (FIT). If it doesn't, the
-  history arrives as summaries only.
+- The endpoint, the 30-day windows and the 202 answer. The data follows within seconds, with the
+  FIT files: 13 activities over 90 days for a new user, no duplicates, no pushes.
+- Without the permission: 412 `required HISTORICAL_DATA_EXPORT`. After logging out and in again
+  with historical data allowed, the same dates are accepted (202, not 409).
+
+Not verified: whether a new login shows Garmin's consent screen without logging out first.

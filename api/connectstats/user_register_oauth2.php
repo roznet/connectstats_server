@@ -28,7 +28,8 @@
  * Login with Garmin OAuth 2.0 (PKCE), see designs/oauth2-migration.md.
  *
  * POST code, code_verifier, redirect_uri (form fields, so they stay out of URLs and logs).
- * Returns {token_id, cs_user_id, userId, server_token, permissions, activity_export}.
+ * Returns {token_id, cs_user_id, userId, server_token, permissions, activity_export}, and
+ * "backfill": "needs_permission" when the user's history needs the historical data permission.
  * The app then authenticates with `Authorization: Bearer <server_token>` and token_id.
  *
  * Off (503) until oauth2ClientId and oauth2ClientSecret are in the config.
