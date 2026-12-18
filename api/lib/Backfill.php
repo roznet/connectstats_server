@@ -41,6 +41,10 @@
  *   412 the user didn't grant historical data (no point trying the other windows),
  *   401 after one token refresh: the grant is gone. 429, 5xx and no answer: try again later.
  *
+ * Historical data is a separate consent at Garmin. Without it nothing is sent: 'no_permission'
+ * rows record that the history is still owed and for which dates. The app is told
+ * (needs_permission), and a later login that grants it starts the backfill.
+ *
  * Phase 1 is the automatic initial backfill of a new user ('initial', backfill_initial_days).
  */
 class Backfill {
@@ -57,6 +61,11 @@ class Backfill {
     const FAILED = 'failed';
 
     const MAX_ATTEMPTS = 4;
+
+    const PERMISSION = 'HISTORICAL_DATA_EXPORT';
+
+    /** Value of the `backfill` field in the app's login and search answers */
+    const APP_NEEDS_PERMISSION = 'needs_permission';
 
     private $process;
     private $sql;
@@ -152,8 +161,12 @@ class Backfill {
     // =========================================================================
 
     /**
-     * Start the initial backfill for a new user the first time they use the app, if they
-     * have none yet. Called at most once a day per user (record_usage), so cheap.
+     * Start the initial backfill of a new user, if they have none yet. Called at login
+     * (OAuth 2.0) and at most once a day per user from record_usage, so cheap.
+     *
+     * Without the historical data permission nothing is sent, the range is kept as a
+     * 'no_permission' row. Once a login grants it, that same range is requested, however long
+     * ago the user joined: what came after it was pushed as it happened.
      *
      * Not for: users created more than backfill_new_user_days ago (existing users: run
      * connectstats/backfill.php by hand), users without OAuth 2.0 credentials (Garmin only
@@ -171,33 +184,73 @@ class Backfill {
         if (!$user || empty($user['userId']) || $user['userId'] === GarminProcess::SMOKE_USER_ID) {
             return 0;
         }
-        if (intval($user['created']) < time() - $this->new_user_days() * 86400) {
+        if ($this->has_backfill($cs_user_id, self::KIND_INITIAL)) {
             return 0;
         }
-        if ($this->has_backfill($cs_user_id, self::KIND_INITIAL)) {
+        $refused = $this->refused_range($cs_user_id, self::KIND_INITIAL);
+        if (!$refused && intval($user['created']) < time() - $this->new_user_days() * 86400) {
             return 0;
         }
         if (!$this->process->oauth2->has_credentials($user['userId'])) {
             $this->process->log('INFO', 'backfill: cs_user_id %d has no OAuth 2.0 credentials, not started', $cs_user_id);
             return 0;
         }
-        return $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, time() - $this->initial_days() * 86400, time());
+        $granted = $this->process->oauth2->has_permission($user['userId'], self::PERMISSION);
+        if ($refused) {
+            // Already refused once: only try again when we know it was granted since
+            return $granted === true ? $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $refused[0], $refused[1]) : 0;
+        }
+        $from = time() - $this->initial_days() * 86400;
+        if ($granted === false) {
+            $this->store_refused($cs_user_id, $user['userId'], self::KIND_INITIAL, $from, time());
+            return 0;
+        }
+        // Granted, or unknown: Garmin's answer will tell (412)
+        return $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $from, time());
     }
 
+    /** A backfill was queued or sent. One refused for lack of permission doesn't count. */
     function has_backfill($cs_user_id, $kind) {
-        $row = $this->sql->query_first_row(sprintf("SELECT backfill_id FROM backfills WHERE cs_user_id = %d AND kind = '%s' LIMIT 1",
-                                                   intval($cs_user_id), $this->sql->escape($kind)));
+        $row = $this->sql->query_first_row(sprintf("SELECT backfill_id FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status != '%s' LIMIT 1",
+                                                   intval($cs_user_id), $this->sql->escape($kind), self::NO_PERMISSION));
         return $row ? true : false;
+    }
+
+    /** @return array|null [from_ts, to_ts] still owed to the user for lack of permission */
+    private function refused_range($cs_user_id, $kind) {
+        $row = $this->sql->query_first_row(sprintf("SELECT MIN(start_ts) AS from_ts, MAX(end_ts) AS to_ts FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
+                                                   intval($cs_user_id), $this->sql->escape($kind), self::NO_PERMISSION));
+        return isset($row['from_ts']) ? [intval($row['from_ts']), intval($row['to_ts'])] : NULL;
+    }
+
+    /** One row for the whole range, never sent: start() replaces it by the real windows */
+    private function store_refused($cs_user_id, $userId, $kind, $from_ts, $to_ts) {
+        $this->sql->execute_query(sprintf(
+            "INSERT IGNORE INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status, message) VALUES (%d, '%s', '%s', 0, %d, %d, '%s', 'not sent: permission not granted at login')",
+            $cs_user_id, $this->sql->escape($userId), $this->sql->escape($kind), $from_ts, $to_ts, self::NO_PERMISSION));
+    }
+
+    /**
+     * The user would get their history by logging in again and allowing historical data:
+     * reported to the app, which explains it. False for users no backfill was tried for.
+     */
+    function needs_permission($cs_user_id) {
+        return $this->initial_days() > 0
+            && !$this->has_backfill($cs_user_id, self::KIND_INITIAL)
+            && $this->refused_range($cs_user_id, self::KIND_INITIAL) !== NULL;
     }
 
     /**
      * Split [from, to] into windows, newest first, store them and queue one task each,
      * paced. A window already stored for this user and kind is skipped (INSERT IGNORE on
-     * the unique key), so two concurrent starts queue each window once.
+     * the unique key), so two concurrent starts queue each window once. Windows refused
+     * earlier for lack of permission are replaced.
      *
      * @return int number of windows queued
      */
     function start($cs_user_id, $userId, $kind, $from_ts, $to_ts) {
+        $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
+                                          intval($cs_user_id), $this->sql->escape($kind), self::NO_PERMISSION));
         $windows = self::windows($from_ts, $to_ts, $this->window_seconds());
         $queued = 0;
         $now = time();
@@ -297,6 +350,9 @@ class Backfill {
             // Garmin will refuse the other windows the same way: stop them
             $this->sql->execute_query(sprintf("UPDATE backfills SET status = '%s', message = 'skipped after 412' WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
                                               self::NO_PERMISSION, intval($row['cs_user_id']), $this->sql->escape($row['kind']), self::QUEUED));
+            // What we stored at login is wrong or unknown (turned off in Garmin Connect since):
+            // correct it, so the next try waits for a login that grants it
+            $this->process->oauth2->remove_permission($row['userId'], self::PERMISSION);
         }
         if ($status === self::FAILED || $status === self::NO_PERMISSION) {
             $status_collector = new StatusCollector();

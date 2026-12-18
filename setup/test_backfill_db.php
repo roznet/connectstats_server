@@ -7,7 +7,7 @@
  *      php setup/test_backfill_db.php [-v]   # exit code 0 when all pass, -v shows the server log
  *
  *  Needs config.php on the include path, like every api script (test.py full runs it).
- *  It only touches its own rows (cs_user_id 990101-990107, file_id 99100000+, the tasks it
+ *  It only touches its own rows (cs_user_id 990101-990108, file_id 99100000+, the tasks it
  *  queues), deletes them before and after, and points url_oauth2_backfill_activities at the mock
  *  in memory, so it never talks to Garmin.
  */
@@ -42,10 +42,11 @@ const NO_HISTORY = 990104;    // Garmin answers 412
 const FLAKY = 990105;         // Garmin answers 503
 const USAGE_USER = 990106;    // started through record_usage
 const SMOKE = 990107;         // the smoke account
+const GRANT_USER = 990108;    // permission missing at login, granted later
 const FILE0 = 99100000;
 const PACE = 60;
 $users = [ NEW_USER => 'bf-new', OLD_USER => 'bf-old', NO_CREDS => 'bf-nocreds', NO_HISTORY => 'nohistory-bf',
-           FLAKY => 'flaky-bf', USAGE_USER => 'bf-usage', SMOKE => GarminProcess::SMOKE_USER_ID ];
+           FLAKY => 'flaky-bf', USAGE_USER => 'bf-usage', GRANT_USER => 'bf-grant', SMOKE => GarminProcess::SMOKE_USER_ID ];
 
 // --- mock Garmin backfill endpoint
 
@@ -114,7 +115,7 @@ $first_task = intval( $queue->sql->query_first_row( 'SELECT MAX(task_id) AS m FR
 function cleanup(){
     global $x, $users, $queue, $first_task;
     $ids = implode( ',', array_keys( $users ) );
-    $names = implode( ',', array_map( function( $u ){ return "'$u'"; }, array_slice( array_values( $users ), 0, 6 ) ) );
+    $names = implode( ',', array_map( function( $u ){ return "'$u'"; }, array_diff( $users, [ GarminProcess::SMOKE_USER_ID ] ) ) );
     $x( "DELETE FROM backfills WHERE cs_user_id IN ($ids)" );
     $x( "DELETE FROM users WHERE cs_user_id IN ($ids)" );
     $x( "DELETE FROM users_usage WHERE cs_user_id IN ($ids)" );
@@ -212,6 +213,47 @@ $nh = rows( NO_HISTORY );
 check( count( array_filter( $nh, function( $r ){ return $r['status'] == 'no_permission'; } ) ) == 3, 'the other windows stopped too', $nh );
 check( $backfill->run( $nh[1]['backfill_id'] ) == 'no_permission' && count( mock_requests( 'nohistory-bf' ) ) == 1, 'their tasks send nothing' );
 
+check( $backfill->needs_permission( NO_HISTORY ), 'the app is told' );
+check( ! $backfill->has_backfill( NO_HISTORY, Backfill::KIND_INITIAL ), 'refused: not counted as done' );
+check( $backfill->maybe_start_initial( NO_HISTORY ) == 0 && count( mock_requests( 'nohistory-bf' ) ) == 1, 'permission still unknown: not tried again' );
+
+fwrite( STDOUT, "Permission known at login\n" );
+
+$without = [ 'ACTIVITY_EXPORT' ];
+$with = [ 'ACTIVITY_EXPORT', 'HISTORICAL_DATA_EXPORT' ];
+$p->oauth2->store_permissions( 'bf-grant', $without );
+check( $backfill->maybe_start_initial( GRANT_USER ) == 0, 'not granted: not started' );
+$owed = rows( GRANT_USER );
+check( count( $owed ) == 1 && $owed[0]['status'] == 'no_permission' && intval( $owed[0]['attempts'] ) == 0 && intval( $owed[0]['end_ts'] ) - intval( $owed[0]['start_ts'] ) == 90 * 86400,
+       'the 90 days owed are kept in one row', $owed );
+check( count( mock_requests( 'bf-grant' ) ) == 0 && tasks_for( $owed )[ intval( $owed[0]['backfill_id'] ) ] == [], 'nothing queued or sent' );
+check( $p->backfill_for_app( GRANT_USER ) == [ 'backfill' => 'needs_permission' ], 'the app is told' );
+check( $p->backfill_for_app( NEW_USER ) == [] && $p->backfill_for_app( OLD_USER ) == [] && $p->backfill_for_app( 0 ) == [], 'nothing for the other users' );
+check( $backfill->maybe_start_initial( GRANT_USER ) == 0 && count( rows( GRANT_USER ) ) == 1, 'next day: same' );
+
+// granted at a login months later, when the user isn't new any more
+$x( sprintf( "UPDATE users SET created_ts = '2020-01-01' WHERE cs_user_id = %d", GRANT_USER ) );
+$x( sprintf( 'UPDATE backfills SET start_ts = start_ts - %1$d, end_ts = end_ts - %1$d WHERE cs_user_id = %2$d', 200 * 86400, GRANT_USER ) );
+$owed = rows( GRANT_USER )[0];
+$p->oauth2->store_permissions( 'bf-grant', $with );
+check( $backfill->maybe_start_initial( GRANT_USER ) == 3, 'granted later: started' );
+$gr = rows( GRANT_USER );
+check( count( $gr ) == 3 && array_unique( array_column( $gr, 'status' ) ) == [ 'queued' ] && $gr[0]['end_ts'] == $owed['end_ts'] && $gr[2]['start_ts'] == $owed['start_ts'],
+       'same dates as first owed', $gr );
+check( ! $backfill->needs_permission( GRANT_USER ), 'the app is no longer told' );
+check( $backfill->run( $gr[0]['backfill_id'] ) == 'requested' && $backfill->maybe_start_initial( GRANT_USER ) == 0, 'requested, once' );
+
+// stored as granted, but turned off in Garmin Connect since: 412
+$x( sprintf( 'DELETE FROM backfills WHERE cs_user_id = %d', NO_HISTORY ) );
+$p->oauth2->store_permissions( 'nohistory-bf', $with );
+$sent = count( mock_requests( 'nohistory-bf' ) );
+check( $backfill->maybe_start_initial( NO_HISTORY ) == 3 && $backfill->run( rows( NO_HISTORY )[0]['backfill_id'] ) == 'no_permission', 'turned off since: 412' );
+check( $p->oauth2->has_permission( 'nohistory-bf', 'HISTORICAL_DATA_EXPORT' ) === false && $p->oauth2->has_permission( 'nohistory-bf', 'ACTIVITY_EXPORT' ) === true,
+       'stored permissions corrected' );
+check( $backfill->maybe_start_initial( NO_HISTORY ) == 0 && count( mock_requests( 'nohistory-bf' ) ) == $sent + 1, 'not asked again every day' );
+$p->oauth2->store_permissions( 'nohistory-bf', $with );
+check( $backfill->maybe_start_initial( NO_HISTORY ) == 3 && count( rows( NO_HISTORY ) ) == 3, 'granted again: refused windows replaced' );
+
 fwrite( STDOUT, "Retry\n" );
 
 check( $backfill->maybe_start_initial( FLAKY ) == 3, 'started' );
@@ -234,8 +276,11 @@ $paging->cs_user_id = USAGE_USER;
 $p->record_usage( $paging, 401 );
 check( count( rows( USAGE_USER ) ) == 0, 'failed request: not started' );
 $x( sprintf( 'DELETE FROM users_usage WHERE cs_user_id = %d', USAGE_USER ) );
+ob_start();
 $p->record_usage( $paging );
+$output = ob_get_clean();
 check( count( rows( USAGE_USER ) ) == 3, 'first use of the app: started' );
+check( $output === '', 'nothing printed into the JSON answer', $output );
 $p->record_usage( $paging );
 check( count( rows( USAGE_USER ) ) == 3, 'later use: nothing more' );
 
