@@ -912,7 +912,10 @@ class GarminProcess {
 
         // Here rather than at the first search, so the app knows right after the login if the
         // user's history is missing a permission; also restarts a backfill refused earlier
-        $this->maybe_start_initial_backfill( $cs_user_id );
+        // First counted as use of the app: files of inactive users are skipped, and the backfill's
+        // can arrive before the first search
+        $this->record_daily_use( $cs_user_id );
+        $this->maybe_start_initial_backfill( $cs_user_id, true );
 
         return array( 200, array(
             'token_id' => $token_id,
@@ -1316,15 +1319,24 @@ class GarminProcess {
     }
 
     /**
+     *  A queue for exec(), NULL if none is configured. Throws if its database can't be reached,
+     *  where exec() would end the request.
+     */
+    function open_queue(){
+        return $this->use_queue ? new Queue( NULL, true ) : NULL;
+    }
+
+    /**
      *  execute a command and log output in a file
      *  Based on the configuration this function will try to:
      *      - run the command in a queue, 
      *      - start new queues if non appear running
      *  If no queue configured it will run the command in the background (not recommended)
+     *  $queue: from open_queue(), to add several tasks with one connection
      */
-    function exec( $command, $logfile, $not_before_ts = NULL ){
+    function exec( $command, $logfile, $not_before_ts = NULL, $queue = NULL ){
         if( $this->use_queue ){
-            $queue = new Queue();
+            $queue = $queue ?? new Queue();
             $queue->add_task( $command, getcwd(), $not_before_ts );
             if( $this->verbose ){
                 if( $not_before_ts ){
@@ -1539,8 +1551,8 @@ class GarminProcess {
      *   2. some user never deregister but don't use the service anymore, so also check if the user is active
      * Any age: backfilled history needs its fitsession too (the MCP reads it). Only the weather
      * query in fit_extract keeps the 'ignore_fitextract_hours_threshold' limit, as it costs a
-     * paid call per activity. Files older than 'ignore_activities_months_threshold' are never
-     * downloaded (file_callback_one), so never get here.
+     * paid call per activity. Files older than 'ignore_activities_months_threshold' are only
+     * downloaded for the initial backfill (file_callback_one), so others never get here.
      */
     function should_fit_extract( $file_id ){
         $query = sprintf( 'select file_id,cs_user_id,startTimeInSeconds,fileType FROM fitfiles WHERE file_id = %d', $file_id );
@@ -1893,7 +1905,11 @@ class GarminProcess {
         
         if( $this->status->success() ){
             if( isset( $row['startTimeInSeconds'] ) && $this->ignore_time_threshold( intval( $row['startTimeInSeconds'] ), NULL, 'ignore_activities_months_threshold' ) ){
-                return;
+                // Except the history asked for a new user, whatever its age by now
+                $owner = $this->user_info_for_notification( $row );
+                if( ! isset( $owner['cs_user_id'] ) || ! $this->backfill()->in_initial_backfill( $owner['cs_user_id'], $row['startTimeInSeconds'] ) ){
+                    return;
+                }
             }
             
             $callback_url = $row[ 'callbackURL' ];
@@ -3059,22 +3075,30 @@ class GarminProcess {
             }
             $this->sql->insert_or_update( 'usage', $row );
 
-            $check = $this->sql->query_first_row(sprintf('SELECT * FROM `users_usage` WHERE cs_user_id = %d', intval($paging->cs_user_id)));
-            $yesterday = time() - (24.0 * 3600.0);
-            if (!isset($check['last_ts']) || strtotime($check['last_ts']) < $yesterday) {
-                $ndays = 1;
-                if (isset($check['days'])) {
-                    $ndays = intval($check['days']) + 1;
-                    $this->sql->execute_query(sprintf('UPDATE `users_usage` SET `days` = %d WHERE `cs_user_id` = %d', intval($ndays), intval($paging->cs_user_id)));
-                } else {
-                    $this->sql->execute_query(sprintf('INSERT INTO `users_usage` (`cs_user_id`,`days`) VALUES( %d,%d )',  intval($paging->cs_user_id), $ndays,));
-                }
-                // First use of the day (and first use ever): a new user gets their history
-                if( $status == 0 ){
-                    $this->maybe_start_initial_backfill( intval( $paging->cs_user_id ) );
-                }
+            // First use of the day (and first use ever): a new user gets their history
+            if( $this->record_daily_use( $paging->cs_user_id ) && $status == 0 ){
+                $this->maybe_start_initial_backfill( intval( $paging->cs_user_id ) );
             }
         }
+    }
+
+    /**
+     *  Keep `users_usage` up to date, at most once a day per user: user_is_active() reads it.
+     *  @return bool true if this is the user's first use in 24 hours
+     */
+    function record_daily_use( $cs_user_id ){
+        $cs_user_id = intval( $cs_user_id );
+        $check = $this->sql->query_first_row(sprintf('SELECT * FROM `users_usage` WHERE cs_user_id = %d', $cs_user_id));
+        $yesterday = time() - (24.0 * 3600.0);
+        if (isset($check['last_ts']) && strtotime($check['last_ts']) >= $yesterday) {
+            return false;
+        }
+        if (isset($check['days'])) {
+            $this->sql->execute_query(sprintf('UPDATE `users_usage` SET `days` = %d WHERE `cs_user_id` = %d', intval($check['days']) + 1, $cs_user_id));
+        } else {
+            $this->sql->execute_query(sprintf('INSERT INTO `users_usage` (`cs_user_id`,`days`) VALUES( %d,1 )', $cs_user_id));
+        }
+        return true;
     }
 
 
@@ -3092,11 +3116,11 @@ class GarminProcess {
      *  request it runs in: the user is waiting for their activity list. log() prints, which
      *  would end up in the JSON answer, so the output goes to the error log instead.
      */
-    function maybe_start_initial_backfill( $cs_user_id ){
+    function maybe_start_initial_backfill( $cs_user_id, $at_login = false ){
         ob_start();
         try {
             $this->ensure_schema();
-            return $this->backfill()->maybe_start_initial( $cs_user_id );
+            return $this->backfill()->maybe_start_initial( $cs_user_id, $at_login );
         } catch( \Throwable $e ){
             error_log( sprintf( 'backfill start failed for cs_user_id %d: %s', $cs_user_id, $e->getMessage() ) );
             return 0;

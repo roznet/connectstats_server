@@ -29,13 +29,13 @@ error_reporting(E_ALL);
 include_once( 'sql_helper.php');
 
 class queue_sql extends sql_helper {
-	function __construct( $input = NULL ) {
+	function __construct( $input = NULL, $throw_on_error = false ) {
         if( $input ){
             $api_config = $input;
         }else{
             include( 'config.php' );
         }
-		parent::__construct( $api_config, $db_key = 'db_queue' );
+		parent::__construct( $api_config, $db_key = 'db_queue', $throw_on_error );
 	}
 }
 
@@ -74,7 +74,8 @@ class queue_sql extends sql_helper {
  */
 class Queue {
 
-    function __construct($input = NULL){
+    /** $throw_on_error: throw if the database connection fails, instead of ending the request */
+    function __construct($input = NULL, $throw_on_error = false){
         if( $input ){
             $api_config = $input;
         }else{
@@ -96,7 +97,7 @@ class Queue {
 
         $this->api_config = $api_config;
 
-        $this->sql = new queue_sql( $api_config );
+        $this->sql = new queue_sql( $api_config, $throw_on_error );
         $this->queue_count = 5;
         $this->queue_sleep = 2; // seconds to sleep in between queue task check
         $this->queue_timeout = 90; // seconds

@@ -7,7 +7,7 @@
  *      php setup/test_backfill_db.php [-v]   # exit code 0 when all pass, -v shows the server log
  *
  *  Needs config.php on the include path, like every api script (test.py full runs it).
- *  It only touches its own rows (cs_user_id 990101-990108, file_id 99100000+, the tasks it
+ *  It only touches its own rows (cs_user_id 990101-990109, file_id 99100000+, the tasks it
  *  queues), deletes them before and after, and points url_oauth2_backfill_activities at the mock
  *  in memory, so it never talks to Garmin.
  */
@@ -43,10 +43,11 @@ const FLAKY = 990105;         // Garmin answers 503
 const USAGE_USER = 990106;    // started through record_usage
 const SMOKE = 990107;         // the smoke account
 const GRANT_USER = 990108;    // permission missing at login, granted later
+const RACE_USER = 990109;     // logs in again while a request is in flight
 const FILE0 = 99100000;
 const PACE = 60;
 $users = [ NEW_USER => 'bf-new', OLD_USER => 'bf-old', NO_CREDS => 'bf-nocreds', NO_HISTORY => 'nohistory-bf',
-           FLAKY => 'flaky-bf', USAGE_USER => 'bf-usage', GRANT_USER => 'bf-grant', SMOKE => GarminProcess::SMOKE_USER_ID ];
+           FLAKY => 'flaky-bf', USAGE_USER => 'bf-usage', GRANT_USER => 'bf-grant', RACE_USER => 'nohistory-race', SMOKE => GarminProcess::SMOKE_USER_ID ];
 
 // --- mock Garmin backfill endpoint
 
@@ -254,6 +255,93 @@ check( $backfill->maybe_start_initial( NO_HISTORY ) == 0 && count( mock_requests
 $p->oauth2->store_permissions( 'nohistory-bf', $with );
 check( $backfill->maybe_start_initial( NO_HISTORY ) == 3 && count( rows( NO_HISTORY ) ) == 3, 'granted again: refused windows replaced' );
 
+fwrite( STDOUT, "Permissions not read at login\n" );
+
+$login = [ 'access_token' => 'at.' . base64_encode( 'bf-grant' ) . '.login', 'refresh_token' => 'rt.none' ];
+$x( sprintf( 'DELETE FROM backfills WHERE cs_user_id = %d', GRANT_USER ) );
+$x( sprintf( 'UPDATE users SET created_ts = NOW() WHERE cs_user_id = %d', GRANT_USER ) );
+$p->oauth2->store_permissions( 'bf-grant', $without );
+$backfill->maybe_start_initial( GRANT_USER );
+$p->oauth2->store( 'bf-grant', $login, 'refresh' );
+check( $p->oauth2->has_permission( 'bf-grant', 'HISTORICAL_DATA_EXPORT' ) === false, 'refresh: stored permissions kept' );
+$p->oauth2->store( 'bf-grant', $login, 'login', NULL );
+check( $p->oauth2->has_permission( 'bf-grant', 'HISTORICAL_DATA_EXPORT' ) === NULL, 'login: unknown, not the old list' );
+check( $backfill->maybe_start_initial( GRANT_USER ) == 0, 'refused before, first use of the day: not tried' );
+check( $backfill->maybe_start_initial( GRANT_USER, true ) == 3, 'refused before, at that login: tried' );
+
+fwrite( STDOUT, "Login while a request is in flight\n" );
+
+// the user logs in again, allowing historical data, after the request left with the old token
+$real_oauth2 = $p->oauth2;
+$p->oauth2 = new class( $p->sql, $p->api_config ) extends GarminOAuth2 {
+    public $login = NULL;
+    function bearer_request( $method, $url, $userId, $body = null ){
+        $rv = parent::bearer_request( $method, $url, $userId, $body );
+        if( $this->login ){
+            $this->store( $userId, $this->login, 'login', [ 'ACTIVITY_EXPORT', 'HISTORICAL_DATA_EXPORT' ] );
+            $this->login = NULL;
+        }
+        return $rv;
+    }
+};
+$p->oauth2->store_permissions( 'nohistory-race', $with );
+check( $backfill->maybe_start_initial( RACE_USER ) == 3, 'started' );
+$race = rows( RACE_USER );
+$p->oauth2->login = [ 'access_token' => 'at.' . base64_encode( 'nohistory-race' ) . '.newlogin', 'refresh_token' => 'rt.none' ];
+check( $backfill->run( $race[0]['backfill_id'] ) == 'queued', '412 for the old grant: asked again' );
+check( $p->oauth2->has_permission( 'nohistory-race', 'HISTORICAL_DATA_EXPORT' ) === true, 'the new grant is kept' );
+check( array_unique( array_column( rows( RACE_USER ), 'status' ) ) == [ 'queued' ], 'the windows too' );
+check( count( tasks_for( $race )[ intval( $race[0]['backfill_id'] ) ] ) == 2, 'a new task for the window' );
+check( $backfill->run( $race[0]['backfill_id'] ) == 'no_permission' && $p->oauth2->has_permission( 'nohistory-race', 'HISTORICAL_DATA_EXPORT' ) === false,
+       '412 again without a new login: refused' );
+$stale = [ 'access_token' => 'at.old' ] + $p->oauth2->credentials( 'nohistory-race' );
+$stale['permissions'] = json_encode( $with );
+$p->oauth2->store_permissions( 'nohistory-race', $with );
+$p->oauth2->remove_permission( $stale, 'HISTORICAL_DATA_EXPORT' );
+check( $p->oauth2->has_permission( 'nohistory-race', 'HISTORICAL_DATA_EXPORT' ) === true, 'tokens replaced since: nothing removed' );
+$p->oauth2 = $real_oauth2;
+
+fwrite( STDOUT, "Queue database down\n" );
+
+$bad_config = array_merge( $p->api_config, [ 'db_password' => 'wrong' ] );
+$thrown = false;
+try {
+    new Queue( $bad_config, true );
+} catch( RuntimeException $e ){
+    $thrown = true;
+}
+check( $thrown, 'connection failure throws when asked to' );
+$down = new class extends GarminProcess {
+    function open_queue(){
+        throw new RuntimeException( 'queue down (test)' );
+    }
+};
+$down->use_queue = true;
+$down->api_config = $p->api_config;
+$owed = rows( NO_HISTORY );
+$x( sprintf( "UPDATE backfills SET status = 'no_permission' WHERE cs_user_id = %d", NO_HISTORY ) );
+$error_log = ini_set( 'error_log', "$work/php_errors.log" );
+check( $down->maybe_start_initial_backfill( NO_HISTORY, true ) === 0, 'the login goes on' );
+ini_set( 'error_log', (string)$error_log );
+check( array_column( rows( NO_HISTORY ), 'backfill_id' ) == array_column( $owed, 'backfill_id' ) && $backfill->needs_permission( NO_HISTORY ), 'the dates owed are kept' );
+check( $backfill->maybe_start_initial( NO_HISTORY ) == 3, 'started the next time' );
+
+fwrite( STDOUT, "By hand\n" );
+
+$run_script = function( ...$args ){
+    $cmd = implode( ' ', array_map( 'escapeshellarg', array_merge( [ PHP_BINARY, 'backfill.php' ], $args ) ) );
+    exec( sprintf( 'cd %s && %s 2>&1', escapeshellarg( __DIR__ . '/../api/connectstats' ), $cmd ), $out, $code );
+    return $code == 0 ? implode( "\n", $out ) : "exit $code: " . implode( "\n", $out );
+};
+foreach( [ [ [], 300 ], [ [ '--days=10' ], 10 ] ] as list( $extra, $days ) ){
+    $x( sprintf( 'DELETE FROM backfills WHERE cs_user_id = %d', GRANT_USER ) );
+    $x( sprintf( "INSERT INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status) VALUES (%d, 'bf-grant', 'initial', 0, %d, %d, 'no_permission')",
+                 GRANT_USER, $now - 300 * 86400, $now - 210 * 86400 ) );
+    $out = $run_script( (string)GRANT_USER, '--execute', ...$extra );
+    $starts = array_map( 'intval', array_column( rows( GRANT_USER ), 'start_ts' ) );
+    check( $starts && abs( min( $starts ) - ( $now - $days * 86400 ) ) < 120, $extra ? 'explicit --days: those' : 'refused dates asked again', $out );
+}
+
 fwrite( STDOUT, "Retry\n" );
 
 check( $backfill->maybe_start_initial( FLAKY ) == 3, 'started' );
@@ -270,6 +358,12 @@ check( $last == 'failed' && intval( $fl['attempts'] ) == Backfill::MAX_ATTEMPTS,
 check( count( mock_requests( 'flaky-bf' ) ) == Backfill::MAX_ATTEMPTS, 'one request per attempt' );
 
 fwrite( STDOUT, "Trigger from app use\n" );
+
+check( ! $p->user_is_active( USAGE_USER ) && $p->record_daily_use( USAGE_USER ) && $p->user_is_active( USAGE_USER ), 'recorded use: active' );
+check( ! $p->record_daily_use( USAGE_USER ), 'once a day' );
+$x( sprintf( "UPDATE users_usage SET last_ts = '2020-01-01' WHERE cs_user_id = %d", USAGE_USER ) );
+check( $p->record_daily_use( USAGE_USER ) && $p->user_is_active( USAGE_USER ), 'back after years: active again' );
+$x( sprintf( 'DELETE FROM users_usage WHERE cs_user_id = %d', USAGE_USER ) );
 
 $paging = new stdClass();
 $paging->cs_user_id = USAGE_USER;
@@ -296,6 +390,31 @@ check( $p->should_fit_extract( FILE0 ), '60 day old FIT of an active user: extra
 check( $p->should_fit_extract( FILE0 + 1 ), 'recent FIT: extracted' );
 check( ! $p->should_fit_extract( FILE0 + 2 ), 'TCX: not extracted' );
 check( ! $p->should_fit_extract( FILE0 + 3 ), 'inactive user: not extracted' );
+
+fwrite( STDOUT, "FIT download of old history\n" );
+
+// a callback URL that isn't Garmin's is refused just after the age check: an error means it passed
+// (the token row is stubbed: one inserted here would change the token_id test.py full expects)
+$dl = new class extends GarminProcess {
+    function user_info_for_notification( $row ){
+        return [ 'cs_user_id' => $row['cs_user_id'], 'userId' => $row['userId'] ];
+    }
+};
+$dl->api_config = $p->api_config;
+$x( sprintf( 'DELETE FROM backfills WHERE cs_user_id = %d', GRANT_USER ) );
+$x( sprintf( "INSERT INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status) VALUES (%d, 'bf-grant', 'initial', 0, %d, %d, 'requested')",
+             GRANT_USER, $now - 600 * 86400, $now - 570 * 86400 ) );
+$x( sprintf( "INSERT INTO fitfiles (file_id, cs_user_id, userId, fileType, startTimeInSeconds, callbackURL) VALUES (%d, %d, 'bf-grant', 'FIT', %d, 'http://notgarmin.invalid/1'), (%d, %d, 'bf-grant', 'FIT', %d, 'http://notgarmin.invalid/2')",
+             FILE0 + 4, GRANT_USER, $now - 580 * 86400, FILE0 + 5, GRANT_USER, $now - 500 * 86400 ) );
+$dl->api_config['ignore_activities_months_threshold'] = 12;
+$passes_age = function( $file_id ) use ( $dl ){
+    $dl->file_callback_one( 'fitfiles', $file_id );
+    return $dl->status->hasError();
+};
+check( $passes_age( FILE0 + 4 ), 'older than the threshold, in the initial backfill: downloaded' );
+check( ! $passes_age( FILE0 + 5 ), 'older than the threshold, outside it: skipped' );
+$x( sprintf( "UPDATE backfills SET status = 'no_permission' WHERE cs_user_id = %d", GRANT_USER ) );
+check( ! $passes_age( FILE0 + 4 ), 'in a refused backfill: skipped' );
 
 fwrite( STDOUT, "Notifications\n" );
 

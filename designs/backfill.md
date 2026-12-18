@@ -36,13 +36,17 @@ Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
 ```
 
 **Trigger.** `register_user_oauth2` calls `maybe_start_initial_backfill` at each login, so the
-login answer can already say that a permission is missing. Also, `record_usage` (called by `search`, `json` and `file` after a successful,
+login answer can already say that a permission is missing. The login is first recorded as use of
+the app (`record_daily_use`, `users_usage`): files of inactive users are skipped, and the
+backfill's can arrive before the first search. Also, `record_usage` (called by `search`, `json` and `file` after a successful,
 authenticated request) already writes `users_usage` once a day per user. That branch, which
 also runs on the user's very first request, calls `maybe_start_initial_backfill`. So the check
 costs nothing on other requests, and no endpoint changed. It never fails the request:
 exceptions are logged and swallowed, and what `log()` prints goes to the error log (printed, it
 would follow the JSON and the app couldn't parse the answer: every new user's first search until
-18 Dec 2026).
+18 Dec 2026). The queue connection is opened before any row is changed and throws if it fails
+(`open_queue`), where the usual one ends the request with a 503: nothing is left half started, and
+the next day's first request tries again.
 
 **Who gets it.** All of these must hold:
 
@@ -62,7 +66,10 @@ Garmin, separate from `ACTIVITY_EXPORT`. The server reads the permissions at eac
 - Not granted: nothing is sent. One `no_permission` row keeps the dates owed, and the app is told.
 - Unknown (NULL, the user was exchanged from OAuth 1.0 or the read failed): sent, and a 412
   says no. The 412 also removes the permission from the stored list, so it isn't asked again
-  every day.
+  every day. A login that can't read the permissions stores them as unknown, and tries a backfill
+  refused earlier once.
+- A login while the request was in flight (seen by its new token): the 412 may be out of date, so
+  the stored list is left alone and the window is sent again a few minutes later.
 - Granted at a later login: the `no_permission` rows are replaced by real windows over the
   **same dates**, even if the user isn't new any more. Later activities were pushed normally.
 
@@ -87,7 +94,7 @@ spread out, and stays well inside Garmin's rate limits.
 |---|---|---|
 | 202 (or 200) | `requested` | Done: Garmin will push the data |
 | 409 | `duplicate` | Garmin already has this range requested: done, nothing to do |
-| 412 | `no_permission` | The user didn't grant historical data. The user's other queued windows are marked the same, as Garmin would refuse them too. Logged in `error_backfills`. Tried again after a login that grants it (above) |
+| 412 | `no_permission` | The user didn't grant historical data. The user's other queued windows are marked the same, as Garmin would refuse them too. Logged in `error_backfills`. Tried again after a login that grants it, or a few minutes later if the user logged in meanwhile (above) |
 | 401 | `failed` | After one token refresh (`GarminOAuth2::bearer_request`): the grant is gone |
 | 429, 5xx, no answer | `queued` | Retried by a new task, waiting longer each time, up to `MAX_ATTEMPTS` (4), then `failed` |
 | anything else (400...) | `failed` | Logged in `error_backfills` |
@@ -107,8 +114,10 @@ A task only sends a request for a row still `queued`, so running a task twice do
 - **Weather stays recent only.** `fit_extract` still queries weather only for activities newer
   than `ignore_fitextract_hours_threshold` (5 days): it's a paid call per activity.
 - **FIT downloads.** `file_callback_one` skips FIT files older than
-  `ignore_activities_months_threshold` (12 in the sample config); summaries are always stored.
-  It must stay above 3 months for the backfill to bring FIT files: check the production value.
+  `ignore_activities_months_threshold` (12 in the sample config), except in the user's initial backfill
+  (`Backfill::in_initial_backfill`), whose dates can be old by the time the permission is given.
+  A manual run with a long `--days` therefore brings all its FIT files too. Summaries are always
+  stored.
 
 ## Table `backfills`
 
@@ -150,11 +159,11 @@ nothing tracks what arrived per window: `requested` means Garmin accepted it.
 ```bash
 cd api/connectstats
 php backfill.php <cs_user_id>                     # show the user's windows
-php backfill.php <cs_user_id> --execute [--days=N] # queue an initial backfill (default 90 days)
+php backfill.php <cs_user_id> --execute [--days=N] # queue an initial backfill (default: the dates refused earlier, else 90 days)
 ```
 
 For users the automatic trigger doesn't cover (existing users, see the open question in the
-issue). Same rules: one `initial` backfill per user (a refused one can be run again), OAuth 2.0
+issue). Same rules: one `initial` backfill per user (a refused one can be run again, for the same dates unless `--days` is given), OAuth 2.0
 credentials needed. It shows the historical data permission as of the last login.
 `php ../garmin/runbackfill.php <backfill_id>` sends one queued window now.
 
