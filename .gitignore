@@ -17,3 +17,6 @@ __pycache__/
 /data/
 /.env
 /REVISION
+
+# Worktrees of Claude Code sessions
+/.claude/worktrees/
