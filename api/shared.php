@@ -368,6 +368,7 @@ class Paging {
     }
 
     function json_offset(){
+        $count = $this->activities_total_count();
         if( isset( $this->limit ) ){
             return array( 'total' => $count, 'start' => $this->start??0, 'limit' => $this->limit );
         }elseif( isset( $this->summary_end_time_in_seconds ) && isset( $this->summary_start_time_in_seconds ) ){
