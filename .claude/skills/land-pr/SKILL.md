@@ -88,8 +88,18 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
   the doc in the follow-up commit (`/sync-designs <doc path>`).
 - **Memory:** grep the memory dir for the PR and issue numbers; update or delete notes that
   still call this pending.
-- The PR's local worktree: if clean and merged, `python3 scripts/ops/stack.py down` in it, then
-  `git worktree remove`. Dirty, or locked by another session → leave it and say so.
+- **The PR's local worktree and branch: remove both without asking** once everything is on
+  `main`. Running `/land-pr` is the user's confirmation, also for `ExitWorktree`. The rebase
+  merge gives the commits new hashes, so "unmerged commits" from `ExitWorktree` or
+  `git branch -d` says nothing; compare the content, after `git fetch origin`:
+  - `git cherry origin/main <branch>` has no `+` line (each commit is on `main`),
+  - `git -C <worktree> status --porcelain` is empty.
+
+  Both true → `python3 scripts/ops/stack.py down` in the worktree, then, if this session entered
+  it with `EnterWorktree`, `ExitWorktree` with `action: "remove", discard_changes: true`;
+  otherwise `git worktree remove <worktree>` and `git branch -D <branch>` from the main checkout.
+  Any `+` line, a dirty tree, or a worktree locked or used by another session → leave it and say
+  why. Only this PR's worktree: not others that look stale.
 
 ## Step 6 — Landing summary (≤ ~12 lines)
 
@@ -104,6 +114,7 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
   command after · worker script to run by hand — or "nothing special">
 **App:** <needs an app release, or before/after which — or "no app dependency">
 **Waiting to deploy:** <N commits on main since prod, including other PRs>
+**Cleanup:** <worktree and branch removed — or what was left, and why>
 **Left open / proposed issues (not filed):** <or "none">
 ```
 
