@@ -40,7 +40,7 @@
  * - sensors: external devices (ANT+/BLE), JSON [{type, manufacturer, product}]
  * - aerobic_te, anaerobic_te, training_load: `total_training_effect`,
  *   `total_anaerobic_training_effect`, `training_load_peak`
-  * - climb_split_* / descent_split_*: the watch's `ascent_split` / `descent_split` messages (ski touring,
+ * - climb_split_* / descent_split_*: the watch's `ascent_split` / `descent_split` messages (ski touring,
  *   hiking with climb splits): time, ascent or descent, and the watch's average vertical
  *   speed (time-weighted over the splits) in m/h
  * - splits: per split_type {count, time_s, distance_m, ascent_m, descent_m, avg_hr}

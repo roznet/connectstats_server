@@ -99,7 +99,8 @@ if (!$oauth2) {
     exit(1);
 }
 $days = isset($options['days']) ? max(1, intval($options['days'])) : max(1, $backfill->initial_days());
-$range = [time() - $days * 86400, time()];
+$now = time(); // read once, so the range is exactly $days
+$range = [$now - $days * 86400, $now];
 if (!isset($options['days'])) {
     $range = $backfill->refused_range($cs_user_id, Backfill::KIND_INITIAL) ?? $range;
 }
