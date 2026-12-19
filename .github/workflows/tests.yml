@@ -1,0 +1,60 @@
+name: Tests
+
+# Lint and the full test suite (setup/test.py full) in the Docker stack, the same way as
+# locally. Runs on PRs, and on main for the commits /land-pr pushes there directly.
+
+on:
+  pull_request:
+    paths-ignore: ['designs/**', '.claude/**', '**.md']
+  push:
+    branches: [main]
+    paths-ignore: ['designs/**', '.claude/**', '**.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax
+        run: |
+          docker run --rm -v "$PWD":/w:ro -w /w php:8.5-cli sh -c '
+            find api bugreport setup docker -name "*.php" | (rc=0; while read -r f; do
+              php -l "$f" > /tmp/out 2>&1 || { cat /tmp/out; rc=1; }; done; exit $rc)'
+      - name: Shell syntax
+        run: |
+          rc=0
+          for f in $(git ls-files '*.sh'); do
+            if head -1 "$f" | grep -q bash; then bash -n "$f" || rc=1; fi
+          done
+          exit $rc
+      - name: Ops scripts
+        run: python3 scripts/ops/test_ops.py
+
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the stack
+        run: |
+          cp .env.sample .env
+          # The containers run as 2000:2000
+          mkdir -p data/mysql data/bugs data/state data/log data/assets
+          sudo chown -R 2000:2000 data
+      - name: Build and start
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: test.py full
+        run: docker compose run --rm tests full -v
+      - name: test.py all
+        run: docker compose run --rm tests all
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --tail 200

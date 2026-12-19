@@ -18,6 +18,15 @@ docker compose run --rm tests full     # destructive, local DB only
 docker compose run --rm tests all
 ```
 
+**In a git worktree**, use `python3 scripts/ops/stack.py test full` (`up`, `test [mode]`, `down`)
+instead. `docker-compose.yml` fixes the project name, so a plain `docker compose up` there would
+take over the main checkout's containers; the script writes a `.env` with the worktree's own
+project name, image tag and free ports, so several stacks run side by side.
+
+**CI**: `.github/workflows/tests.yml` runs the PHP and shell syntax checks, `scripts/ops/test_ops.py`
+and `test.py full` + `all` in the same Docker stack, on PRs and on pushes to `main` (not for
+changes limited to docs and skills).
+
 Without Docker:
 
 ```bash
@@ -136,6 +145,19 @@ against, so it runs on the server (worker container); the twice-daily `check-sta
 The deregistration, exchange and cleanup scripts skip that account
 (`GarminProcess::smoke_exclusion_sql()`).
 
+## What the suite can't see
+
+It runs on a small, fresh database with mocks. Production has millions of rows, tables and config
+keys left by removed features, and old app builds that parse strictly. Most bugs that reached
+production passed `full`: an unindexed lookup, an old-format `backfills` table, an old config key
+with another meaning, log text after the JSON. What covers them:
+- `scripts/ops/deploy.py preflight`: **schema rehearsal** (production's table definitions, no
+  rows, upgraded by the new code in a throwaway MySQL and compared with a database built from
+  scratch) and the config keys the code newly reads against those set on the server.
+- `EXPLAIN` on new queries (`/implement-issue`, Step 4) and the criteria in
+  `.claude/commands/code-review.md`.
+- `scripts/ops/deploy.py verify` after the switch.
+
 ## Key Design Choices
 
 ### Queue-Aware Processing
@@ -168,6 +190,7 @@ PHP can append HTML error output after valid JSON (e.g., deprecation warnings). 
 
 - Entry point: `setup/test.py`
 - Test package: `setup/connectstats_test/`
+- Ops scripts: `scripts/ops/stack.py`, `scripts/ops/deploy.py`, their tests `scripts/ops/test_ops.py`
 - Sample data: `setup/sample-backfill-activities.json`, `setup/sample-file-local.json`
 - Schema definitions: `api/shared.php` (`ensure_schema`, `reset_schema`)
 - Queue schema: `api/queue.php` (`ensure_schema`)

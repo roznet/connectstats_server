@@ -14,8 +14,10 @@ Start with `designs/INDEX.md`. It maps the modules to their design docs.
 | `bugreport/` | In-app bug report upload and admin review |
 | `docker/` | Images, Caddy/Apache/PHP/MySQL config, worker cron scripts, dev mocks; `docker/README.md` covers running and deploying |
 | `setup/` | `test.py` + `connectstats_test/` (Python test suite), `query.py` (CLI client), maintenance scripts |
+| `scripts/ops/` | `stack.py` (a Docker stack per worktree), `deploy.py` (preflight, verify, mark-prod) |
 | `designs/` | Design docs |
-| `.claude/skills/deploy/` | `/deploy`: production deploy procedure |
+| `.claude/` | `skills/`: `/implement-issue`, `/land-pr`, `/deploy`; `commands/`: `/code-review`, `/process-review` |
+| `.github/workflows/` | `tests.yml` (lint, `test.py full`), `claude-code-review.yml` (review bot) |
 
 ## Run and test
 
@@ -27,6 +29,9 @@ docker compose run --rm tests all     # schema + smoke, non-destructive
 docker compose run --rm tests full    # resets the DB: local stack only
 ```
 
+- **In a worktree, use `python3 scripts/ops/stack.py up | test [full|all] | down`.** The
+  compose project name is fixed, so a plain `docker compose up` there takes over the main
+  checkout's containers. The script gives the worktree its own project, ports and database.
 - Outside Docker, Python uses the venv: `source ~/.venv/dev/bin/activate`, then
   `python3 setup/test.py ...` (see `designs/testing.md`).
 - `full` and `reset_schema()` refuse to run unless the database has the `dev` marker table.
@@ -63,10 +68,26 @@ docker compose run --rm tests full    # resets the DB: local stack only
 
 ## Development cycle
 
-- Work in a branch or worktree and open a PR to `main`; update the design docs in the
-  same PR (`/sync-designs <doc path>`).
-- Production deploys only what is on `origin/main`, through `/deploy`, as its own step
-  after the PR has landed. Never chain a deploy onto a push in one command.
+GitHub issues are the user's plans for agents. One feature goes:
+
+1. The user writes an issue with a plan.
+2. `/implement-issue <n>`: an agent implements it in a worktree, runs the full suite, updates
+   the design docs, and opens a PR whose body is an owner's brief. It stops there.
+3. On every push, `tests.yml` runs the suite and the review bot (`claude-code-review.yml`,
+   running `.claude/commands/code-review.md`) posts one `## Code Review` comment.
+4. `/process-review [pr]`, usually in the implementing session: triage the review, push fixes
+   only for real blockers, max 2 rounds.
+5. `/land-pr <pr>`: the user has decided it lands. Merges with rebase, then finishes the
+   remaining docs, comments and tests findings directly on `main`.
+6. `/deploy`, its own step after the PR has landed. Production runs only what is on
+   `origin/main`. Never chain a deploy onto a push in one command.
+
+Work goes through a PR to `main`, with the design docs updated in the same PR
+(`/sync-designs <doc path>`). The one exception is the follow-up commit of `/land-pr`, for
+docs, comments and tests. Anything that runs on the server (`api/`, `bugreport/`, `docker/`,
+compose files, `.htaccess`) always goes through a PR, as the next deploy ships what is on `main`.
+
+When a PR or a deploy shows a gap in a skill (a missed check, a wrong step), fix the skill.
 
 ## Git workflow
 

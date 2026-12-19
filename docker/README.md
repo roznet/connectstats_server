@@ -50,6 +50,8 @@ The dev overlay:
 - exposes MySQL on `127.0.0.1:3307` (`connectstats` / `devpassword`)
 - adds the `tests` service (image target `test`, with Python and the test dependencies)
 
+In a git worktree, use `python3 scripts/ops/stack.py up` instead: it gives the worktree its own project name, images and ports. A plain `docker compose up` there would take over the main checkout's containers.
+
 Reset the local database: `docker compose down && rm -rf data/mysql`.
 
 ## Deploying
