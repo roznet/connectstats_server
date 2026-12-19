@@ -29,7 +29,7 @@ KEY_COLUMNS = {
                          "hr_source", "training_load", "hr_zones"],
 }
 
-# Keys create_or_alter() can't express, added by ensure_index(): table -> {index name: columns}
+# Composite keys, created with the table: table -> {index name: columns}
 INDEXES = {
     "activity_metrics": {"PRIMARY": ["file_id", "session_index"], "user_start": ["cs_user_id", "start_time"]},
 }

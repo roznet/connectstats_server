@@ -55,6 +55,17 @@ check( 'BLE strap wins over wrist', $row['hr_source'] === 'strap'
 $row = one( [ 'session' => $session_hr, 'device_info' => [ $wrist[0] ] ] );
 check( 'HR without a listed sensor', $row['hr_source'] === 'unknown' );
 
+$row = one( [ 'session' => [ [ 'sport' => 'running' ] ], 'device_info' => $ble ] );
+check( 'strap that recorded nothing: no hr_source', $row['hr_source'] === null && $row['sensors'] !== null );
+
+// Text the 3-byte utf8 table refuses: emoji dropped, cut between characters
+$row = one( [ 'session' => [ [ 'sport' => 'cycling', 'sport_profile_name' => "Vélo \u{1F6B4}" ] ] ] );
+check( 'emoji dropped from the profile name', $row['sport_name'] === 'Vélo', json_encode( $row['sport_name'] ) );
+$row = one( [ 'session' => [ [ 'sport' => 'cycling', 'sport_profile_name' => "\u{1F6B4}" ] ] ] );
+check( 'profile name with only an emoji is NULL', $row['sport_name'] === null );
+$row = one( [ 'session' => [ [ 'sport' => 'cycling', 'sport_profile_name' => str_repeat( 'a', 63 ) . 'éé' ] ] ] );
+check( 'long profile name cut at 64 characters', $row['sport_name'] === str_repeat( 'a', 63 ) . 'é', json_encode( $row['sport_name'] ) );
+
 // Repeated device_info (fitjson before 2.1.1): one device per index
 $repeated = array_merge( $ble, $ble, $ble );
 $row = one( [ 'session' => $session_hr, 'device_info' => $repeated ] );
