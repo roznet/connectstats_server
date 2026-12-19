@@ -202,13 +202,16 @@ class Backfill {
             // Already refused once: only try again when it was, or may have been, granted since
             return $granted === true || ($granted === NULL && $at_login) ? $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $refused[0], $refused[1]) : 0;
         }
-        $from = time() - $this->initial_days() * 86400;
+        // One clock read: a second passing between two would make the range longer than
+        // initial_days, and add a window of a few seconds
+        $now = time();
+        $from = $now - $this->initial_days() * 86400;
         if ($granted === false) {
-            $this->store_refused($cs_user_id, $user['userId'], self::KIND_INITIAL, $from, time());
+            $this->store_refused($cs_user_id, $user['userId'], self::KIND_INITIAL, $from, $now);
             return 0;
         }
         // Granted, or unknown: Garmin's answer will tell (412)
-        return $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $from, time());
+        return $this->start($cs_user_id, $user['userId'], self::KIND_INITIAL, $from, $now);
     }
 
     /** A backfill was queued or sent. One refused for lack of permission doesn't count. */
