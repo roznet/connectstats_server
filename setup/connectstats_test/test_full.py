@@ -809,6 +809,13 @@ def _test_sync_cursor(client: ConnectStatsClient, config: Config, suite: TestSui
     suite.check(paging.get("max_activity_id") == db_max and paging.get("start") == 0 and paging.get("limit") == 20,
                 "offset search reports max_activity_id", f"paging={paging}, db max={db_max}")
 
+    # An int in every paging style, not null
+    suite.start_test("search reports the total")
+    db_total = _db_query(config, "SELECT COUNT(json) FROM activities WHERE cs_user_id = %s", (cs_user_id,))[0][0]
+    totals = [_search(client, q).get("paging", {}).get("total") for q in
+              ("start=0&limit=20", "summaryStartTimeInSeconds=0&summaryEndTimeInSeconds=2000000000", "after_activity_id=0&limit=100")]
+    suite.check(db_total > 0 and totals == [db_total] * 3, "search reports the total", f"totals={totals}, db={db_total}")
+
     # Whole history from 0, ascending, every row once
     suite.start_test("cursor from 0 returns all in activity_id order")
     answer = _search(client, "after_activity_id=0&limit=100")
