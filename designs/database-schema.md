@@ -4,7 +4,7 @@
 
 The server uses MySQL with automatic schema management. Tables are created/altered automatically when the API is first accessed. Schema version is tracked in the `schema` table.
 
-**Current Schema Version:** 8 (for main database tables) / 2 (for queue database tables)
+**Current Schema Version:** 13 (for main database tables) / 2 (for queue database tables)
 
 ## Core Tables
 
