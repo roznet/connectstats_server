@@ -38,11 +38,13 @@
  *   --user=N            Only this cs_user_id (repeatable: --user=1 --user=2)
  *   --all-users         Every user with activities. Default: users active in the last
  *                       'active_user_days' (180), the same users whose FIT files are downloaded
- *   --limit=N           Max files to parse in this run (default: all)
+ *   --limit=N           Max files to parse in this run (default: all). Files that give no row
+ *                       don't count: they come back on every run, and would use up the limit
  *   --sleep-ms=N        Pause between files, to keep the load down on prod (default: 0)
  *   --fitsession        Also rewrite fitsession with the fitjson session, so old rows
  *                       (phpFITFileAnalysis: km, km/h, enums as numbers) get the format of
- *                       new ones. Never fetches weather: those files are past the threshold
+ *                       new ones. A file with current metrics is parsed too if its
+ *                       fitsession is missing or in the old format. Never fetches weather
  *   --force             Parse files that already have current metrics
  *   --verbose           One line per file
  *
@@ -69,6 +71,13 @@ $all_users = isset($options['all-users']);
 $limit = isset($options['limit']) ? intval($options['limit']) : 0;
 $sleep_ms = isset($options['sleep-ms']) ? intval($options['sleep-ms']) : 0;
 $with_fitsession = isset($options['fitsession']);
+/** True if fitsession has no row for the file, or one from phpFITFileAnalysis (sport is a number there, a name in fitjson) */
+function needs_fitsession($process, $file_id) {
+    $row = $process->sql->query_first_row(sprintf('SELECT json FROM fitsession WHERE file_id = %d', $file_id));
+    $session = $row ? json_decode($row['json'], true) : NULL;
+    return !is_array($session) || is_numeric($session['sport'] ?? NULL);
+}
+
 $force = isset($options['force']);
 $verbose = isset($options['verbose']);
 
@@ -112,12 +121,13 @@ foreach ($users as $cs_user_id) {
         if (!$force) {
             $current = $process->sql->query_first_row(sprintf(
                 'SELECT MIN(metrics_version) AS v FROM activity_metrics WHERE file_id = %d', $file_id));
-            if (isset($current['v']) && intval($current['v']) >= ActivityMetrics::VERSION) {
+            if (isset($current['v']) && intval($current['v']) >= ActivityMetrics::VERSION
+                && !($with_fitsession && needs_fitsession($process, $file_id))) {
                 $counts['current'] += 1;
                 continue;
             }
         }
-        if ($limit > 0 && $counts['parsed'] + $counts['no_data'] + $counts['unreadable'] + $counts['errors'] >= $limit) {
+        if ($limit > 0 && $counts['parsed'] - $counts['no_session'] + $counts['errors'] >= $limit) {
             $stop = true;
             break;
         }
@@ -131,6 +141,10 @@ foreach ($users as $cs_user_id) {
         if (!$file || (isset($file['fileType']) && strtolower($file['fileType']) != 'fit')) {
             $counts['no_data'] += 1;
             continue;
+        }
+        // Before the read, so files that turn out unreadable are paced too
+        if ($sleep_ms > 0) {
+            usleep($sleep_ms * 1000);
         }
         $data = $process->data_from_asset_row($file);
         if (!$data || strlen($data) == 0) {
@@ -149,7 +163,7 @@ foreach ($users as $cs_user_id) {
             }
             continue;
         }
-        $saved = $process->save_activity_metrics($file_id, $doc, $cs_user_id);
+        $saved = $process->save_activity_metrics($file_id, $doc, $file['cs_user_id']);
         if ($saved === false) {
             $counts['errors'] += 1;
             continue;
@@ -161,16 +175,13 @@ foreach ($users as $cs_user_id) {
         }
         $sessions = $doc['messages']['session'] ?? [];
         if ($with_fitsession && count($sessions) > 0) {
-            $process->fit_extract($file_id, ['session' => $sessions[0]]);
+            $process->fit_extract($file_id, ['session' => $sessions[0]], false);
         }
         if ($verbose) {
             log_msg('file %d (user %d): %d rows, %s', $file_id, $cs_user_id, $saved, $sessions[0]['sport'] ?? '-');
         }
         if ($counts['parsed'] % 500 == 0) {
             log_msg('%d files parsed, %.1f files/s', $counts['parsed'], $counts['parsed'] / max(0.001, microtime(true) - $start));
-        }
-        if ($sleep_ms > 0) {
-            usleep($sleep_ms * 1000);
         }
     }
     if ($stop) {

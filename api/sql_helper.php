@@ -448,7 +448,12 @@ class sql_helper {
 		}
 		return preg_replace( '/^(TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT)\(\d+\)/', '$1', $type );
 	}
-	function create_or_alter( $table, $defs, $rebuild = false, $temporary = false ){
+	/**
+	 *  $keys: table-level keys for a new table, such as 'PRIMARY KEY (a, b)', which a column definition
+	 *  can't express. Part of the CREATE TABLE, so the table never exists without them. Ignored when
+	 *  the table exists: keys of existing tables are changed by hand.
+	 */
+	function create_or_alter( $table, $defs, $rebuild = false, $temporary = false, $keys = array() ){
         $this->init_tableInfo();
         $create = false;
         if( isset( $this->tableInfo[ $table ] ) ) {
@@ -466,6 +471,7 @@ class sql_helper {
             foreach( $defs as $col => $def ){
                 array_push( $fulldefs, sprintf( '%s %s', $col, $def ) );
             }
+            $fulldefs = array_merge( $fulldefs, $keys );
             if( $temporary ){
                 $query = sprintf( 'CREATE TEMPORARY TABLE `%s` (%s) DEFAULT CHARSET=utf8', $table, join( ',', $fulldefs ) );
             }else{
@@ -604,26 +610,6 @@ class sql_helper {
 		$res = $this->query_first_row( $query );
 		return( $res[ $countfield ] );
 	}
-    /**
-     *  Add an index (or the primary key, $name 'PRIMARY') to an existing table if it has no
-     *  index of that name. create_or_alter() only knows single-column definitions, so
-     *  composite keys go through here. Returns true when it added the index.
-     */
-    function ensure_index( $table, $name, $columns, $unique = false ){
-        $query = sprintf( "SHOW INDEX FROM `%s` WHERE Key_name = '%s'", $table, $this->connection->real_escape_string( $name ) );
-        $existing = $this->query_as_array( $query );
-        if( count( $existing ) > 0 ){
-            return false;
-        }
-        $cols = join( ',', array_map( function( $c ){ return "`$c`"; }, $columns ) );
-        if( $name == 'PRIMARY' ){
-            $query = sprintf( 'ALTER TABLE `%s` ADD PRIMARY KEY (%s)', $table, $cols );
-        }else{
-            $query = sprintf( 'ALTER TABLE `%s` ADD %s `%s` (%s)', $table, $unique ? 'UNIQUE INDEX' : 'INDEX', $name, $cols );
-        }
-        return $this->execute_query( $query );
-    }
-
 	function table_exists( $table ){
         $rv = false;
 		$query = sprintf( "SHOW TABLE STATUS like '%s'", $table );

@@ -700,10 +700,9 @@ class GarminProcess {
             // One row per session of a FIT file, for stats over time (v13, lib/ActivityMetrics.php)
             'activity_metrics' => ActivityMetrics::COLUMNS,
         );
-        // Composite keys create_or_alter() can't express: [table, name, columns]
-        $indexes = array(
-            array( 'activity_metrics', 'PRIMARY', array( 'file_id', 'session_index' ) ),
-            array( 'activity_metrics', 'user_start', array( 'cs_user_id', 'start_time' ) ),
+        // Composite keys, set when the table is created
+        $keys = array(
+            'activity_metrics' => ActivityMetrics::KEYS,
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -722,10 +721,7 @@ class GarminProcess {
             // Garmin backfill windows (v12, lib/Backfill.php)
             Backfill::create_table( $this->sql );
             foreach( $schema as $table => $defs ){
-                $this->sql->create_or_alter( $table, $defs );
-            }
-            foreach( $indexes as list( $table, $name, $columns ) ){
-                $this->sql->ensure_index( $table, $name, $columns );
+                $this->sql->create_or_alter( $table, $defs, false, false, $keys[$table] ?? array() );
             }
             $this->sql->insert_or_update('schema', array( 'version' => $schema_version ) );
         }
@@ -1663,7 +1659,10 @@ class GarminProcess {
             $stmt->close();
             $saved += 1;
         }
-        $this->sql->execute_query( sprintf( 'DELETE FROM `activity_metrics` WHERE file_id = %d AND session_index >= %d', $file_id, count( $rows ) ) );
+        if( ! $this->sql->execute_query( sprintf( 'DELETE FROM `activity_metrics` WHERE file_id = %d AND session_index >= %d', $file_id, count( $rows ) ) ) ){
+            $this->log( 'ERROR', 'activity_metrics cleanup failed for file %d: %s', $file_id, $this->sql->lasterror );
+            return false;
+        }
         return $saved;
     }
 
@@ -1672,13 +1671,14 @@ class GarminProcess {
      *  if a weather provider key exists (visualCrossingKey, openWeatherMapKey), try to download weather
      *  Note that if the updated activity is older than $max_hours,
      *  the weather won't be uploaded
+     *  $with_weather false: only save the session, never query the weather (a paid call)
      *  Note2: fit_mesgs are passed in as php arrays and assume fit parsing was done before
      *         so that this library does not need to include the fit library.
      *         $fit_mesgs['session'] is one session as field => value: since 6 Dec 2026 the first
      *         session of `fitjson activity` (FIT units and names, see designs/health-mcp.md),
      *         before that phpFITFileAnalysis's data_mesgs.
      */
-    function fit_extract( $file_id, $fit_mesgs ){
+    function fit_extract( $file_id, $fit_mesgs, $with_weather = true ){
         // First see if we have correct file_id
         $query = sprintf( 'SELECT file_id,cs_user_id FROM fitfiles WHERE file_id = %d', $file_id );
         $user = $this->sql->query_first_row( $query );
@@ -1688,7 +1688,8 @@ class GarminProcess {
             $this->ensure_schema();
                 
             // Can we get gps positions?
-            if( isset( $fit_mesgs['session']['start_position_lat'] ) &&
+            if( $with_weather &&
+                isset( $fit_mesgs['session']['start_position_lat'] ) &&
                 isset( $fit_mesgs['session']['start_position_long'] ) &&
                 isset( $fit_mesgs['session']['timestamp'] ) &&
                 isset( $fit_mesgs['session']['start_time'] ) ){
