@@ -192,8 +192,8 @@ CREATE TABLE activity_metrics (
 );
 ```
 
-The keys are added by `sql_helper::ensure_index()`, since `create_or_alter()` only knows
-single-column definitions. Rows are written with one prepared `INSERT ... ON DUPLICATE KEY UPDATE`
+The keys (`ActivityMetrics::KEYS`) are part of the `CREATE TABLE`, through the `$keys` argument of
+`create_or_alter()`; it ignores them when the table exists. Rows are written with one prepared `INSERT ... ON DUPLICATE KEY UPDATE`
 (`GarminProcess::save_activity_metrics()`), because `insert_or_update()` writes NULL as `''`,
 which strict mode rejects for DECIMAL columns.
 

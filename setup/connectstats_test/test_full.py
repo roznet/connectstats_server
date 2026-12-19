@@ -302,6 +302,17 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
         again = _metrics_rows(config, file_id)
         suite.start_test("reprocess refills rows of an older version")
         suite.check(again == rows, "reprocess refills rows of an older version", f"got {again[0] if again else None}")
+
+        # --fitsession rewrites an old-format row even when the metrics are current; without it, no
+        _db_execute(config, "UPDATE fitsession SET json = %s WHERE file_id = %s", ('{"sport":2,"total_distance":16.87}', file_id))
+        _run_php(script, ["--execute", f"--user={cs_user_id}"], connectstats_dir, verbose=suite.verbose)
+        kept = json.loads(_db_query(config, "SELECT json FROM fitsession WHERE file_id = %s", (file_id,))[0][0])
+        _run_php(script, ["--execute", "--fitsession", f"--user={cs_user_id}"], connectstats_dir, verbose=suite.verbose)
+        session = json.loads(_db_query(config, "SELECT json FROM fitsession WHERE file_id = %s", (file_id,))[0][0])
+        suite.start_test("reprocess --fitsession rewrites the old format with current metrics")
+        suite.check(kept.get("sport") == 2 and session.get("sport") == "cycling" and _metrics_rows(config, file_id) == rows,
+                    "reprocess --fitsession rewrites the old format with current metrics",
+                    f"kept={kept.get('sport')}, sport={session.get('sport')}")
     finally:
         _db_execute(config, "DELETE FROM activities WHERE summaryId = 'metrics-test'")
 
@@ -465,6 +476,18 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     suite.start_test("insert works after schema upgrade")
     _db_execute(config, "INSERT INTO users (userId) VALUES ('after-schema-upgrade')")
     suite.check(True, "insert works after schema upgrade")
+
+    # From the version before activity_metrics (production's at that point): table and keys are added
+    _db_execute(config, "DROP TABLE activity_metrics")
+    _db_execute(config, "DELETE FROM `schema`")
+    _db_execute(config, "INSERT INTO `schema` (version) VALUES (12)")
+    client.post_json("api/garmin/deregistration", {"deregistrations": []})
+    keys = _db_query(config, "SELECT index_name, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                             "AND table_name = 'activity_metrics' ORDER BY index_name, seq_in_index")
+    suite.start_test("upgrade from v12 creates activity_metrics with its keys")
+    suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"),
+                                             ("user_start", "cs_user_id"), ("user_start", "start_time")],
+                "upgrade from v12 creates activity_metrics with its keys", f"got {keys}")
 
     # Real changes: a new column and a larger column, on a table of its own
     script = (

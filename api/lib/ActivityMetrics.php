@@ -56,8 +56,7 @@ class ActivityMetrics {
     const VERSION = 1;
 
     /**
-     * Columns of `activity_metrics` (GarminProcess::ensure_schema()). Primary key
-     * (file_id, session_index) and index (cs_user_id, start_time) are added by ensure_index().
+     * Columns of `activity_metrics` (GarminProcess::ensure_schema()). The keys are in KEYS.
      * DECIMAL rather than FLOAT so readers get the values as written (0.689, not 0.68900001).
      */
     const COLUMNS = [
@@ -100,6 +99,12 @@ class ActivityMetrics {
         'total_reps' => 'INT UNSIGNED',
         'best_efforts' => 'MEDIUMTEXT',
         'ts' => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
+    ];
+
+    /** Keys of the table, created with it. */
+    const KEYS = [
+        'PRIMARY KEY (`file_id`, `session_index`)',
+        'INDEX `user_start` (`cs_user_id`, `start_time`)',
     ];
 
     /**
@@ -277,13 +282,14 @@ class ActivityMetrics {
     }
 
     static function hr_source( array $session, array $devices ) : ?string {
+        // First: a paired strap that recorded nothing is not a source
+        if( ! isset( $session['avg_heart_rate'] ) ){
+            return null;
+        }
         foreach( $devices['external'] as $device ){
             if( ( $device['type'] ?? null ) === 'heart_rate' ){
                 return 'strap';
             }
-        }
-        if( ! isset( $session['avg_heart_rate'] ) ){
-            return null;
         }
         return in_array( 'whr', $devices['local'], true ) ? 'wrist' : 'unknown';
     }
@@ -421,10 +427,17 @@ class ActivityMetrics {
         return $v === null ? null : round( $v, $digits );
     }
 
+    /**
+     * Text a VARCHAR($max) of the table takes: at most $max characters, without those outside
+     * the BMP (emoji in a profile name): the table and the connection are 3-byte utf8, and
+     * strict mode refuses the whole row for one of them.
+     */
     private static function str( $v, int $max ) : ?string {
         if( $v === null || is_array( $v ) ){
             return null;
         }
-        return substr( strval( $v ), 0, $max );
+        $text = trim( preg_replace( '/[\x{10000}-\x{10FFFF}]/u', '', strval( $v ) ) ?? '' );
+        preg_match( sprintf( '/^.{0,%d}/us', $max ), $text, $matches );
+        return ( $matches[0] ?? '' ) === '' ? null : $matches[0];
     }
 }
