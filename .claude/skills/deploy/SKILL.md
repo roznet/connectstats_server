@@ -6,10 +6,9 @@ disable-model-invocation: true
 
 # Deploy connectstats_server to production
 
-First version (2026-11-29), modelled on flyfun-weather's deploy skill, first run the same day
-(`b4112d9` → `cac859d`, notes folded in below). The checks are manual commands for now; the
-"Robustness backlog" at the end lists what to turn into a `deploy.py preflight / verify`
-script as this matures.
+`scripts/ops/deploy.py` does the mechanics; this skill keeps the confirmation gate and the
+judgement. Every check reports `ok / problem / unknown / warn / skip` with its evidence; exit 0
+ok (warnings allowed), 1 a problem, 2 could not tell.
 
 Production: `brice@connectstats.app`, checkout `~/connectstats_server` on `main`, Docker
 compose with `db`, `app`, `worker`, `caddy`. The code is baked into the `app`/`worker` image, so
@@ -24,82 +23,63 @@ Each Bash call is a fresh zsh: carry `SERVER_SHA`, `TARGET_SHA`, `SINCE` as lite
 
 ## Pre-flight (read-only)
 
-1. **What would deploy.**
-   ```bash
-   git fetch -q origin
-   ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && git status --short'
-   git rev-parse origin/main
-   ```
-   `SERVER_SHA` = server HEAD, `TARGET_SHA` = `origin/main`.
-   - Equal → nothing to deploy, say so and stop.
-   - Server not an ancestor of `origin/main` (`git merge-base --is-ancestor`) → stop and ask
-     (hotfix or rollback on the server).
-   - Dirty server checkout → stop and ask: someone edited prod by hand.
-   - Local commits not on `origin/main` don't deploy: push them first if they belong in
-     this deploy (ask), otherwise say they're left out.
-2. **Review the range**, including other sessions' commits:
-   ```bash
-   git log --oneline $SERVER_SHA..$TARGET_SHA
-   git diff --stat $SERVER_SHA..$TARGET_SHA
-   ```
-   Classify: docs only (`designs/`, `*.md`) / PHP code (`api/`, `bugreport/`) / Docker
-   (`Dockerfile`, `docker/`, `docker-compose*.yml`) / tests only.
-3. **Risk flags** in the range:
-   - `$schema_version` changed in `api/shared.php` or `api/queue.php` → schema upgrade: it
-     applies itself on the first request after the deploy (`ensure_schema()` →
-     `create_or_alter()`). Read the diff: added columns/tables are safe; changed column types
-     rewrite the column (`ALTER TABLE ... CHANGE`) and can lock a big table. Indexes are
-     **not** managed by `ensure_schema()`: any index has to be created by hand.
-   - `docker/mysql/` or anything that would rebuild `db` → **not a routine deploy**: MySQL
-     updates go in a deploy of their own, at a quiet time (`docker/README.md`).
-   - `docker-compose*.yml`, `Dockerfile`, `docker/worker/` → read it, check which services
-     would be recreated. Scripts in `docker/worker/` (`check_status.sh`, `cronjob.sh`) are
-     copied into the image at build time, so a change only applies after the rebuild, and
-     cron runs the new version next time without anyone watching: plan to run the changed
-     script by hand in Verify.
-   - Code that needs **data** on prod to work (e.g. the smoke account, a seed row) → note the
-     setup command to run in Verify, and say in the report what fails until it has run (the
-     first run: `check_status.sh` would have alerted at 19:35 without the smoke account).
-   - Code that needs a config key that isn't on the server yet → config first.
-4. **Nothing long-running would be killed.** Recreating `app` kills scripts started with
-   `docker compose exec` (deregistration, token exchange, cleanups run by hand); recreating
-   `worker` stops queue workers (graceful, see `docker/worker/entrypoint.sh`) and cron jobs.
-   ```bash
-   ssh brice@connectstats.app 'cd ~/connectstats_server && for s in app worker; do echo "--- $s"; docker compose exec -T $s sh -c "ps -eo pid,etime,args | grep -E \"[p]hp \" | grep -v apache2"; done'
-   ```
-   Normal: nothing in `app`, and in `worker` only the `queue_count` (5) `php runqueue.php N`
-   processes, which will stop gracefully **at the switch** (nothing is stopped in pre-flight).
-   Anything else (a cleanup, an exchange) → ask before killing it. In the `queue.queues`
-   table only `running` rows with a recent heartbeat are live workers (`/api/status/health`
-   counts them); `dead:stopped` rows are the workers of earlier restarts, normal history.
-   Also avoid the cron windows (UTC): 02:15 refresh-oauth2, 03:33 cleanup, 04:44 Saturday
-   maintenance, 05:22 / 05:55 on the 1st (S3 and inactive cleanups, can run for hours),
-   07:35 / 19:35 check-status.
-5. **Disk** on the droplet (builds pile up images): `ssh brice@connectstats.app 'df -h / | tail -1'`.
-   ≥ 80 % → offer `docker image prune -f`, ask first.
+```bash
+python3 scripts/ops/deploy.py preflight      # timeout: 600000, the rehearsal builds the image
+```
 
-## Tests (local)
+It compares the server's commit with `origin/main` (never the local tree) and ends with
+`SERVER_SHA=` and `TARGET_SHA=`. Then read the range yourself, other sessions' commits
+included: `git log -p $SERVER_SHA..$TARGET_SHA`, and the deploy notes in the PRs it lands.
 
-The local stack bind-mounts the working tree, so test **the tree that deploys**: a clean
-checkout at `TARGET_SHA` (no uncommitted changes, `git status` empty, `HEAD == origin/main`).
+How to read it:
+- `nothing to deploy` → say so and stop.
+- `range` or `server checkout` **problem** (hotfix, rollback, or someone edited prod by hand) →
+  stop and ask. Local commits not on `origin/main` don't deploy: say they're left out.
+- **`schema rehearsal`**: production's table definitions (no rows) upgraded by the new code in a
+  throwaway local MySQL, compared with a database built from scratch. `problem` → **stop**: that
+  is what production would get. `warn` → read each line: "rewrites the table" on a big table
+  locks it, so not a routine deploy; a missing index has to be created by hand (a difference
+  that was already there before this range isn't this deploy's, but report it). `unknown` → no
+  local Docker or it didn't finish: read the schema diff by eye and say so. The copies are
+  empty, so code that depends on the rows (drop if empty) can act differently for real.
+- **`config key`**: newly read by the code. Not set on the server → is the default right, or
+  config first? Already set → an older version used that name: check that the value means what
+  the new code expects (that nearly broke the first backfill deploy).
+- `mysql image` → **not a routine deploy**: MySQL updates go in a deploy of their own, at a
+  quiet time (`docker/README.md`).
+- `docker` → read the diff, check which services would be recreated.
+- `worker script` → cron runs the new version next time without anyone watching: run it by hand
+  in Verify.
+- `long-running` → the switch kills these (a cleanup, an exchange run by hand): ask. Queue
+  workers stop gracefully at the switch and aren't listed.
+- `cron window` → wait until it has passed. The jobs of the 1st (from 05:22Z) can run for hours.
+- `disk` ≥ 80 % → offer `docker image prune -f` on the server, ask first.
 
-- Docs only → no tests needed, say so.
-- PHP changes → `php -l` on each changed `.php` file (Homebrew PHP: `/opt/homebrew/bin/php`,
-  not always on the agent's PATH; or the image the server runs:
-  `docker run --rm -v "$PWD":/w -w /w php:8.5-cli php -l FILE`); `bash -n` for changed shell
-  scripts; then the full suite:
-  ```bash
-  docker compose up -d --wait && docker compose run --rm tests full
-  ```
-  (destructive, local DB only, ~1 minute). Any failure **stops the deploy**.
-- New behaviour without a test in `setup/connectstats_test/` → say so in the report.
+Not covered by the script: code that needs **data** on prod to work (a seed row, an account) →
+note the command to run in Verify, and say what fails until it has run.
+
+## Tests
+
+Test **the tree that deploys**. Enough: the `Tests` workflow green on exactly `TARGET_SHA`
+(`gh run list --commit $TARGET_SHA`), or a docs-only range (`tests` is `skip`). Otherwise:
+
+```bash
+git worktree add --detach .claude/worktrees/deploy-test $TARGET_SHA && cd .claude/worktrees/deploy-test
+python3 scripts/ops/stack.py test full; python3 scripts/ops/stack.py down
+```
+Any failure **stops the deploy**. Remove the worktree after. New behaviour without a test → say
+so in the report.
 
 ## Confirmation gate (HARD STOP)
 
-Post the report: commits (flagging other sessions' commits), change classes, risk flags,
-schema change, long-running processes, test results, what will be recreated. Ask for a yes,
-then **end the turn**. Only a real, readable "yes" in a later message counts. Never run a
-deploy command in the same turn as the question.
+1. **Confirmation is its own turn.** Post the report: commits (flagging other sessions'),
+   change classes, every `warn`, schema change, test results, what will be recreated. Ask for a
+   yes, then **end the turn**. No deploy command in the same message, not in parallel, not after.
+2. **Only an actual, readable "yes" in a later message counts.** A cancelled question, an empty
+   result, a tool error or an assumption is not a yes.
+3. **If tool output is unreliable, abort.** Blank, lagging or inconsistent results → stop, say
+   the state can't be verified, and re-check production with one clean command. Never narrate a
+   step whose result you didn't see.
 
 ## Deploy
 
@@ -107,9 +87,10 @@ One command per tool call, read each result before the next.
 
 1. ```bash
    date -u +%Y-%m-%dT%H:%M:%SZ   # SINCE
-   ssh brice@connectstats.app 'cd ~/connectstats_server && git pull --ff-only && git log --oneline -1'
+   ssh brice@connectstats.app 'cd ~/connectstats_server && git checkout -q main && git pull --ff-only && git log --oneline -1'
    ```
-   Must print `TARGET_SHA`.
+   Must print `TARGET_SHA`. Newer (someone landed a PR meanwhile) → that was not tested or
+   confirmed: `git checkout -q TARGET_SHA` there instead, and say so.
 2. Write `REVISION` (baked into the image, reported by `/api/status/health`), build, then
    recreate **only app and worker** (`db` must not restart: while it's down Garmin pushes get
    a 503 and have to be retried):
@@ -118,53 +99,33 @@ One command per tool call, read each result before the next.
    ```
    If the output mentions recreating `db` or `caddy`, stop and find out why.
 
-## Verify (the deploy isn't done until all of these pass)
+## Verify (the deploy isn't done until this passes)
 
 ```bash
-ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && docker compose ps --format "{{.Service}} {{.CreatedAt}} {{.Status}}"'
+python3 scripts/ops/deploy.py verify $SERVER_SHA $TARGET_SHA --since $SINCE
 ```
-- HEAD = `TARGET_SHA`; `app` and `worker` created after `SINCE`; `db` and `caddy` **not**
-  recreated (old CreatedAt); all up, `db` healthy.
-- **Health:** `curl -s https://connectstats.app/prod/api/status/health` → `status` ok (warn:
-  read which check), `revision` = `TARGET_SHA` (proves the new image is the one answering),
-  `db.schema_version` as expected, `queue.workers_alive` = `workers_expected` (give the
-  workers a minute after the restart), `oldest_pending_s` small.
-- **Smoke test** (synthetic account, signed requests through the public URL, never Garmin):
-  ```bash
-  ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker sh -c "cd /var/www/html/prod/api/connectstats && php smoke_test.php --revision=TARGET_SHA"'
-  ```
-  → `smoke OK`. The account was created on prod on 2026-11-29 (`cs_user_id` 32153). If it
-  says the account is missing (database restored or rebuilt): `php smoke_account.php
-  --execute` in the same directory, then run it again; mention it in the summary.
-- `docker/worker/` script changed in the range → run it by hand now rather than finding out
-  from the next cron, e.g. `docker compose exec -T worker connectstats-check-status` →
-  `status OK`, exit 0.
-- `curl -s https://connectstats.app/prod/api/status/api` → `{"status":1...}` (what the app
-  checks first).
-- Schema change → `SELECT MAX(version) FROM \`schema\`` in the `garmin` DB equals the new
-  version (after the first request), and `AUTO_INCREMENT` still on the primary keys.
-- After a few minutes: Garmin webhooks still answered 200, no `PHP Fatal` / `Uncaught`:
-  ```bash
-  ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose logs --since 10m app | grep "POST /prod/api/garmin/" | grep -oE "HTTP/1.1\" [0-9]+" | sort | uniq -c; docker compose logs --since 10m app worker | grep -E "PHP Fatal|Uncaught" | head'
-  ```
-- New rows in `activities` / `fitfiles`, FIT files downloaded (`asset_id` set), no new
-  `error_*` rows. **Gotchas from the first run:**
-  - Nested quoting through ssh → `docker compose exec` → `sh -c` → `mysql -e` breaks. Write
-    the SQL to a file in `$CLAUDE_JOB_DIR/tmp` and pipe it in:
-    `ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T db sh -c "timeout 60 mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" garmin"' < FILE.sql`
-    (`timeout` so a bad query can't keep running on prod).
-  - `ts` is **not indexed** on `activities` / `fitfiles` (only the primary key,
-    `startTimeInSeconds`, `summaryId`, `cs_user_id`): `WHERE ts > SINCE` scans the whole table,
-    took over 2 minutes on prod. Look at the newest rows by primary key instead (~1 s):
-    ```sql
-    SELECT COUNT(*) new_activities FROM (SELECT ts FROM activities ORDER BY activity_id DESC LIMIT 500) a WHERE ts > 'SINCE';
-    SELECT COUNT(*) new_fit, SUM(asset_id IS NOT NULL) with_asset FROM (SELECT ts, asset_id FROM fitfiles ORDER BY file_id DESC LIMIT 500) f WHERE ts > 'SINCE';
-    ```
-    A FIT file or two without `asset_id` yet is normal (download queued).
-  - The `error_*` tables are small, `WHERE ts > 'SINCE'` is fine there:
-    `error_activities`, `error_assets`, `error_cache_activities`, `error_cache_fitfiles`,
-    `error_fitfiles`, `error_users` (list them with `information_schema.tables` if new ones
-    appear).
+
+It checks that the new image is the one answering (revision, containers newer than `SINCE`),
+`db` and `caddy` were left alone, the schema version, the queue workers, the smoke test
+(synthetic account, signed requests through the public URL, never Garmin), PHP fatals, Garmin
+webhook answers, new rows and new `error_*` rows.
+
+- Run it **again after ~5 minutes**: `Garmin webhooks` and `new rows` need traffic, and a slow
+  queue only shows then (`oldest_pending_s` in health). A FIT file or two not downloaded yet is
+  normal. At night there may be no push for a while.
+- Smoke test says the account is missing (database restored or rebuilt): `php smoke_account.php
+  --execute` in `api/connectstats` in the worker, then again; mention it in the summary.
+- `docker/worker/` script changed → run it now, e.g. `docker compose exec -T worker
+  connectstats-check-status` → `status OK`, exit 0.
+- Exercise what this range changed, once.
+
+Queries by hand on production:
+- Nested quoting through ssh → `docker compose exec` → `mysql -e` breaks. Write the SQL to a file
+  in `$CLAUDE_JOB_DIR/tmp` and pipe it in:
+  `ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T db sh -c "timeout 60 mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" garmin"' < FILE.sql`
+  (`timeout` so a bad query can't keep running).
+- `ts` is **not indexed** on `activities` / `fitfiles`: take the newest rows by primary key and
+  filter those, as `deploy.py` does. `WHERE ts > …` on the whole table took over 2 minutes.
 
 - **FIT parsing changed** (`runfitextract.php`, `fit_activity_summary`, the `fitjson` version
   in `docker/Dockerfile`): Garmin files arrive all the time (2,100-2,600 extract tasks a day),
@@ -191,33 +152,29 @@ ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD && do
      else repeated (timeout, `cannot start`, `unexpected output`) → roll back.
   Roll back = the previous commit (phpFITFileAnalysis is kept one release for that).
 
-Any failure → not deployed: diagnose or roll back. Never report success on a partial check.
+
+Any `problem` → not deployed: diagnose or roll back. Never report success on a partial check.
 
 ## Track and roll back
 
-- Record what runs: `git push origin $TARGET_SHA:refs/heads/prod` only after Verify passed,
-  fast-forward only (check `git merge-base --is-ancestor origin/prod $TARGET_SHA` first).
-  `prod` = `cac859d` after the first run.
+- Record what runs, only after Verify passed (it verifies again, fast-forward only):
+  ```bash
+  python3 scripts/ops/deploy.py mark-prod $SERVER_SHA $TARGET_SHA --since $SINCE             # dry run
+  python3 scripts/ops/deploy.py mark-prod $SERVER_SHA $TARGET_SHA --since $SINCE --execute
+  ```
 - Roll back: on the server `git checkout $SERVER_SHA` (detached) + the same build/up as above,
-  then Verify. Schema upgrades are **not** undone by checking out old code: added
-  columns/tables are harmless to old code; a changed column type isn't. Return to `main`
-  with `git checkout main && git pull --ff-only` on the next deploy.
+  then `verify $TARGET_SHA $SERVER_SHA --since` the rollback's start (`schema version` will
+  report the newer schema: expected). Schema upgrades are **not** undone by checking out old
+  code: added columns/tables are harmless to old code; a changed column type isn't. The next
+  deploy returns the server to `main`.
 
 ## Summary
 
 Commits deployed, tests, verify results, anything not covered (config change pending, missing
-tests, long-running job deferred), and the `prod` branch position.
+tests, long-running job deferred), and the `prod` branch position. Issues of outside reporters
+(`Addresses #N`) that are now live: list them and offer to comment and close.
 
-## Robustness backlog
+## Backlog
 
-Turn these into a `scripts/ops/deploy.py` (preflight / verify / mark-prod) as in flyfun-weather:
-- Preflight and verify as one command each, with `ok / problem / unknown / warn` lines.
-- Schema rehearsal: apply the new `ensure_schema()` to a copy of the prod schema (from the
-  nightly dump) before deploying, as flyfun-weather rehearses migrations.
-- Done 2026-11-29: `/api/status/health` (db, queue, webhooks, revision), `smoke_test.php`
-  with the synthetic account `cs-smoke-test` (also what the twice-daily check-status runs).
-- Verify DB checks as one script on the server (new rows by primary key, error rows since a
-  time), so nobody hand-writes a query on the big tables again.
 - Smoke test from outside the droplet (needs the smoke token's secret off the server).
-- Config drift check: keys the code reads (`api_config[...]`) vs keys on the server.
-- Notify / close GitHub issues linked to deployed commits.
+- The bug report database isn't part of the schema rehearsal.

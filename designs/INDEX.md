@@ -55,8 +55,8 @@ In-app bug report submission, storage, and admin review.
 → Full doc: bugreport.md
 
 ### testing
-Test infrastructure: schema validation, API smoke tests, full integration tests.
-Key exports: `test.py`, `connectstats_test/`
+Test infrastructure: schema validation, API smoke tests, full integration tests, CI, a stack per worktree, and what the suite can't see.
+Key exports: `test.py`, `connectstats_test/`, `scripts/ops/stack.py`, `scripts/ops/deploy.py`
 → Full doc: testing.md
 
 ### oauth2-migration
