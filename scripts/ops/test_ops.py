@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Unit tests of the ops scripts' pure parts: python3 scripts/ops/test_ops.py (no Docker, no ssh)."""
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import deploy  # noqa: E402
+import stack  # noqa: E402
+
+BIG = ("bigint unsigned", "")
+
+
+class Deploy(unittest.TestCase):
+    def test_config_keys(self):
+        php = """$this->api_config['a'] ?? 1; $api_config[ "b" ]; $this->config_int('c', 90);
+                 new sql_helper( $api_config, 'db_queue' ); $other['d'];"""
+        self.assertEqual(deploy.config_keys(php), {"a", "b", "c", "db_queue"})
+
+    def test_long_running(self):
+        ps = """  PID  PPID ELAPSED COMMAND
+                  1     0   90000 /usr/bin/tini -- connectstats-worker
+                 10     1   90000 php runqueue.php 0
+                 11    10      20 sh -c php runfitfiles.php 12
+                 12    11      20 php runfitfiles.php 12
+                 13    10     900 php runfitfiles.php 13
+                 20     1     500 php cleanup.php --execute"""
+        others, workers = deploy.long_running(ps, "worker")
+        self.assertEqual(workers, 1)
+        self.assertEqual(others, ["worker: php runfitfiles.php 13 (900s)",
+                                  "worker: php cleanup.php --execute (500s)"])
+
+    def test_cron_near(self):
+        def at(*t):
+            return deploy.cron_near(datetime(2026, *t, tzinfo=timezone.utc))
+        self.assertEqual(at(12, 19, 7, 25), ["check-status at 07:35Z"])
+        self.assertEqual(at(12, 19, 12, 0), [])
+        self.assertEqual(at(12, 18, 4, 44), [])  # a Friday
+        self.assertEqual(at(12, 19, 4, 44), ["maintenance at 04:44Z"])
+
+    def test_areas(self):
+        self.assertEqual(deploy.areas(["designs/x.md", "README.md"]), {"docs"})
+        self.assertEqual(deploy.areas(["docker/README.md"]), {"docs"})
+        self.assertEqual(deploy.areas(["docker/mysql/Dockerfile", ".htaccess"]), {"mysql", "php"})
+
+    def compare(self, before, after, fresh, after_idx=None, fresh_idx=None, rows=None):
+        return deploy.compare_schema(before, after, fresh, after_idx or {}, fresh_idx or {}, rows or {})
+
+    def test_schema_old_format_table(self):
+        """PR 29: the table existed in an old format, so the new one was never created."""
+        old = {("backfills", "token_id"): BIG}
+        new = {("backfills", "kind"): ("varchar(16)", "")}
+        found = self.compare(old, old, new, {}, {"backfills": {(True, ("kind",))}})
+        self.assertEqual([s for s, _ in found], ["problem", "problem"])
+
+    def test_schema_changes(self):
+        before = {("activities", "a"): ("text", ""), ("activities", "gone"): BIG}
+        after = {("activities", "a"): ("mediumtext", ""), ("activities", "new"): BIG}
+        found = self.compare(before, after, after, rows={"activities": 3_000_000})
+        self.assertTrue(all(s == "warn" for s, _ in found))
+        text = "\n".join(m for _, m in found)
+        for part in ("removes activities.gone", "rewrites the table", "adds activities.new"):
+            self.assertIn(part, text)
+
+    def test_schema_clean(self):
+        same = {("t", "id"): ("bigint unsigned", "auto_increment")}
+        self.assertEqual(self.compare(same, same, same), [])
+        lost = {("t", "id"): ("bigint unsigned", "")}
+        self.assertIn("problem", [s for s, _ in self.compare(same, lost, same)])
+
+    def test_parse_ts(self):
+        self.assertEqual(deploy.parse_ts("2026-12-19T10:00:00.123456789Z"),
+                         datetime(2026, 12, 19, 10, 0, 0, 123456, timezone.utc))
+        self.assertIsNone(deploy.parse_ts("yesterday"))
+
+    def test_exit_code(self):
+        rep = deploy.Report("x")
+        rep.add("a", deploy.WARN)
+        self.assertEqual(rep.exit_code, 0)
+        rep.add("b", deploy.UNKNOWN)
+        self.assertEqual(rep.exit_code, 2)
+        rep.add("c", deploy.PROBLEM)
+        self.assertEqual(rep.exit_code, 1)
+
+
+class Stack(unittest.TestCase):
+    def test_worktree_env(self):
+        sample = (stack.REPO / ".env.sample").read_text()
+        env = stack.read_env(stack.worktree_env(sample, stack.slug("Issue_32+fix"), 8091, 3311))
+        self.assertEqual((env["COMPOSE_PROJECT_NAME"], env["IMAGE_TAG"], env["APP_PORT"], env["DB_PORT"]),
+                         ("cs-issue-32-fix", "issue-32-fix", "8091", "3311"))
+
+
+if __name__ == "__main__":
+    unittest.main()

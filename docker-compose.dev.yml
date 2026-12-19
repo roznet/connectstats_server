@@ -28,7 +28,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       target: test
-    image: connectstats-test:latest
+    image: connectstats-test:${IMAGE_TAG:-latest}
     profiles: ["tests"]
     user: www-data
     depends_on:
