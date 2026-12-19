@@ -89,7 +89,13 @@ function mock_requests( ?string $userId = NULL ) : array {
 if( ! $verbose ){
     ob_start();
 }
-$p = new GarminProcess();
+// A worker running on the same database (the local stack's) would run these tasks in the middle of
+// a check: queued as an echo of the command, which changes nothing when it does
+$p = new class extends GarminProcess {
+    function exec( $command, $logfile, $not_before_ts = NULL, $queue = NULL ){
+        return parent::exec( "echo $command", $logfile, $not_before_ts, $queue );
+    }
+};
 $p->verbose = false;
 $p->use_queue = true;
 $p->api_config = array_merge( $p->api_config, [
