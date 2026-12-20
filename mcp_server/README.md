@@ -38,9 +38,8 @@ read nothing else, and never calls Garmin.
   into SQL before opening it to more. The overview also reads every FIT session of the user, to
   tell the two formats apart.
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
-- **Coordinates are stripped too**, at every level and under any name (`COORDINATE_KEY` in
-  `data.py`): where activities start shows where someone lives. Garmin often puts the town in the
-  activity's name, which is returned.
+- Coordinates are returned: they are the user's own. What protects them is that nobody reads
+  another user's rows.
 - Names are data written by people or other apps. They come back as one line of visible text, 200
   characters at most, and the instructions tell the model never to follow what they say. That
   lowers the risk of prompt injection, it doesn't remove it: what bounds it is that every tool only
