@@ -270,13 +270,13 @@ FIT file downloaded from Garmin
 
 ## Damaged FIT files (2018-2019)
 
-Some FIT files stored in 2018 and 2019 are shorter than the size in their header: nearly all their `0x5C` (backslash) bytes are missing. Found 2026-12-20 on our own account, where it's 138 of the 168 files stored for those two years (all 75 of 2018, 63 of 93 of 2019); 244 later ones checked are complete. Other accounts haven't been checked.
+Some FIT files stored in 2018 and 2019 are shorter than the size in their header: nearly all their `0x5C` (backslash) bytes are missing. Found 2026-12-20 on our own account, where it's 138 of the 168 files stored for those two years (all 75 of 2018, 63 of 93 of 2019); 244 later ones checked are complete. The production cache (13,201 files of all users, 20 Dec) holds no other short file. Other accounts haven't been checked.
 
 Likely cause: `sql_helper` ran `stripslashes()` on everything it read until PR #39, so a file read from `assets.data` came out damaged, and was then written to S3 that way.
 
 - The missing bytes can't be put back from the file alone. Asking Garmin again (backfill) is the only way to try.
 - **Don't delete or overwrite their `fitsession` rows**: they were extracted from the intact files, and are the only FIT detail left for these activities.
-- `fitjson` (2.1.1) finds no session in them, crashes, or runs until the timeout. `GarminProcess::fit_missing_bytes()` detects them, and `reprocess_activity_metrics.php` skips them (counted as `damaged`).
+- `fitjson` finds no session in them, or only part of the data, and exits 0 without saying so (a marker is planned for 2.2.0, [FitFileParser#21](https://github.com/roznet/FitFileParser/issues/21)). Until 2.1.1 it also crashed or ran until the timeout. The import saves nothing from a file without a session, and logs `damaged fit file` when bytes are missing. `GarminProcess::fit_missing_bytes()` detects them, and `reprocess_activity_metrics.php` skips them (counted as `damaged`).
 
 ## Migration Between Backends
 
