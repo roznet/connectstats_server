@@ -1,18 +1,18 @@
 # MCP Authentication and Security
 
-> Design, not built (issue #5). How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. The rest is the proposal to review before coding.
+> Design, not built (issue #5). How Claude and Antigravity sign in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. The rest is the proposal to review before coding.
 
-The data is health and location data, and the address is public. Rule for every choice here: **closed by default, and the smallest thing that works for Claude**. Anything broader has to be argued for.
+The data is health and location data, and the address is public. Rule for every choice here: **closed by default, and the smallest thing that works for the clients we chose**. Anything broader has to be argued for.
 
 ## Who signs in, and how
 
 | Access | For | Authentication |
 |---|---|---|
-| stdio over SSH | Us, from Claude Code | SSH access to the server. No port opened |
-| Public HTTPS | claude.ai (web, desktop, mobile), Claude Code | OAuth 2.1, Garmin login |
+| stdio over SSH | Us, from Claude Code or Antigravity | SSH access to the server. No port opened |
+| Public HTTPS | claude.ai (web, desktop, mobile), Claude Code, Antigravity | OAuth 2.1, Garmin login |
 | Fixed token (`CS_MCP_TOKENS`) | Local development only | **Not accepted on the public address** |
 
-The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code signs in with OAuth too, so the public service doesn't need them: it must refuse to start there when `CS_MCP_TOKENS` is set.
+The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code and Antigravity sign in with OAuth too, so the public service doesn't need them: it must refuse to start there when `CS_MCP_TOKENS` is set.
 
 ## Address
 
@@ -21,19 +21,23 @@ The fixed tokens never expire and have no owner to ask again, the weakest creden
 - Its own host, so nothing is shared with the app's API under `connectstats.app/prod`: no cookies, no paths.
 - Tokens and connectors are bound to this address. Changing it means everyone reconnects.
 
-## Clients: only Claude, no registration
+## Clients: a fixed list, no registration
 
-Claude identifies itself with a *client ID metadata document* (CIMD): the `client_id` is a URL Anthropic publishes. Checked 2026-12-20:
+Claude and Antigravity identify themselves with a *client ID metadata document* (CIMD): the `client_id` is a URL their maker publishes. Checked 2026-12-20:
 
 | Client | `client_id` | Redirect |
 |---|---|---|
 | claude.ai, desktop, mobile | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` |
 | Claude Code | `https://claude.ai/oauth/claude-code-client-metadata` | `http://localhost/callback`, `http://127.0.0.1/callback`, any port |
+| Google Antigravity (app, CLI, IDE 2.6.0 or later) | `https://antigravity.google/oauth/client-metadata.json` | `https://antigravity.google/oauth-callback` |
 
-- **These two are written in our code, with their redirects. Any other `client_id` is refused.** No registration endpoint (dynamic registration is open to anyone, and deprecated in the 2026-07-28 spec), no clients table, and we never fetch a URL a caller gave us (no SSRF).
-- If Anthropic changes a document, logins fail closed until we update the code. A scheduled check can compare them and warn.
+- **These three are written in our code, with their redirects. Any other `client_id` is refused.** No registration endpoint (dynamic registration is open to anyone, and deprecated in the 2026-07-28 spec), no clients table, and we never fetch a URL a caller gave us (no SSRF).
+- If one of the documents changes, logins fail closed until we update the code. A scheduled check can compare them and warn.
 - Redirects match exactly. The only exception is the port, and only for Claude Code's two loopback addresses (RFC 8252).
-- Both are public clients: no secret. PKCE (S256, required) protects the code. Nothing stops another program from using Claude Code's `client_id`, but its code can only go to the computer of the person who approved.
+- All are public clients: no secret. PKCE (S256, required) protects the code. Nothing stops another program from using Claude Code's `client_id`, but its code can only go to the computer of the person who approved.
+- **Antigravity's sign-in is the easiest to abuse**: its page shows the code, and the user copies it into Antigravity. Someone could start a sign-in on their own computer, send the link to a user, and ask for the code "to finish the setup". PKCE doesn't help, as the attacker started the sign-in. So for this client the consent page says: only continue if you started this in Antigravity yourself, and never send the code to anyone.
+- Antigravity's *Remote Agents* run at Google, don't use CIMD and need open registration or fixed credentials: not supported.
+- Adding a client is a code change and a review: who gets the data, where it redirects, how its sign-in can be abused.
 
 ## Sign-in flow
 
@@ -42,7 +46,7 @@ Claude identifies itself with a *client ID metadata document* (CIMD): the `clien
 3. Approve: a random state, single use, 10 minutes, tied to this browser by a `__Host-` cookie (Secure, HttpOnly, SameSite=Lax). Then Garmin's login, with our own PKCE.
 4. Garmin returns: check state and cookie. **PHP exchanges the code**, as it holds the Garmin client secret and the token lock. The Python service only gets a `cs_user_id`, as the direct answer to its own server-to-server call: nothing about the user passes through the browser.
 5. Not a known user, or not on the allow-list: refused, with the same answer in both cases.
-6. One-time code to Claude, with `iss` (RFC 9207). Claude exchanges it for an access token and a refresh token.
+6. One-time code to the client, with `iss` (RFC 9207). The client exchanges it for an access token and a refresh token.
 
 There is no "remember me": every new connection goes through consent and Garmin.
 
@@ -50,7 +54,7 @@ There is no "remember me": every new connection goes through consent and Garmin.
 
 - **The new Garmin tokens must be saved, not thrown away.** We treat the latest grant as the one that works (`GarminOAuth2::store()`). If a second login invalidates the first, dropping the new tokens would stop the user's downloads. Save them as an app login does, permissions included. Never call DELETE `/user/registration` on this path.
 - The PHP endpoint is a new one. `user_register_oauth2.php` creates users and app tokens, and this path must do neither. It's reachable only from the MCP container: its own secret, and Caddy refuses its path from outside (Caddy forwards all of `/prod/*` today).
-- Only PHP writes `garmin_oauth2`. If saving the new Garmin tokens fails, the sign-in fails: never a connection to Claude with the downloads broken behind it.
+- Only PHP writes `garmin_oauth2`. If saving the new Garmin tokens fails, the sign-in fails: never a connection with the downloads broken behind it.
 - A refused user has already approved us at Garmin. With a ConnectStats account (not on the allow-list), the new tokens are saved as for any login. Without one, nothing is stored, and whether to withdraw that approval at Garmin depends on the third check below.
 - To check on our own account before building:
   - [ ] Garmin accepts a second redirect address for our client
@@ -67,14 +71,14 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 
 | | Lifetime | Rules |
 |---|---|---|
-| Authorization code | 60 s | Single use. Used twice: the connection is revoked |
+| Authorization code | 60 s, 5 min for Antigravity (copied by hand) | Single use. Used twice: the connection is revoked |
 | Access token | 1 hour | Bound to our `resource`, looked up at every call, so revoking is immediate |
 | Refresh token | 30 days unused | Replaced at every use. An old one used again: the connection is revoked, except within 60 s (a retry, only refused) |
 | Connection | 180 days | Then sign in again |
 
 - Codes and tokens: 32 random bytes, only their SHA-256 is stored. A prefix (`csmcp_`) so that secret scanners recognise a leaked one.
 - Using a code or refresh token is one conditional `UPDATE`, so two parallel requests can't both win.
-- A refresh that fails for good always answers `invalid_grant`, and a dead access token 401 with the metadata address: Claude then asks the user to connect again instead of retrying.
+- A refresh that fails for good always answers `invalid_grant`, and a dead access token 401 with the metadata address: the client then asks the user to connect again instead of retrying.
 - Revoked when: the user disconnects, Garmin deregisters the user, the account is cleaned up, or we run a command (one connection, one user, or everything).
 - An email or app notice for each new connection, and a list to disconnect from, before other users get access.
 
@@ -97,7 +101,7 @@ Two MySQL users: the current one reads activity data and nothing else. A second 
 - Its own Docker networks: it reaches `db` and the one PHP endpoint, not the internet.
 - Not root, read-only filesystem, all capabilities dropped, `no-new-privileges`, memory and process limits.
 - Base image pinned by digest, Python packages pinned with hashes, vulnerability alerts on.
-- While it's only us: `/mcp` and `/token` accept only Anthropic's published addresses (connectors: `160.79.104.0/21`, `153.61.216.0/21`). An extra barrier, never the only one, and Claude Code then uses SSH.
+- No filter on addresses: claude.ai calls from Anthropic's published ranges, but Claude Code and Antigravity call from the user's computer. A connection made by claude.ai can be tied to Anthropic's connector ranges (`160.79.104.0/21`, `153.61.216.0/21`), so its token is useless elsewhere. An extra barrier, never the only one.
 
 **Requests**
 - Rate limits per address, per connection and per user, with a stricter one on sign-in. Limits on body size, result size, query time and parallel calls.
@@ -107,7 +111,7 @@ Two MySQL users: the current one reads activity data and nothing else. A second 
 
 **AI-specific**
 - Activity names come from outside and could contain instructions for the model. Return them as data in named fields, never mixed into our own text, and say so in the server's instructions.
-- A manipulated Claude can still only read what the connection allows: no write tool, no tool that fetches a URL, no user ID as a parameter.
+- A manipulated model can still only read what the connection allows: no write tool, no tool that fetches a URL, no user ID as a parameter.
 - Location is sensitive: start coordinates show where someone lives. Leave them out by default; a separate scope if a tool needs them.
 
 **Seeing and stopping**
@@ -120,7 +124,7 @@ Two MySQL users: the current one reads activity data and nothing else. A second 
 Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (off today, see below). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
 
 Left to us:
-- [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. Claude needs the first two to use its published identity: serve our own metadata
+- [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. The clients need the first two to use their published identity: serve our own metadata
 - [ ] `iss` in the redirects
 - [ ] Any port for the loopback redirects (the SDK compares exactly)
 - [ ] `http` refuses to start with `CS_MCP_TOKENS` when the address isn't local, with a test (today it's the only way to sign in)
@@ -144,5 +148,6 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 ## References
 
 - [Claude: connector authentication](https://claude.com/docs/connectors/building/authentication), [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses)
+- [Antigravity: MCP](https://antigravity.google/docs/mcp), [building MCP servers](https://antigravity.google/docs/build-mcp-servers)
 - MCP: [authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization), [security best practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)
 - [oauth2-migration](oauth2-migration.md): Garmin login. [authentication](authentication.md): the app's own credentials
