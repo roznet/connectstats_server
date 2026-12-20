@@ -79,14 +79,16 @@ GitHub issues are the user's plans for agents. One feature goes:
 4. `/process-review [pr]`, usually in the implementing session: triage the review, push fixes
    only for real blockers, max 2 rounds.
 5. `/land-pr <pr>`: the user has decided it lands. Merges with rebase, then finishes the
-   remaining docs, comments and tests findings directly on `main`.
+   remaining small findings directly on `main`, server fixes included.
 6. `/deploy`, its own step after the PR has landed. Production runs only what is on
    `origin/main`. Never chain a deploy onto a push in one command.
 
 Work goes through a PR to `main`, with the design docs updated in the same PR
-(`/sync-designs <doc path>`). The one exception is the follow-up commit of `/land-pr`, for
-docs, comments and tests. Anything that runs on the server (`api/`, `bugreport/`, `docker/`,
-compose files, `.htaccess`) always goes through a PR, as the next deploy ships what is on `main`.
+(`/sync-designs <doc path>`). The one exception is the follow-up commit of `/land-pr`, which
+finishes a PR's small remaining findings on `main`. As the next deploy ships what is on `main`
+and no review sees that commit, a server file in it (`api/`, `bugreport/`, `docker/`, compose
+files, `.htaccess`) needs `stack.py test full` first, and a schema or config change, an app
+response or a webhook outcome still goes through a PR.
 
 When a PR or a deploy shows a gap in a skill (a missed check, a wrong step), fix the skill.
 
