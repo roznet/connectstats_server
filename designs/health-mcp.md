@@ -387,8 +387,8 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 
 **MCP, in parallel**
 7. [ ] MCP service skeleton (proof of concept in [`mcp_server/`](../mcp_server/README.md), local only; issue #1):
-   - [x] Python container in the compose stack (`docker-compose.mcp.yml` overlay), with a read-only MySQL user (`create_db_user.sh`: SELECT on `activities` and `fitsession` only)
-   - [x] `get_data_overview`, `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first trends tool, `get_training_summary`
+   - [x] Python container in the compose stack (`docker-compose.mcp.yml` overlay), with a read-only MySQL user (`create_db_user.sh`: SELECT on `activities`, `fitsession` and `activity_metrics` only)
+   - [x] `get_data_overview`, `list_activities`, `get_activity` (from `activities` + `fitsession`, time in HR zones from `activity_metrics`) and a first trends tool, `get_training_summary`
    - [x] a fixed dev token for Claude Code (hashes in `CS_MCP_TOKENS`), plus stdio for one user; no OAuth yet
    - [x] one `fitsession` format: the service only serves `fitjson` rows; older ones count as no FIT session until the account is reprocessed with `--fitsession`
    - [ ] own account reprocessed on prod, then tried in Claude Code on real data
@@ -403,7 +403,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 10. [ ] `activity_metrics` and a one-time reprocessing of stored files; then `get_activity_streams`, `get_best_efforts`, split and zone stats
    - [x] table filled at import, reprocessing script (6 Dec, local; `full` 151/151)
    - [ ] deploy, run the reprocessing on prod (see "Stats over time")
-   - [ ] MCP tools on it (`mcp_server/` reads `activities` + `fitsession` today): trends of load and training effect, climb rate, zones per period
+   - [ ] MCP tools on it (`mcp_server/` only reads `hr_zones` from it today, for one activity): trends of load and training effect, climb rate, zones per period
    - [ ] best-effort curve
 
 **Before opening to users**
@@ -436,3 +436,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-20: `activity_metrics` and the reprocessing deployed. Own account converted with `--fitsession`: 2,550 files, no error, every rewritten row compared with the old one (distance, time, HR, ascent, calories) and equal. 4.6 files/s with `--sleep-ms=100`, S3 read about 80 ms and parse about 35 ms per file. Stopped before the 2018-2019 files, some of which are damaged ([storage](storage.md)): the rest runs once the skip (PR 44) is deployed.
 - 2026-12-20: **Decision: stored files are reprocessed per user, when they enable MCP**, not for all active users ("Stats over time").
 - 2026-12-20: MCP service hardened before its first use on real data: image and packages pinned, locked-down container that never starts by itself, texts cleaned, dev tokens on localhost only.
+- 2026-12-20: First use on real data in Claude Code, compared with Strava for the same run: distance, times, HR and calories equal. Fixed after it: the end time (the session's `timestamp` held the start), time in HR zones (now from `activity_metrics`), `manual` and device `unknown` on recorded activities, pace on rides. Laps are the biggest gap left.

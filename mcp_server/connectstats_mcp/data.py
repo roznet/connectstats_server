@@ -7,6 +7,8 @@ Sources, as stored by the PHP server:
   phpFITFileAnalysis (km, km/h, enums as numbers) and carry no marker, except that `sport` is a
   number there. They are never returned: the user's account is converted first, with
   `reprocess_activity_metrics.php --fitsession` (designs/health-mcp.md).
+- `activity_metrics.hr_zones`: time in HR zones, from the file's `time_in_zone` message. Recent
+  watches write it there and not in the session.
 
 Every query is scoped by `cs_user_id`: a user can never read another user's rows.
 """
@@ -42,6 +44,9 @@ SUMMARY_FIELDS: list[tuple[str, str, float]] = [
     ("steps", "steps", 1),
 ]
 
+# Activity types (substrings) for which a pace means something. The others have their speed.
+PACE_TYPES = ("RUN", "WALK", "HIK")
+
 # Fields of the Garmin summary never returned: credentials and identifiers of the account.
 PRIVATE_SUMMARY_KEYS = {"userAccessToken", "userId"}
 
@@ -49,6 +54,7 @@ PRIVATE_SUMMARY_KEYS = {"userAccessToken", "userId"}
 FIT_SESSION_UNITS = {
     "total_distance": "m",
     "avg_speed": "m/s", "max_speed": "m/s", "enhanced_avg_speed": "m/s", "enhanced_max_speed": "m/s",
+    "avg_grade_adjusted_speed": "m/s",
     "avg_pos_vertical_speed": "m/s", "avg_neg_vertical_speed": "m/s",
     "max_pos_vertical_speed": "m/s", "max_neg_vertical_speed": "m/s", "avg_vam": "m/s",
     "total_ascent": "m", "total_descent": "m", "avg_altitude": "m", "max_altitude": "m", "min_altitude": "m",
@@ -64,7 +70,8 @@ FIT_SESSION_UNITS = {
     "max_running_cadence": "strides/min (steps/min is twice this)",
     "avg_swimming_cadence": "strokes/min", "max_swimming_cadence": "strokes/min",
     "avg_paddlesport_cadence": "strokes/min", "max_paddlesport_cadence": "strokes/min",
-    "avg_stance_time": "ms", "avg_stance_time_percent": "%", "avg_vertical_oscillation": "mm",
+    "avg_stance_time": "ms", "avg_stance_time_percent": "%", "avg_stance_time_balance": "%",
+    "avg_vertical_oscillation": "mm",
     "avg_vertical_ratio": "%", "avg_step_length": "mm",
     "enhanced_avg_respiration_rate": "breaths/min", "enhanced_max_respiration_rate": "breaths/min",
     "enhanced_min_respiration_rate": "breaths/min",
@@ -138,6 +145,10 @@ def format_pace(min_per_km: float | None) -> str | None:
     return f"{total // 60}:{total % 60:02d} /km"
 
 
+def has_pace(activity_type: str) -> bool:
+    return any(t in activity_type.upper() for t in PACE_TYPES)
+
+
 def iso_utc(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -158,11 +169,13 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             out[name] = _round(value, scale)
     pace = format_pace(s.get("averagePaceInMinutesPerKilometer"))
-    if pace and "distance_km" in out:
+    if pace and "distance_km" in out and has_pace(a.activity_type):
         out["avg_pace"] = pace
-    if s.get("deviceName"):
+    if s.get("deviceName") and s["deviceName"] != "unknown":
         out["device"] = clean_text(str(s["deviceName"]))
-    if s.get("manual"):
+    # Garmin also sends manual: true (and device "unknown") for activities a watch recorded. One
+    # that came with a file wasn't typed in by hand.
+    if s.get("manual") and a.file_id is None:
         out["manual"] = True
     if a.is_multisport_parent:
         out["multisport_parent"] = True
@@ -205,16 +218,44 @@ def is_fitjson_session(raw: Any) -> bool:
 
 
 def fit_session_view(raw: dict[str, Any]) -> dict[str, Any]:
-    """A `fitjson` session without its bookkeeping fields, with timestamps as ISO UTC. Values
-    are as in the file: a list (time_in_hr_zone...) is one field with several values."""
+    """A `fitjson` session without its bookkeeping fields, with times as ISO UTC. Values
+    are as in the file: a list (time_in_hr_zone...) is one field with several values.
+
+    The end is computed, start plus elapsed time: the session's `timestamp` should be the end,
+    but some watches write the start there.
+    """
     out: dict[str, Any] = {}
     for k, v in raw.items():
-        if k in FIT_SESSION_SKIP:
+        if k in FIT_SESSION_SKIP or k == "timestamp":
             continue
-        if k in ("timestamp", "start_time") and isinstance(v, (int, float)):
-            out["end_time_utc" if k == "timestamp" else "start_time_utc"] = iso_utc(int(v))
+        if k == "start_time" and isinstance(v, (int, float)):
+            out["start_time_utc"] = iso_utc(int(v))
+            elapsed = raw.get("total_elapsed_time")
+            if isinstance(elapsed, (int, float)):
+                out["end_time_utc"] = iso_utc(round(v + elapsed))
         else:
             out[k] = v
+    return clean(out)
+
+
+def hr_zones_view(raw: Any) -> dict[str, Any] | None:
+    """`activity_metrics.hr_zones` ({calc, bounds, seconds, ...}) as one entry per zone with its
+    bpm range. `bounds` are upper limits; the last zone has none when there is one more time than
+    bounds. Zones aren't numbered: whether the first is "zone 1" or below it depends on the watch.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("seconds"), list) or not raw["seconds"]:
+        return None
+    seconds, bounds = raw["seconds"], raw.get("bounds")
+    out = {k: v for k, v in raw.items() if k not in ("seconds", "bounds") and v is not None}
+    if isinstance(bounds, list) and len(seconds) - len(bounds) in (0, 1):
+        zones = []
+        for i, s in enumerate(seconds):
+            zone = {"above_bpm": bounds[i - 1] if i else None,
+                    "up_to_bpm": bounds[i] if i < len(bounds) else None, "seconds": s}
+            zones.append({k: v for k, v in zone.items() if v is not None or k == "seconds"})
+        out["zones"] = zones
+    else:  # no way to tell which range each time belongs to: give both as stored
+        out["seconds"], out["bounds"] = seconds, bounds
     return clean(out)
 
 
@@ -334,6 +375,17 @@ class ActivityStore:
         except (TypeError, ValueError):
             return None
         return raw if is_fitjson_session(raw) else None
+
+    def hr_zones(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:
+        """Time in HR zones of the file's first session, the one `fit_session` returns."""
+        if file_id is None:
+            return None
+        rows = self.db.query("SELECT hr_zones FROM activity_metrics WHERE cs_user_id = %s AND file_id = %s "
+                             "AND session_index = 0", [cs_user_id, file_id])
+        try:
+            return hr_zones_view(json.loads(rows[0]["hr_zones"])) if rows and rows[0].get("hr_zones") else None
+        except (TypeError, ValueError):
+            return None
 
 
 def public_summary(summary: dict[str, Any]) -> dict[str, Any]:

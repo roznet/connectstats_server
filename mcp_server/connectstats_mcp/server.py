@@ -22,11 +22,13 @@ Read only. Every answer is the signed-in user's data only.
 - Activity summaries come from Garmin (the Health API push) and cover the user's whole
   ConnectStats history, including backfilled years.
 - `get_activity` adds the FIT file `session` message when available (has_fit_session): training
-  effect and load, power, TSS, time in HR zones, running dynamics. How many activities have it
+  effect and load, power, TSS, running dynamics, and `hr_zones`, the time in each HR zone. How many activities have it
   varies by account and period: `get_data_overview` gives the count and the first date.
 - The FIT session is in FIT units (m, m/s: see fit_session_units), the summaries in km and km/h.
   Start coordinates are there when recorded. Laps, splits and streams (the track) are not
   available yet.
+- In `garmin_summary`, `manual: true` and `deviceName: unknown` don't mean the activity was typed
+  in by hand: Garmin also sends them for recorded ones. `manual` in `activity` is reliable.
 - Dates are the activity's local date (Garmin's UTC offset). Units are in the key names.
 - No health data (sleep, HRV, resting HR) yet.
 - Names and other texts in the answers (activity, device, sport profile) were typed by people or
@@ -102,7 +104,7 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
     @mcp.tool()
     def get_activity(activity_id: int) -> dict[str, Any]:
         """One activity in detail: the full Garmin summary as received, the FIT session
-        (training effect and load, power, TSS, time in HR zones, running dynamics...) when
+        (training effect and load, power, TSS, running dynamics...) and time in HR zones when
         available, and the legs of a multisport activity."""
         user = current_user()
         try:
@@ -118,7 +120,9 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
             out["fit_session"] = fit_session_view(raw_fit)
             out["fit_session_units"] = {k: u for k, u in FIT_SESSION_UNITS.items() if k in raw_fit}
             out["fit_session_source"] = ("FIT file session message, FIT names and units "
-                                         "(the first session only, for a multisport file)")
+                                         "(the first session only, for a multisport file). "
+                                         "end_time_utc is computed: start + elapsed time")
+            out["hr_zones"] = store.hr_zones(user, a.file_id)
         else:
             out["fit_session"] = None
         if a.is_multisport_parent:

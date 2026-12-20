@@ -69,5 +69,9 @@ class SQLiteDatabase:
                 summaryId TEXT, parent_activity_id INTEGER
             );
             CREATE TABLE fitsession (file_id INTEGER PRIMARY KEY, cs_user_id INTEGER, json TEXT);
+            CREATE TABLE activity_metrics (
+                file_id INTEGER, session_index INTEGER, cs_user_id INTEGER, hr_zones TEXT,
+                PRIMARY KEY (file_id, session_index)
+            );
             """
         )
