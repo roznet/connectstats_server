@@ -7,7 +7,7 @@ from mcp import Client
 
 from connectstats_mcp.server import build_server
 
-from conftest import OLD_FIT_SESSION, stored
+from conftest import FIT_SESSION, OLD_FIT_SESSION, stored
 
 pytestmark = pytest.mark.anyio
 
@@ -105,6 +105,22 @@ async def test_multisport_parent_lists_its_legs(store, db):
     assert out["activity"]["multisport_parent"] is True
     assert [leg["type"] for leg in out["legs"]] == ["INDOOR_ROWING", "TRANSITION", "STRENGTH_TRAINING"]
     assert out["fit_session"] is None
+
+
+async def test_legs_say_which_have_a_fit_session(store, db):
+    parent = db.query("SELECT activity_id FROM activities WHERE summaryId = '4018666911'")[0]["activity_id"]
+    leg = db.query("SELECT activity_id FROM activities WHERE parent_activity_id = %s ORDER BY startTimeInSeconds", [parent])[0]
+    db.execute("UPDATE activities SET file_id = 502 WHERE activity_id = %s", [leg["activity_id"]])
+    db.execute("INSERT INTO fitsession (file_id, cs_user_id, json) VALUES (%s, %s, %s)", [502, 1, stored(FIT_SESSION)])
+    out = await call(store, "get_activity", {"activity_id": parent})
+    assert [x["has_fit_session"] for x in out["legs"]] == [True, False, False]
+
+
+async def test_malformed_summary_does_not_fail_the_tool(store, db):
+    ride = db.query("SELECT activity_id FROM activities WHERE summaryId = '3625596416'")[0]["activity_id"]
+    db.execute("UPDATE activities SET json = %s WHERE activity_id = %s", ['{"activityType": "CYC', ride])
+    out = await call(store, "get_activity", {"activity_id": ride})
+    assert out["activity"]["type"] == "UNKNOWN" and out["fit_session"]["sport"] == "cycling"
 
 
 async def test_cannot_read_another_users_activity(store, db):

@@ -31,6 +31,9 @@ read nothing else, and never calls Garmin.
   per session; the tools don't read it yet. Laps, splits and streams are a later step.
 - `fitsession` has no `cs_user_id` index (2.4 M rows on prod): look it up by `file_id` or
   through a join from `activities`, never `WHERE cs_user_id = ...` alone (72 s on prod).
+- Known limit: the overview, list and summary tools read all the user's rows in the date range,
+  JSON included, and filter in Python. Fine for a few users; move the sport filter and the paging
+  into SQL before opening it to more.
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
 
 ## Auth
