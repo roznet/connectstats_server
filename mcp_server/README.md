@@ -18,7 +18,9 @@ read nothing else, and never calls Garmin.
 | `get_training_summary(period, start_date, end_date, sport, by_type)` | Totals per week / month / year, by type | computed from Garmin summaries |
 
 - Dates are the activity's **local** date (Garmin's `startTimeOffsetInSeconds`). `sport` is a
-  substring of Garmin's `activityType` (`RUNNING` matches `TRAIL_RUNNING`).
+  substring of Garmin's `activityType` (`RUNNING` matches `TRAIL_RUNNING`). The default
+  `end_date` of a training summary is today in UTC: far east of it, give the date to include
+  an activity of the local morning.
 - Training summaries: speed and pace are total distance over total time (never a mean of
   paces), HR is time-weighted, multisport parents are skipped (their legs carry the numbers),
   and an average over no activity is left out rather than shown as 0. `n_with_*` says how many
@@ -33,7 +35,8 @@ read nothing else, and never calls Garmin.
   through a join from `activities`, never `WHERE cs_user_id = ...` alone (72 s on prod).
 - Known limit: the overview, list and summary tools read all the user's rows in the date range,
   JSON included, and filter in Python. Fine for a few users; move the sport filter and the paging
-  into SQL before opening it to more.
+  into SQL before opening it to more. The overview also reads every FIT session of the user, to
+  tell the two formats apart.
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
 
 ## Auth
@@ -84,7 +87,8 @@ claude mcp add --transport http connectstats http://localhost:8090/mcp --header 
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
 `test.py full` does it), and again on a new database. It grants SELECT on `activities` and
-`fitsession` only.
+`fitsession` only. The user can connect from any host (`'%'`), which relies on `db` being
+reachable only from the compose network: never publish its port on a server.
 
 On the droplet, without opening a port, stdio over SSH works the same way. `--no-deps` matters
 there: without it compose may recreate `db` to start the service's dependencies.
