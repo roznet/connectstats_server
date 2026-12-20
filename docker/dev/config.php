@@ -39,6 +39,8 @@ $api_config = array(
     // Garmin activity backfill, mocked (docker/dev/mock/garmin/backfill.php); paced 2 s apart for the tests
     'url_oauth2_backfill_activities' => 'http://app/mock/garmin/backfill.php',
     'backfill_pace_seconds' => 2,
+    // Health backfill, same mock: the type's name is appended
+    'url_oauth2_backfill_health' => 'http://app/mock/garmin/backfill.php?type=',
 
     'tmp' => '/var/www/tmp',
     'log' => '/var/www/log',

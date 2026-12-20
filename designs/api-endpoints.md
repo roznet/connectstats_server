@@ -333,6 +333,10 @@ Called when a user revokes app access.
 
 ---
 
+### Health Callback
+
+`POST /api/garmin/health` (or `/api/garmin/health/<key>`), Garmin health push for every stored type. Body `{"<type>": [{userId, ...}]}`. Empty answer: 200 stored or dropped (user without the health flag, type not stored), 400 not a JSON object, 403 bad webhook key, 503 database failure. See garmin-integration.md. Nothing in the app API changes yet.
+
 ## Status Endpoints
 
 ### API Status

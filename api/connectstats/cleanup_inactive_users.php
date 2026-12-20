@@ -44,7 +44,8 @@
  * This script will:
  *   1. Find users who haven't used the app in N days and still have data
  *   2. Delete their FIT files from S3 and their assets rows
- *   3. Delete their activities, weather, fitfiles, fitsession, activity_metrics records
+ *   3. Delete their activities, weather, fitfiles, fitsession, activity_metrics records,
+ *      and their health data (health_summaries, health_daily), turning their health flag off
  *   4. Optionally do the same for orphaned records (NULL cs_user_id)
  *   5. Optionally delete assets left behind by earlier cleanups
  *   6. Run OPTIMIZE TABLE to reclaim disk space
@@ -103,6 +104,9 @@ $data_tables = ['activities', 'weather', 'fitfiles', 'fitsession'];
 if ($process->sql->table_exists('activity_metrics')) {
     $data_tables[] = 'activity_metrics';
 }
+// Health data comes with schema v14. Deleted through Health::disable_users(), which also turns
+// the flag off and takes the settings rows' lock against a push in flight.
+$health_tables = $process->sql->table_exists('health_settings') ? ['health_summaries', 'health_daily'] : [];
 
 $start_time = microtime(true);
 
@@ -198,6 +202,21 @@ function delete_user_data($process, $user_condition, &$deleted_counts) {
     }
 }
 
+/** Health data and flag of these users (health rows always have a cs_user_id) */
+function delete_user_health($process, array $cs_user_ids, &$deleted_counts) {
+    global $health_tables;
+    if (empty($health_tables) || empty($cs_user_ids)) {
+        return;
+    }
+    $deleted = $process->health()->disable_users($cs_user_ids);
+    if ($deleted === false) {
+        log_msg("ERROR: deleting health data failed, will be retried on the next run");
+        return;
+    }
+    $deleted_counts['health_summaries'] += $deleted['summaries'];
+    $deleted_counts['health_daily'] += $deleted['daily'];
+}
+
 log_msg("=== Inactive User Cleanup ===");
 log_msg("Inactive threshold: $inactive_days days");
 log_msg("Batch size: $batch_size users");
@@ -208,7 +227,7 @@ log_msg("Orphan assets: " . ($orphan_assets ? "YES (limit $orphan_limit)" : 'NO'
 log_msg("Skip inactive users: " . ($skip_inactive ? 'YES' : 'NO'));
 echo "\n";
 
-$tables = array_merge($data_tables, ['assets']);
+$tables = array_merge($data_tables, $health_tables, ['assets']);
 $before_sizes = table_sizes($process, $tables);
 
 $inactive_users = [];
@@ -236,6 +255,15 @@ if (!$skip_inactive) {
             $users_with_data[$row['cs_user_id']] = true;
         }
     }
+    if (!empty($health_tables)) {
+        $queries = ['SELECT DISTINCT cs_user_id FROM health_summaries', 'SELECT DISTINCT cs_user_id FROM health_daily',
+                    'SELECT cs_user_id FROM health_settings WHERE enabled = 1'];
+        foreach ($queries as $query) {
+            foreach ($process->sql->query_as_array($query) as $row) {
+                $users_with_data[$row['cs_user_id']] = true;
+            }
+        }
+    }
     $inactive_users = array_values(array_filter($inactive_users, function($u) use ($users_with_data) {
         return isset($users_with_data[$u['cs_user_id']]);
     }));
@@ -246,7 +274,7 @@ if (!$skip_inactive) {
 if ($total_inactive > 0) {
     $user_ids_str = implode(',', array_map(function($u) { return intval($u['cs_user_id']); }, $inactive_users));
     log_msg("Data to delete from inactive users:");
-    foreach ($data_tables as $table) {
+    foreach (array_merge($data_tables, $health_tables) as $table) {
         $row = $process->sql->query_first_row("SELECT COUNT(*) AS cnt FROM `$table` WHERE cs_user_id IN ($user_ids_str)");
         log_msg("  - $table: " . number_format($row['cnt'] ?? 0));
     }
@@ -276,13 +304,14 @@ if ($dry_run) {
 }
 
 $processed = 0;
-$deleted_counts = array_fill_keys(array_merge($data_tables, ['assets', 's3_files']), 0);
+$deleted_counts = array_fill_keys(array_merge($data_tables, $health_tables, ['assets', 's3_files']), 0);
 
 log_msg("Starting deletion in batches of $batch_size...");
 
 foreach (array_chunk($inactive_users, $batch_size) as $batch_num => $batch) {
     $user_ids_str = implode(',', array_map(function($u) { return intval($u['cs_user_id']); }, $batch));
     delete_user_data($process, "IN ($user_ids_str)", $deleted_counts);
+    delete_user_health($process, array_column($batch, 'cs_user_id'), $deleted_counts);
 
     $processed += count($batch);
     if ($verbose || $batch_num % 10 == 0) {
@@ -325,7 +354,7 @@ if ($orphan_assets) {
 
 echo "\n";
 log_msg("=== Deletion Summary ===");
-foreach (array_merge($data_tables, ['assets']) as $table) {
+foreach (array_merge($data_tables, $health_tables, ['assets']) as $table) {
     log_msg("Deleted $table: " . number_format($deleted_counts[$table]));
 }
 log_msg("Deleted S3 files: " . number_format($deleted_counts['s3_files']));
