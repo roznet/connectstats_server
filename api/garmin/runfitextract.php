@@ -64,17 +64,24 @@ if( isset( $argv[1] ) ){
                 try {
                     // fitjson (FitFileParser); phpFITFileAnalysis is kept one release for rollback
                     $doc = $process->fit_activity_summary( $data );
+                    // fitjson reads a damaged file as far as it can and doesn't say so (2.1.2)
+                    $missing = GarminProcess::fit_missing_bytes( $data );
+                    if( $missing > 0 ){
+                        $process->log( 'ERROR', 'damaged fit file for id %d: %d bytes missing, its values may be partial', $file_id, $missing );
+                    }
                     $sessions = $doc['messages']['session'] ?? [];
                     if( count( $sessions ) > 0 ){
                         // multisport files have one session per leg: the first one, as before
                         $process->fit_extract( $file_id, [ 'session' => $sessions[0] ] );
+                        // One row per session for stats over time (designs/health-mcp.md)
+                        $saved = $process->save_activity_metrics( $file_id, $doc );
+                        if( $saved === false ){
+                            $process->log( 'ERROR', 'activity_metrics not saved for id %d', $file_id );
+                        }
                     }else{
+                        // Nothing saved, in either table: saving no session would delete the rows
+                        // an intact copy of the file gave before
                         $process->log( 'INFO', 'no session in fit file for id %d', $file_id );
-                    }
-                    // One row per session for stats over time (designs/health-mcp.md)
-                    $saved = $process->save_activity_metrics( $file_id, $doc );
-                    if( $saved === false ){
-                        $process->log( 'ERROR', 'activity_metrics not saved for id %d', $file_id );
                     }
                 }catch(\Throwable $e ){ // Throwable: PHP 8 TypeErrors are Errors, not Exceptions
                     $process->log( "ERROR", "can't process fit file for id %d. Error: %s", $file_id, $e->getMessage() );
