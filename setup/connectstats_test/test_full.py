@@ -325,13 +325,19 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
             _db_execute(config, "UPDATE assets SET path = NULL, data = %s WHERE asset_id = %s", (damaged, asset_id))
             ran = _run_php(script, ["--execute", "--force", "--fitsession", "--verbose", f"--user={cs_user_id}"],
                            connectstats_dir, verbose=suite.verbose)
+            reprocessed = _metrics_rows(config, file_id)
+            # The import does read it, and finds no session
+            extracted = _run_php("runfitextract.php", [str(file_id)], os.path.join(api_dir, "garmin"), verbose=suite.verbose)
         finally:
             _db_execute(config, "UPDATE assets SET path = %s, data = %s WHERE asset_id = %s", (path, data, asset_id))
         after = json.loads(_db_query(config, "SELECT json FROM fitsession WHERE file_id = %s", (file_id,))[0][0])
         again = _metrics_rows(config, file_id)
         suite.start_test("reprocess leaves a damaged file alone")
-        suite.check(ran and again == rows and after == session, "reprocess leaves a damaged file alone",
-                    f"ran={ran}, {len(again)} rows, fitsession unchanged={after == session}")
+        suite.check(ran and reprocessed == rows and after == session, "reprocess leaves a damaged file alone",
+                    f"ran={ran}, {len(reprocessed)} rows, fitsession unchanged={after == session}")
+        suite.start_test("import of a file without a session keeps the rows saved before")
+        suite.check(extracted and again == rows and after == session, "import of a file without a session keeps the rows saved before",
+                    f"ran={extracted}, {len(again)} rows, fitsession unchanged={after == session}")
     finally:
         _db_execute(config, "DELETE FROM activities WHERE summaryId = 'metrics-test'")
 
