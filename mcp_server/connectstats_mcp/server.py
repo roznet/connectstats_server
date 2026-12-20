@@ -119,7 +119,9 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
         else:
             out["fit_session"] = None
         if a.is_multisport_parent:
-            out["legs"] = [activity_brief(c, False) for c in store.children(user, a.activity_id)]
+            legs = store.children(user, a.activity_id)
+            fit_ids = store.fit_session_file_ids(user, [leg.file_id for leg in legs])
+            out["legs"] = [activity_brief(leg, leg.file_id in fit_ids) for leg in legs]
         return out
 
     @mcp.tool()

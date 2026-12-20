@@ -167,6 +167,15 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
     return out
 
 
+def decode_summary(value: str | None) -> dict[str, Any]:
+    """The Garmin summary of a row, {} when missing or malformed: one bad row can't fail a tool."""
+    try:
+        summary = json.loads(value) if value else {}
+    except (TypeError, ValueError):
+        return {}
+    return summary if isinstance(summary, dict) else {}
+
+
 def is_fitjson_session(raw: Any) -> bool:
     """True for a session written by `fitjson`, False for phpFITFileAnalysis's format, where
     `sport` is a number (or a list of them, for a multisport file)."""
@@ -214,10 +223,7 @@ class ActivityStore:
                 if summary_id in seen:
                     continue
                 seen.add(summary_id)
-            try:
-                summary = json.loads(row["json"]) if row.get("json") else {}
-            except (TypeError, ValueError):
-                summary = {}
+            summary = decode_summary(row.get("json"))
             start = row.get("startTimeInSeconds") or summary.get("startTimeInSeconds")
             if start is None:
                 continue
@@ -252,7 +258,7 @@ class ActivityStore:
         if not rows:
             raise NotFound(f"No activity {activity_id} for this account")
         row = rows[0]
-        summary = json.loads(row["json"]) if row.get("json") else {}
+        summary = decode_summary(row.get("json"))
         return Activity(
             activity_id=int(row["activity_id"]),
             summary=summary,
@@ -266,7 +272,7 @@ class ActivityStore:
             "SELECT activity_id, file_id, parent_activity_id, startTimeInSeconds, json FROM activities "
             "WHERE cs_user_id = %s AND parent_activity_id = %s ORDER BY startTimeInSeconds",
             [cs_user_id, activity_id])
-        return [Activity(int(r["activity_id"]), json.loads(r["json"]) if r.get("json") else {},
+        return [Activity(int(r["activity_id"]), decode_summary(r.get("json")),
                          int(r["file_id"]) if r.get("file_id") is not None else None,
                          int(r["parent_activity_id"]), int(r["startTimeInSeconds"] or 0)) for r in rows]
 
