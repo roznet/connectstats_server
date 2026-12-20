@@ -98,6 +98,28 @@ Location: `api/shared.php` - `process()` method
    - Store full JSON for future reference
    - Link to FIT file if `startTimeInSeconds` matches
 
+### Manually updated activities
+
+Garmin sends `manuallyUpdatedActivities` after an edit in Garmin Connect, and also without any
+edit: in a sample of December 2026, 85% of Fenix 9 runs got one about a minute after the
+original push, for every Fenix 9 user (14 to 33% of activities from other devices). The update is
+the whole summary again, with `manual: true`, but it never knows what recorded the activity: no
+`steps`, no `isWebUpload`, and `deviceName` is `unknown`.
+
+`keep_recorded_fields()` keeps those three from the stored summary and takes everything else from
+the update. It keeps nothing more: a field missing from the update can be meant (the run cadence of
+a run changed to a ride). `manual: true` stays, so it means "sent as an update", not "typed in by
+hand": an activity with a FIT file was recorded.
+
+Rows stored before this fix have lost the three fields. The FIT file's push (`fitfiles.json`) still
+has `deviceName`; steps are about twice the FIT session's `total_strides`.
+
+Known gaps, not handled:
+- The unique key is `summaryId` + `startTimeInSeconds`, so an update that changes the start time
+  (1.7% of updates in the sample) adds a second row instead of updating the first.
+- Pushes are processed in parallel: when the original is processed after its update (about 1% in
+  the sample), it overwrites the edits.
+
 ## Activity Files Webhook
 
 ### Trigger
