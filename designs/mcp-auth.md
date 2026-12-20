@@ -112,7 +112,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 **AI-specific**
 - Activity names come from outside and could contain instructions for the model. Return them as data in named fields, never mixed into our own text, and say so in the server's instructions.
 - A manipulated model can still only read what the connection allows: no write tool, no tool that fetches a URL, no user ID as a parameter.
-- Location is sensitive: start coordinates show where someone lives. Leave them out by default; a separate scope if a tool needs them.
+- Locations are part of `activities:read`: users see their own coordinates and tracks. They show where someone lives, and they go to the client's AI provider, so the consent page says so in words.
 
 **Seeing and stopping**
 - Log sign-ins, refusals, refreshes, revocations and each tool call (connection, tool, size, time). Never tokens, codes, query strings of sign-in URLs, or answers. Kept 90 days, like ended connections.
@@ -130,7 +130,6 @@ Left to us:
 - [x] `http` refuses to start with `CS_MCP_TOKENS` unless its public URL is `localhost`, with a test (still the only way to sign in over HTTP)
 - [x] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py`, with a test that a token for another address is refused
 - [ ] Refusing a request whose `resource` is missing or not ours
-- [x] Coordinates out of every answer
 - [ ] Storage, single use, rotation, reuse detection, consent page, rate limits
 
 The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `designs/mcp-oauth.md`) solves rotation, reuse and consent for the FlyFun connectors. It's tied to their users and database: take its rules and test cases, not the package.
@@ -146,7 +145,7 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 7. [ ] Use it ourselves until we're happy with it, from claude.ai, Claude Code and Antigravity, and read the logs
 8. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
    - the two accounts tested against each other on the real service: lists, an activity by its ID, totals, health
-   - they agree in writing to what is shared, and that it goes to Google through Antigravity. Activities only at first
+   - they agree in writing to what is shared, locations included, and that it goes to Google through Antigravity. Activities only at first
    - they know how the sign-in works and that nobody will ever ask them for the code
    - disconnecting them by command tried on our own account, and deleting their connections on request
    - their account converted (`reprocess_activity_metrics.php --fitsession`)
