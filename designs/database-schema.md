@@ -91,6 +91,8 @@ CREATE TABLE activities (
 );
 ```
 
+Production has indexes on `cs_user_id`, `startTimeInSeconds` and `summaryId`, created by hand (`ensure_schema()` doesn't manage indexes, so a new database lacks them).
+
 ### fitfiles
 
 Stores FIT file metadata.
@@ -111,6 +113,8 @@ CREATE TABLE fitfiles (
     created_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 ```
+
+Production has indexes on `startTimeInSeconds` and `summaryId`, created by hand. None on `cs_user_id`: reach a user's files through `activities`.
 
 ### assets
 

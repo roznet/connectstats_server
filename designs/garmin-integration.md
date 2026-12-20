@@ -300,6 +300,21 @@ Failed webhook processing:
    ```bash
    php runactivities.php {cache_id}
    ```
+   or all the failed ones together, from `api/garmin` (lists them without `--execute`):
+   ```bash
+   php replay_failed_pushes.php --execute
+   ```
+
+A failed push keeps `processed_ts` NULL in its cache table. The weekly maintenance deletes cache
+rows after 14 days, failed ones included, so replay before that. The script is a manual tool, to
+run after fixing what made the pushes fail, not a scheduled job. It skips a push if one of its
+rows was updated since; any update counts (file link, multisport parent), so check the skipped
+ones and use `--include-newer` if nothing newer came from Garmin. Garmin's callback URLs expire,
+so the files of old pushes may not download: a backfill makes Garmin send them again.
+
+`sql_helper` returns values as stored. Until December 2026 it ran `stripslashes()` on everything
+it read: a push with a `"` in any text (an activity name) couldn't be decoded and was lost, and
+accents were stored as `u00e9`. Rows written before then keep those names.
 
 ## Testing Without Garmin
 
