@@ -40,7 +40,7 @@ Claude identifies itself with a *client ID metadata document* (CIMD): the `clien
 1. `GET /authorize`: check client, redirect, `resource` (must be ours), PKCE and scopes. A bad client or redirect gets an error page, never a redirect.
 2. **Our consent page, before Garmin**: which client, where it redirects, what it will be able to read. Activities and health are separate, health not ticked. Nothing is stored in the browser before the user approves.
 3. Approve: a random state, single use, 10 minutes, tied to this browser by a `__Host-` cookie (Secure, HttpOnly, SameSite=Lax). Then Garmin's login, with our own PKCE.
-4. Garmin returns: check state and cookie. **PHP exchanges the code**, as it holds the Garmin client secret and the token lock. The Python service only gets a `cs_user_id`.
+4. Garmin returns: check state and cookie. **PHP exchanges the code**, as it holds the Garmin client secret and the token lock. The Python service only gets a `cs_user_id`, as the direct answer to its own server-to-server call: nothing about the user passes through the browser.
 5. Not a known user, or not on the allow-list: refused, with the same answer in both cases.
 6. One-time code to Claude, with `iss` (RFC 9207). Claude exchanges it for an access token and a refresh token.
 
@@ -72,6 +72,7 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 
 - Codes and tokens: 32 random bytes, only their SHA-256 is stored. A prefix (`csmcp_`) so that secret scanners recognise a leaked one.
 - Using a code or refresh token is one conditional `UPDATE`, so two parallel requests can't both win.
+- A refresh that fails for good always answers `invalid_grant`, and a dead access token 401 with the metadata address: Claude then asks the user to connect again instead of retrying.
 - Revoked when: the user disconnects, Garmin deregisters the user, the account is cleaned up, or we run a command (one connection, one user, or everything).
 - An email or app notice for each new connection, and a list to disconnect from, before other users get access.
 
@@ -83,9 +84,9 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 | `mcp_connections` | `cs_user_id`, client, scopes, created, last used, expires, revoked and why |
 | `mcp_tokens` | Hash, kind (code, access, refresh), connection, scopes, resource, expiry, used |
 
-All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). Expired rows are deleted daily.
+All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily job in the worker deletes sign-ins a day after they expire, and tokens only with their connection: reuse detection needs the old refresh hashes as long as the connection lives. Ended connections are kept 90 days, to investigate an incident.
 
-Two MySQL users: the current one reads activity data and nothing else. A second one writes these three tables and reads nothing else. Neither sees `tokens` or `garmin_oauth2`.
+Two MySQL users: the current one reads activity data and nothing else. A second one reads and writes these three tables and nothing else. Each request uses both, one after the other: the second checks the token and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
 
 ## Protecting the service
 
@@ -114,12 +115,13 @@ Two MySQL users: the current one reads activity data and nothing else. A second 
 
 ## What the MCP SDK does, and what we add
 
-Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (currently off: `validate_token_resource=False`, must be on). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
+Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (off today, see below). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
 
 Left to us:
 - [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. Claude needs the first two to use its published identity: serve our own metadata
 - [ ] `iss` in the redirects
 - [ ] Any port for the loopback redirects (the SDK compares exactly)
+- [ ] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py` (both `False` today), with a test that a token for another address is refused
 - [ ] Refusing a request whose `resource` is missing or not ours
 - [ ] Start and end coordinates out of `get_activity` by default (today it returns them, from the Garmin summary and the FIT session)
 - [ ] Storage, single use, rotation, reuse detection, consent page, rate limits
