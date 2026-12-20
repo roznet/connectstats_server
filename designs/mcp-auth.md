@@ -1,0 +1,143 @@
+# MCP Authentication and Security
+
+> Design, not built (issue #5). How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. The rest is the proposal to review before coding.
+
+The data is health and location data, and the address is public. Rule for every choice here: **closed by default, and the smallest thing that works for Claude**. Anything broader has to be argued for.
+
+## Who signs in, and how
+
+| Access | For | Authentication |
+|---|---|---|
+| stdio over SSH | Us, from Claude Code | SSH access to the server. No port opened |
+| Public HTTPS | claude.ai (web, desktop, mobile), Claude Code | OAuth 2.1, Garmin login |
+| Fixed token (`CS_MCP_TOKENS`) | Local development only | **Not accepted on the public address** |
+
+The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code signs in with OAuth too, so the public service doesn't need them: it must refuse to start when `CS_MCP_TOKENS` is set.
+
+## Address
+
+- MCP endpoint and OAuth `resource`: `https://mcp.connectstats.app/mcp`. Issuer: `https://mcp.connectstats.app`.
+- One service, so no app level as in `mcp.flyfun.aero/weather`. `/mcp` still leaves room for another path later.
+- Its own host, so nothing is shared with the app's API under `connectstats.app/prod`: no cookies, no paths.
+- Tokens and connectors are bound to this address. Changing it means everyone reconnects.
+
+## Clients: only Claude, no registration
+
+Claude identifies itself with a *client ID metadata document* (CIMD): the `client_id` is a URL Anthropic publishes. Checked 2026-12-20:
+
+| Client | `client_id` | Redirect |
+|---|---|---|
+| claude.ai, desktop, mobile | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` |
+| Claude Code | `https://claude.ai/oauth/claude-code-client-metadata` | `http://localhost/callback`, `http://127.0.0.1/callback`, any port |
+
+- **These two are written in our code, with their redirects. Any other `client_id` is refused.** No registration endpoint (dynamic registration is open to anyone, and deprecated in the 2026-07-28 spec), no clients table, and we never fetch a URL a caller gave us (no SSRF).
+- If Anthropic changes a document, logins fail closed until we update the code. A scheduled check can compare them and warn.
+- Redirects match exactly. The only exception is the port, and only for Claude Code's two loopback addresses (RFC 8252).
+- Both are public clients: no secret. PKCE (S256, required) protects the code. Nothing stops another program from using Claude Code's `client_id`, but its code can only go to the computer of the person who approved.
+
+## Sign-in flow
+
+1. `GET /authorize`: check client, redirect, `resource` (must be ours), PKCE and scopes. A bad client or redirect gets an error page, never a redirect.
+2. **Our consent page, before Garmin**: which client, where it redirects, what it will be able to read. Activities and health are separate, health not ticked. Nothing is stored in the browser before the user approves.
+3. Approve: a random state, single use, 10 minutes, tied to this browser by a `__Host-` cookie (Secure, HttpOnly, SameSite=Lax). Then Garmin's login, with our own PKCE.
+4. Garmin returns: check state and cookie. **PHP exchanges the code**, as it holds the Garmin client secret and the token lock. The Python service only gets a `cs_user_id`.
+5. Not a known user, or not on the allow-list: refused, with the same answer in both cases.
+6. One-time code to Claude, with `iss` (RFC 9207). Claude exchanges it for an access token and a refresh token.
+
+There is no "remember me": every new connection goes through consent and Garmin.
+
+### Garmin side
+
+- **The new Garmin tokens must be saved, not thrown away.** We treat the latest grant as the one that works (`GarminOAuth2::store()`). If a second login invalidates the first, dropping the new tokens would stop the user's downloads. Save them as an app login does, permissions included. Never call DELETE `/user/registration` on this path.
+- The PHP endpoint is a new one. `user_register_oauth2.php` creates users and app tokens, and this path must do neither. It's reachable only from the MCP container: its own secret, and Caddy refuses its path from outside (Caddy forwards all of `/prod/*` today).
+- To check on our own account before building:
+  - [ ] Garmin accepts a second redirect address for our client
+  - [ ] whether a second login invalidates the existing tokens
+  - [ ] what happens for a Garmin user without a ConnectStats account: Garmin may consider them connected and push their data
+
+## Connections, permissions and tokens
+
+Scopes: `activities:read` and `health:read`. All read only, no scope that covers everything.
+
+- Permissions belong to the **connection** (one user, one client, one approval). A token can only have the same or fewer.
+- Each tool declares the scope it needs, and a tool without one fails at start-up. Enforced on the server for every call; hiding a tool isn't enough.
+- `health:read` also needs the user's health flag (`health_settings`). More access later means a new approval.
+
+| | Lifetime | Rules |
+|---|---|---|
+| Authorization code | 60 s | Single use. Used twice: the connection is revoked |
+| Access token | 1 hour | Bound to our `resource`, looked up at every call, so revoking is immediate |
+| Refresh token | 30 days unused | Replaced at every use. An old one used again: the connection is revoked, except within 60 s (a retry, only refused) |
+| Connection | 180 days | Then sign in again |
+
+- Codes and tokens: 32 random bytes, only their SHA-256 is stored. A prefix (`csmcp_`) so that secret scanners recognise a leaked one.
+- Using a code or refresh token is one conditional `UPDATE`, so two parallel requests can't both win.
+- Revoked when: the user disconnects, Garmin deregisters the user, the account is cleaned up, or we run a command (one connection, one user, or everything).
+- An email or app notice for each new connection, and a list to disconnect from, before other users get access.
+
+### Tables (created with the feature, not before)
+
+| Table | Holds |
+|---|---|
+| `mcp_logins` | Sign-ins in progress: state, client, PKCE, scopes, browser binding, expiry |
+| `mcp_connections` | `cs_user_id`, client, scopes, created, last used, expires, revoked and why |
+| `mcp_tokens` | Hash, kind (code, access, refresh), connection, scopes, resource, expiry, used |
+
+All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). Expired rows are deleted daily.
+
+Two MySQL users: the current one reads activity data and nothing else. A second one writes these three tables and reads nothing else. Neither sees `tokens` or `garmin_oauth2`.
+
+## Protecting the service
+
+**Network and container**
+- Caddy has a separate host for it and forwards only the paths it needs. No port published on the host.
+- Its own Docker networks: it reaches `db` and the one PHP endpoint, not the internet.
+- Not root, read-only filesystem, all capabilities dropped, `no-new-privileges`, memory and process limits.
+- Base image pinned by digest, Python packages pinned with hashes, vulnerability alerts on.
+- While it's only us: `/mcp` and `/token` accept only Anthropic's published addresses (connectors: `160.79.104.0/21`, `153.61.216.0/21`). An extra barrier, never the only one, and Claude Code then uses SSH.
+
+**Requests**
+- Rate limits per address, per connection and per user, with a stricter one on sign-in. Limits on body size, result size, query time and parallel calls.
+- `Host` and `Origin` checked. No CORS on `/authorize`, the consent page or Garmin's return.
+- Consent page: no scripts, `frame-ancestors 'none'`, CSRF token, `Referrer-Policy: no-referrer`, everything escaped.
+- Errors say nothing about which users or activities exist.
+
+**AI-specific**
+- Activity names come from outside and could contain instructions for the model. Return them as data in named fields, never mixed into our own text, and say so in the server's instructions.
+- A manipulated Claude can still only read what the connection allows: no write tool, no tool that fetches a URL, no user ID as a parameter.
+- Location is sensitive: start coordinates show where someone lives. Leave them out by default; a separate scope if a tool needs them.
+
+**Seeing and stopping**
+- Log sign-ins, refusals, refreshes, revocations and each tool call (connection, tool, size, time). Never tokens, codes, query strings of sign-in URLs, or answers.
+- Alert on a reused refresh token or code, many refusals, or unusual volume from one connection.
+- One switch turns the public service off without touching the app, plus a command that revokes everything. Try both before launch.
+
+## What the MCP SDK does, and what we add
+
+Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (currently off: `validate_token_resource=False`, must be on). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
+
+Left to us:
+- [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. Claude needs the first two to use its published identity: serve our own metadata
+- [ ] `iss` in the redirects
+- [ ] Any port for the loopback redirects (the SDK compares exactly)
+- [ ] Refusing a request whose `resource` is missing or not ours
+- [ ] Start and end coordinates out of `get_activity` by default (today it returns them, from the Garmin summary and the FIT session)
+- [ ] Storage, single use, rotation, reuse detection, consent page, rate limits
+
+`flyfun-common` (`designs/mcp-oauth.md`) solves rotation, reuse and consent for the FlyFun connectors. It's tied to their users and database: take its rules and test cases, not the package.
+
+## Order
+
+1. [ ] SSH on our own account (issue #2): no public address yet
+2. [ ] The three Garmin checks above
+3. [ ] Build, on the local stack with the Garmin mock
+4. [ ] Tests for every refusal, not only for the sign-in that works: wrong client, redirect, `resource`, PKCE, state, browser; code and refresh token reused, also in parallel; expired; revoked; missing scope; another user's activity; unknown user; fixed token on the public address
+5. [ ] Security review by an agent that didn't write it, then fix
+6. [ ] DNS and Caddy, with an allow-list of one: our account
+7. [ ] A few weeks of logs before adding anyone; opening to users also needs issue #6
+
+## References
+
+- [Claude: connector authentication](https://claude.com/docs/connectors/building/authentication), [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses)
+- MCP: [authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization), [security best practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)
+- [oauth2-migration](oauth2-migration.md): Garmin login. [authentication](authentication.md): the app's own credentials
