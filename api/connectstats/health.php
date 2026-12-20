@@ -145,6 +145,10 @@ switch ($action) {
     case 'enable':
         $ok = $health->enable($cs_user_id, 'admin');
         echo $ok ? "Flag on\n" : "Failed (no Garmin userId, or the write failed)\n";
+        if ($ok && !$process->oauth2->has_credentials($user['userId'])) {
+            printf("WARNING: no OAuth 2.0 credentials. Unless the user logs in, the daily cleanup turns the flag off and deletes the data after %d days\n",
+                   Health::DISCONNECTED_DAYS);
+        }
         break;
     case 'disable':
         $deleted = $health->disable($cs_user_id);
@@ -166,8 +170,14 @@ switch ($action) {
             echo "No OAuth 2.0 credentials: Garmin needs a Bearer token\n";
             exit(1);
         }
-        foreach ($process->backfill()->start_health($cs_user_id, $user['userId'], max(1, $options['backfill'])) as $kind => list($from, $to, $n)) {
-            printf("  %-12s %s to %s: %d windows queued\n", $kind, date('Y-m-d', $from), date('Y-m-d', $to), $n);
+        try {
+            foreach ($process->backfill()->start_health($cs_user_id, $user['userId'], max(1, $options['backfill'])) as $kind => list($from, $to, $n)) {
+                printf("  %-12s %s to %s: %d windows queued\n", $kind, date('Y-m-d', $from), date('Y-m-d', $to), $n);
+            }
+        } catch (RuntimeException $e) {
+            // Types already queued stay queued: shown below
+            printf("Queue not reachable, not every type was queued: %s\n", $e->getMessage());
+            $ok = false;
         }
         break;
 }

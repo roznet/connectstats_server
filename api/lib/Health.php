@@ -107,7 +107,7 @@ class Health {
     }
 
     /**
-     * Turn the flag off and delete the users' health rows, and nobody else's.
+     * Turn the flag off and delete the users' health rows and health backfills, and nobody else's.
      * @return array|false ['summaries' => n, 'daily' => n] deleted, false if the database failed
      */
     function disable_users(array $cs_user_ids) {
@@ -132,6 +132,12 @@ class Health {
             $deleted['daily'] = $ok ? $conn->affected_rows : 0;
         }
         if ($ok) {
+            // Windows not sent yet stop (their task finds no row), and a backfill after the
+            // flag is turned on again starts from that day, not before the deleted one
+            $ok = $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id IN (%s) AND kind IN ('%s')",
+                                                    $in, implode("','", array_keys(Backfill::HEALTH_KINDS))));
+        }
+        if ($ok) {
             $ok = $this->sql->execute_query("UPDATE health_settings SET enabled = 0, disabled_ts = NOW() WHERE cs_user_id IN ($in) AND enabled = 1");
         }
         if (!$ok || !$conn->commit()) {
@@ -149,13 +155,51 @@ class Health {
     // Push
     // =========================================================================
 
+    /** Tries of one push when it collides with another one (store_push) */
+    const MAX_TRIES = 5;
+
+    /** MySQL's deadlock error. Not 1205 (lock wait timeout): each wait can take 50 s, Garmin waits 30 */
+    const DEADLOCK = 1213;
+
+    /** Error number of the statement that made a push fail, see failed() */
+    private $errno = 0;
+
+    /** Keep the error of a failed statement: rollback() and close() reset the connection's */
+    private function failed() {
+        $this->errno = $this->sql->connection->errno;
+        return false;
+    }
+
+    /**
+     * Store one Garmin push. A watch sync sends several types at the same moment, and two
+     * pushes of a user can deadlock: tried again at once, as Garmin's own retry comes an hour
+     * later, when an old sleep could replace a newer one.
+     *
+     * @return int the HTTP status to answer, see store_push_once
+     */
+    function store_push($raw) {
+        for ($try = 1; ; $try++) {
+            $this->errno = 0;
+            $code = $this->store_push_once($raw);
+            if ($code != 503) {
+                return $code;
+            }
+            if ($this->errno != self::DEADLOCK || $try >= self::MAX_TRIES) {
+                // The error number only: a MySQL message can quote a value
+                error_log(sprintf('health: push not stored, database error %d, %d tries', $this->errno, $try));
+                return $code;
+            }
+            usleep(random_int(5000, 20000) * $try);
+        }
+    }
+
     /**
      * Store one Garmin push: {"<type>": [{userId, ...}, ...], ...}, several types and users.
      *
      * @return int the HTTP status to answer: 200 stored (or nothing to store), 400 not a JSON
      *             object, 503 the database failed (nothing of the push is stored then)
      */
-    function store_push($raw) {
+    private function store_push_once($raw) {
         // Objects, not arrays: {} and {"0": 55} must stay objects in the stored record
         $payload = is_string($raw) ? json_decode($raw) : NULL;
         if (!is_object($payload)) {
@@ -169,6 +213,7 @@ class Health {
         $received = intval(round(microtime(true) * 1000));
 
         if (!$conn->begin_transaction()) {
+            $this->failed();
             return 503;
         }
         $ok = true;
@@ -223,11 +268,11 @@ class Health {
                 }
             }
         }
-        if (!$ok || !$conn->commit()) {
-            // The error number only: a MySQL message can quote a value
-            $errno = $conn->errno;
+        if ($ok && !$conn->commit()) {
+            $ok = $this->failed();
+        }
+        if (!$ok) {
             $conn->rollback();
-            error_log(sprintf('health: push not stored, database error %d', $errno));
             return 503;
         }
         if (count($skipped)) {
@@ -246,10 +291,11 @@ class Health {
         }
         $stmt = $this->sql->connection->prepare('SELECT cs_user_id FROM health_settings WHERE userId = ? AND enabled = 1 FOR SHARE');
         if (!$stmt) {
-            return false;
+            return $this->failed();
         }
         $stmt->bind_param('s', $userId);
         if (!$stmt->execute()) {
+            $this->failed();
             $stmt->close();
             return false;
         }
@@ -267,10 +313,11 @@ class Health {
         list($start_ts, $date, $duration) = $key;
         $stmt = $this->sql->connection->prepare('SELECT duration_s, calendar_date FROM health_summaries WHERE cs_user_id = ? AND type = ? AND start_ts = ? FOR UPDATE');
         if (!$stmt) {
-            return false;
+            return $this->failed();
         }
         $stmt->bind_param('isi', $cs_user_id, $type, $start_ts);
         if (!$stmt->execute()) {
+            $this->failed();
             $stmt->close();
             return false;
         }
@@ -286,10 +333,10 @@ class Health {
             . 'ON DUPLICATE KEY UPDATE calendar_date = VALUES(calendar_date), duration_s = VALUES(duration_s), summary_id = VALUES(summary_id), '
             . 'data = VALUES(data), received_ts = VALUES(received_ts)');
         if (!$stmt) {
-            return false;
+            return $this->failed();
         }
         $stmt->bind_param('isisissi', $cs_user_id, $type, $start_ts, $date, $duration, $summary_id, $data, $received);
-        $ok = $stmt->execute();
+        $ok = $stmt->execute() || $this->failed();
         $stmt->close();
         if (!$ok) {
             return false;
@@ -307,10 +354,11 @@ class Health {
         $cs_user_id = intval($cs_user_id);
         $stmt = $this->sql->connection->prepare('SELECT type, start_ts, received_ts, data FROM health_summaries WHERE cs_user_id = ? AND calendar_date = ?');
         if (!$stmt) {
-            return false;
+            return $this->failed();
         }
         $stmt->bind_param('is', $cs_user_id, $date);
         if (!$stmt->execute()) {
+            $this->failed();
             $stmt->close();
             return false;
         }
@@ -321,7 +369,7 @@ class Health {
         }
         $stmt->close();
         if (count($by_type) == 0) {
-            return $this->sql->execute_query(sprintf("DELETE FROM health_daily WHERE cs_user_id = %d AND calendar_date = '%s'", $cs_user_id, $this->sql->escape($date))) ? true : false;
+            return $this->sql->execute_query(sprintf("DELETE FROM health_daily WHERE cs_user_id = %d AND calendar_date = '%s'", $cs_user_id, $this->sql->escape($date))) ? true : $this->failed();
         }
 
         $columns = [];
@@ -346,11 +394,11 @@ class Health {
                          implode(', ', array_map(function ($c) { return "$c = VALUES($c)"; }, $names)));
         $stmt = $this->sql->connection->prepare($query);
         if (!$stmt) {
-            return false;
+            return $this->failed();
         }
         $params = array_merge([$cs_user_id, $date], array_map(function ($v) { return $v === NULL ? NULL : (string)$v; }, array_values($columns)));
         $stmt->bind_param('is' . str_repeat('s', count($names)), ...$params);
-        $ok = $stmt->execute();
+        $ok = $stmt->execute() || $this->failed();
         $stmt->close();
         return $ok;
     }

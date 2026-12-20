@@ -228,6 +228,7 @@ Health data is not deleted here either: a logout and new login is how a user gra
 - The rest is written straight to `health_summaries` and `health_daily` in one transaction: no cache table, no queue (no file to download, storing takes milliseconds).
 - Answers: 200 once stored (or dropped), 400 for a body that isn't a JSON object, 503 if the database failed (Garmin retries hourly for 7 days; storing is idempotent). A record that can't be keyed (no date or time) is skipped and noted in `error_health` without its values; the push still gets a 200.
 - Re-sent summaries replace the stored one, except a shorter `dailies` or `stressDetails`, which is an old push retried late.
+- A watch sync can push several types at the same moment, and two pushes of a user can deadlock in MySQL. The request tries again at once (up to 5 times) before answering 503. Lock wait timeouts are not retried: each can last 50 s, and Garmin waits 30.
 
 ## User ID Validation
 
