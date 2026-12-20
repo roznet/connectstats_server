@@ -1,17 +1,23 @@
 ---
 name: land-pr
-description: Land a PR the user has judged ready — check CI and every review round, test the rebased result, merge with rebase, finish the remaining docs, comment and test findings directly on main, tidy up, and end with a short summary of what /deploy will need. Invoke with the PR number. Never deploys.
+description: Land a PR the user has judged ready — check CI and every review round, test the rebased result, merge with rebase, finish every remaining small finding directly on main (server fixes included, after the full suite), tidy up, and end with a short summary of what /deploy will need. Invoke with the PR number. Never deploys.
 disable-model-invocation: true
 ---
 
 # Land PR
 
 The user runs this once they have **decided** the PR lands (`CLAUDE.md`, "Development cycle").
-Adapted from the app repo's `land-pr`.
+Adapted from `flyfun-weather`'s `land-pr`.
 
-**What may go straight to `main` afterwards: docs, comments and tests.** Anything that runs on
-the server (`api/`, `bugreport/`, `docker/`, compose files, `.htaccess`) goes through a PR: the
-next `/deploy` ships whatever is on `main`, and the review bot never sees a direct commit.
+The user has decided: **everything still open is finished with one direct commit on `main`
+after the merge**, not by another PR round. That includes small fixes to code that runs on the
+server (`api/`, `bugreport/`, `docker/`, compose files, `.htaccess`): a guard, a log message, a
+missed escape. Two things make those different from a docs fix, and Step 4 handles both: the
+review bot never sees a direct commit, and the next `/deploy` ships whatever is on `main`.
+
+**Not on `main`, even when small** (follow-up PR, or a proposed issue): a schema or config change,
+a change to a response the app parses or to what a webhook answers or stores, or a new query
+on a big table. These want the review bot.
 
 **What pauses before the merge:**
 1. Failing tests, or a conflict.
@@ -21,8 +27,8 @@ next `/deploy` ships whatever is on `main`, and the review bot never sees a dire
 3. Something a later commit can't undo: private details or real user data in this public repo
    (it stays in the history), or a close keyword that would close an outside reporter's issue.
 
-When you pause, report what you found with the options (fix on the branch, land and open a
-follow-up PR, back through `/process-review`) and your recommendation. Don't run
+When you pause, report what you found with the options (fix on the branch, land and fix on
+`main`, back through `/process-review`) and your recommendation. Don't run
 `/process-review` yourself.
 
 ## Input
@@ -39,8 +45,9 @@ follow-up PR, back through `/process-review`) and your recommendation. Don't run
    docs or skills: not missing. Pending → wait in the background (~10 min max), never call it green.
 3. **Review bot:** read **every** comment by `claude` whose first line contains "Code Review",
    not just the last. None on the head commit → note it and carry on.
-4. **Triage every open finding:** pause (above) / fix on `main` (docs, comments, tests) /
-   follow-up PR (runs on the server, can wait) / propose an issue (needs design) / skip (why).
+4. **Triage every open finding:** pause (above) / fix on `main` (docs, comments, tests, small
+   server fixes) / follow-up PR (the "not on `main`" list above) / propose an issue (needs
+   design) / skip (why). Check each against the code first: the bot can be wrong.
 5. **Public repo:** read the diff and the commit messages for IDs, bucket names, keys, private
    hosts and real data.
 6. **Close keywords:** `gh issue view <N> --json author` for each linked issue. An outside
@@ -73,12 +80,16 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 
 ## Step 4 — Finish it
 
-- From a clean worktree at `origin/main`, apply the docs, comments and tests findings in one
-  commit, `Follow-up to #<pr>: …`, specific paths only, attribution trailer. Changed a test →
-  run it first. Show `git diff --stat` and check that no server file is in it, then
-  `git push origin HEAD:main`. Never force.
-- Server findings left → one follow-up PR, opened now if they're small. It goes through the
-  review bot like any other; don't land it in the same run.
+- From a clean worktree at `origin/main`, apply every "fix on `main`" finding in one commit,
+  `Follow-up to #<pr>: …`, specific paths only, attribution trailer. The message says what each
+  server change does, since no review will.
+- Before pushing: a server file in the commit → `python3 scripts/ops/stack.py test full` on that
+  worktree, and a bug the suite can show gets a check that fails without the fix. Only
+  docs, comments or tests → run the tests you changed. Show `git diff --stat`, then
+  `git push origin HEAD:main`. Never force. `tests.yml` runs again on the push: read it before the
+  summary.
+- Findings on the "not on `main`" list → one follow-up PR, opened now if small. It goes through
+  the review bot like any other; don't land it in the same run.
 - Needs design → **propose** an issue (cause, places in the code, acceptance criteria). File it
   only if the user agrees.
 
@@ -107,9 +118,10 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 ## Landed #<pr> — <title>   (closes #N)
 
 **What it does:** <one line, user terms>
-**Fixed on main after merge:** <sha — what; or "none">
+**Fixed on main after merge:** <sha — what, and which server files it touches; or "none">
 **Follow-up PR:** <#, what; or "none">
-**Verified:** CI <green on sha> · local <test.py full N/N on the rebased branch | not needed>
+**Verified:** CI <green on sha> · local <test.py full N/N on the rebased branch | not needed> ·
+  follow-up <test.py full N/N, CI on main green | tests changed only | none>
 **Deploy will need:** <config key first · schema vX→vY, tables and size · index by hand ·
   command after · worker script to run by hand — or "nothing special">
 **App:** <needs an app release, or before/after which — or "no app dependency">
