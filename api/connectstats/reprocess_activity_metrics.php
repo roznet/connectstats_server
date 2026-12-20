@@ -52,7 +52,8 @@
  * assets by primary key: fitfiles and fitsession have no cs_user_id index (designs/health-mcp.md).
  * A file whose rows are at the current version is skipped, so a stopped run resumes where it
  * left off. Files without a session, or that fitjson can't read, give no row and are parsed
- * again on the next run. The exit code is 1 only when a database write failed.
+ * again on the next run. Damaged files (shorter than their header says) are read but never
+ * parsed, also with --force: what was extracted from them before stays. The exit code is 1 only when a database write failed.
  */
 
 include_once('../shared.php');
@@ -105,8 +106,9 @@ log_msg('activity_metrics version %d, %d users, %s', ActivityMetrics::VERSION, c
     $all_users ? 'all users' : (isset($options['user']) ? 'selected users' : sprintf('active in the last %d days', $process->active_user_days())));
 
 // unreadable: fitjson can't parse the file (broken or truncated download), a fact about the data.
+// damaged: shorter than the size in its header, so not given to fitjson.
 // errors: the database refused a write, the only failure that makes the exit code non-zero.
-$counts = ['files' => 0, 'current' => 0, 'parsed' => 0, 'rows' => 0, 'no_session' => 0, 'no_data' => 0, 'unreadable' => 0, 'errors' => 0];
+$counts = ['files' => 0, 'current' => 0, 'parsed' => 0, 'rows' => 0, 'no_session' => 0, 'no_data' => 0, 'damaged' => 0, 'unreadable' => 0, 'errors' => 0];
 $start = microtime(true);
 $stop = false;
 
@@ -154,6 +156,14 @@ foreach ($users as $cs_user_id) {
             }
             continue;
         }
+        $missing = GarminProcess::fit_missing_bytes($data);
+        if ($missing > 0) {
+            $counts['damaged'] += 1;
+            if ($verbose) {
+                log_msg('file %d: damaged, %d bytes missing', $file_id, $missing);
+            }
+            continue;
+        }
         try {
             $doc = $process->fit_activity_summary($data);
         } catch (\Throwable $e) {
@@ -190,9 +200,9 @@ foreach ($users as $cs_user_id) {
     }
 }
 
-log_msg('files seen %d, already current %d, %s %d, rows %d, without session %d, without data %d, unreadable %d, errors %d, %.1f s',
+log_msg('files seen %d, already current %d, %s %d, rows %d, without session %d, without data %d, damaged %d, unreadable %d, errors %d, %.1f s',
     $counts['files'], $counts['current'], $execute ? 'parsed' : 'to parse', $counts['parsed'], $counts['rows'],
-    $counts['no_session'], $counts['no_data'], $counts['unreadable'], $counts['errors'], microtime(true) - $start);
+    $counts['no_session'], $counts['no_data'], $counts['damaged'], $counts['unreadable'], $counts['errors'], microtime(true) - $start);
 if (!$execute) {
     log_msg('DRY RUN - nothing parsed or written. Add --execute to run.');
 }

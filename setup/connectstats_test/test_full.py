@@ -313,6 +313,25 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
         suite.check(kept.get("sport") == 2 and session.get("sport") == "cycling" and _metrics_rows(config, file_id) == rows,
                     "reprocess --fitsession rewrites the old format with current metrics",
                     f"kept={kept.get('sport')}, sport={session.get('sport')}")
+
+        # A file that lost its backslash bytes, as some stored in 2018-2019: nothing of it is
+        # parsed, and what was extracted before stays, even with --force
+        sample = os.path.join(SETUP_DIR, "..", "docker", "dev", "mock", "garmin", "samples", "gearstest.fit")
+        with open(sample, "rb") as f:
+            damaged = f.read().replace(b"\\", b"")
+        asset_id, path, data = _db_query(config, "SELECT a.asset_id, a.path, a.data FROM fitfiles f "
+                                                 "JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %s", (file_id,))[0]
+        try:
+            _db_execute(config, "UPDATE assets SET path = NULL, data = %s WHERE asset_id = %s", (damaged, asset_id))
+            ran = _run_php(script, ["--execute", "--force", "--fitsession", "--verbose", f"--user={cs_user_id}"],
+                           connectstats_dir, verbose=suite.verbose)
+        finally:
+            _db_execute(config, "UPDATE assets SET path = %s, data = %s WHERE asset_id = %s", (path, data, asset_id))
+        after = json.loads(_db_query(config, "SELECT json FROM fitsession WHERE file_id = %s", (file_id,))[0][0])
+        again = _metrics_rows(config, file_id)
+        suite.start_test("reprocess leaves a damaged file alone")
+        suite.check(ran and again == rows and after == session, "reprocess leaves a damaged file alone",
+                    f"ran={ran}, {len(again)} rows, fitsession unchanged={after == session}")
     finally:
         _db_execute(config, "DELETE FROM activities WHERE summaryId = 'metrics-test'")
 
