@@ -41,7 +41,7 @@ read nothing else, and never calls Garmin.
 - Coordinates are returned: they are the user's own. What protects them is that nobody reads
   another user's rows.
 - Names are data written by people or other apps. They come back as one line of visible text, 200
-  characters at most, and the instructions tell the model never to follow what they say. That
+  characters at most (joined emoji, such as families and flags, come out split), and the instructions tell the model never to follow what they say. That
   lowers the risk of prompt injection, it doesn't remove it: what bounds it is that every tool only
   reads, and only this user's data.
 
@@ -88,7 +88,7 @@ in `.env` and set the `CS_MCP_*` values listed at its top, then:
 ```bash
 docker compose run --rm mcp-tests                                     # tests
 docker compose exec -T -e CS_MCP_DB_PASSWORD="$CS_MCP_DB_PASSWORD" db bash < mcp_server/create_db_user.sh
-docker compose run --rm --no-deps mcp token <cs_user_id>                        # -> CS_MCP_TOKENS
+docker compose run --rm --no-deps mcp token <cs_user_id>              # -> CS_MCP_TOKENS
 docker compose up -d mcp                                              # http://localhost:8090/mcp
 claude mcp add --transport http connectstats http://localhost:8090/mcp --header "Authorization: Bearer <token>"
 ```
