@@ -14,7 +14,6 @@ Every query is scoped by `cs_user_id`: a user can never read another user's rows
 from __future__ import annotations
 
 import json
-import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -70,6 +69,8 @@ FIT_SESSION_UNITS = {
     "enhanced_avg_respiration_rate": "breaths/min", "enhanced_max_respiration_rate": "breaths/min",
     "enhanced_min_respiration_rate": "breaths/min",
     "avg_temperature": "°C", "max_temperature": "°C", "min_temperature": "°C",
+    "start_position_lat": "degrees", "start_position_long": "degrees",
+    "end_position_lat": "degrees", "end_position_long": "degrees",
     "total_training_effect": "Garmin aerobic training effect, 0-5",
     "total_anaerobic_training_effect": "Garmin anaerobic training effect, 0-5",
     "training_load_peak": "Garmin training load of the activity",
@@ -82,10 +83,6 @@ FITJSON_LIKE = '%"sport":"%'
 # FIT session fields that are bookkeeping, not data.
 FIT_SESSION_SKIP = {"message_index", "message_index_value", "event", "event_type", "trigger", "first_lap_index",
                     "nec_lat", "nec_long", "swc_lat", "swc_long"}
-
-# Coordinates, under any name Garmin or FIT gives them (startingLatitudeInDegree,
-# start_position_lat...). Never returned: where activities start shows where someone lives.
-COORDINATE_KEY = re.compile(r"latitude|longitude|(^|_)(lat|long|lon|lng)($|_)|polyline", re.IGNORECASE)
 
 # Longest text passed on. Names come from outside (the user, an app, a race organiser): they are
 # data for the model, not instructions, and a name has no reason to be longer.
@@ -184,10 +181,9 @@ def clean_text(value: str) -> str:
 
 
 def clean(value: Any) -> Any:
-    """Any value read from the database, ready to be returned: coordinates removed at every
-    level, texts cleaned."""
+    """Any value read from the database, ready to be returned: every text in it cleaned."""
     if isinstance(value, dict):
-        return {clean_text(str(k)): clean(v) for k, v in value.items() if not COORDINATE_KEY.search(str(k))}
+        return {clean_text(str(k)): clean(v) for k, v in value.items()}
     if isinstance(value, list):
         return [clean(v) for v in value]
     return clean_text(value) if isinstance(value, str) else value
