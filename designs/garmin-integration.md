@@ -229,6 +229,7 @@ Health data is not deleted here either: a logout and new login is how a user gra
 - Answers: 200 once stored (or dropped), 400 for a body that isn't a JSON object, 503 if the database failed (Garmin retries hourly for 7 days; storing is idempotent). A record that can't be keyed (no date or time) is skipped and noted in `error_health` without its values; the push still gets a 200.
 - Re-sent summaries replace the stored one, except a shorter `dailies` or `stressDetails`, which is an old push retried late.
 
+## User ID Validation
 
 When registering a user, the server validates the OAuth token with Garmin:
 
