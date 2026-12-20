@@ -5,7 +5,7 @@ decisions: [designs/health-mcp.md](../designs/health-mcp.md). This is step 3 of 
 existing data only, fixed dev tokens, no OAuth yet, no health data yet.
 
 Python, [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x (`MCPServer`),
-PyMySQL. It reads two tables, `activities` and `fitsession`, through a MySQL user that can
+PyMySQL. It reads three tables, `activities`, `fitsession` and `activity_metrics`, through a MySQL user that can
 read nothing else, and never calls Garmin.
 
 ## Tools
@@ -14,7 +14,7 @@ read nothing else, and never calls Garmin.
 |---|---|---|
 | `get_data_overview` | Date range, activities per type, how many have FIT session detail | `activities`, `fitsession` |
 | `list_activities(start_date, end_date, sport, limit, offset)` | Newest first: distance, time, pace, HR, elevation, calories, device | Garmin summary |
-| `get_activity(activity_id)` | Full Garmin summary, the FIT `session` message (training effect and load, power, TSS, HR zones, running dynamics) when available, multisport legs | `activities`, `fitsession` |
+| `get_activity(activity_id)` | Full Garmin summary, the FIT `session` message (training effect and load, power, TSS, running dynamics) and time in HR zones when available, multisport legs | `activities`, `fitsession`, `activity_metrics` |
 | `get_training_summary(period, start_date, end_date, sport, by_type)` | Totals per week / month / year, by type | computed from Garmin summaries |
 
 - Dates are the activity's **local** date (Garmin's `startTimeOffsetInSeconds`). `sport` is a
@@ -30,7 +30,14 @@ read nothing else, and never calls Garmin.
   session. **Convert an account before giving it MCP access**, see below. `get_data_overview`
   reports the coverage.
 - Only the first session of a multisport file is in `fitsession`. `activity_metrics` has one row
-  per session; the tools don't read it yet. Laps, splits and streams are a later step.
+  per session; the tools only read the first one's `hr_zones` so far. Laps, splits and streams are a later step.
+- Time in HR zones comes as bpm ranges, without zone numbers: whether the first range is zone 1
+  or below it depends on the watch.
+- `end_time_utc` is computed (start + elapsed time): some watches write the start in the
+  session's `timestamp`.
+- Garmin sends `manual: true` and device `unknown` for some recorded activities. `manual` is only
+  passed on when the activity has no file, and an unknown device is left out; `garmin_summary`
+  keeps both as received.
 - `fitsession` has no `cs_user_id` index (2.4 M rows on prod): look it up by `file_id` or
   through a join from `activities`, never `WHERE cs_user_id = ...` alone (72 s on prod).
 - Known limit: the overview, list and summary tools read all the user's rows in the date range,
@@ -94,8 +101,9 @@ claude mcp add --transport http connectstats http://localhost:8090/mcp --header 
 ```
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
-`test.py full` does it), and again on a new database. It grants SELECT on `activities` and
-`fitsession` only. The user can connect from any host (`'%'`), which relies on `db` being
+`test.py full` does it), and again on a new database. It grants SELECT on `activities`,
+`fitsession` and `activity_metrics` only. When a new version reads one more table, run it again
+**before** building the new image: without the grant, the tools that read the table fail. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
 
 ### On the droplet
@@ -119,7 +127,7 @@ claude mcp add connectstats -- ssh <droplet> "cd <stack dir> && docker compose r
 ### What the container can do
 
 Read-only filesystem, no capabilities, not root, limits on memory, processes and CPU. Its MySQL
-user can only SELECT from two tables, with at most 10 connections, and each query is stopped by
+user can only SELECT from three tables, with at most 10 connections, and each query is stopped by
 the server after 20 seconds.
 
 Left for the public service: its own network. It can still reach the internet and the other
