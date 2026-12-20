@@ -17,6 +17,9 @@ Register these endpoints with Garmin Health API:
 | Manually Updated Activities | `https://{baseurl}/api/garmin/activities` |
 | Activity Files | `https://{baseurl}/api/garmin/file` |
 | Deregistration | `https://{baseurl}/api/garmin/deregistration` |
+| Health: every stored type (dailies, sleeps, hrv, stressDetails, userMetrics, skinTemp, breathingVariations, bodyComps, bloodPressures) | `https://{baseurl}/api/garmin/health` (one URL for all) |
+
+With `garmin_webhook_secret` set, each URL ends with `/<secret>` (`.htaccess` rewrites it to `?k=`). Health types we don't store stay disabled in the portal.
 
 ## Activity Webhook
 
@@ -215,7 +218,17 @@ User revokes app access in Garmin Connect, or our `DELETE /user/registration` ca
 - With only `userId`: marks all that user's tokens as inactive
 - Does NOT delete user data (preserved for historical reference)
 
-## User ID Validation
+Health data is not deleted here either: a logout and new login is how a user grants the health permission, so a deregistration arrives in the middle of it. The daily `health.php --cleanup` deletes it after 30 days without Garmin credentials (health-mcp.md).
+
+## Health Webhook
+
+`POST /api/garmin/health[/<key>]` (`api/garmin/health.php`, `lib/Health.php`). The payload names its types: `{"sleeps": [{userId, ...}]}`, several types and users in one push.
+
+- Records of users without our flag (`health_settings`) are dropped first; so are types we don't store.
+- The rest is written straight to `health_summaries` and `health_daily` in one transaction: no cache table, no queue (no file to download, storing takes milliseconds).
+- Answers: 200 once stored (or dropped), 400 for a body that isn't a JSON object, 503 if the database failed (Garmin retries hourly for 7 days; storing is idempotent). A record that can't be keyed (no date or time) is skipped and noted in `error_health` without its values; the push still gets a 200.
+- Re-sent summaries replace the stored one, except a shorter `dailies` or `stressDetails`, which is an old push retried late.
+
 
 When registering a user, the server validates the OAuth token with Garmin:
 

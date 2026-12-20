@@ -124,6 +124,14 @@ $api_config = array(
     //'backfill_new_user_days' => 7,
     // Garmin's backfill endpoint (default https://apis.garmin.com/wellness-api/rest/backfill/activities)
     //'url_oauth2_backfill_activities' => 'https://apis.garmin.com/wellness-api/rest/backfill/activities',
+
+    // Garmin health data (designs/health-mcp.md, "Health ingestion"). Stored only for users whose
+    // flag is on (health_settings, connectstats/health.php). Name of Garmin's health permission
+    // in /user/permissions (default HEALTH_EXPORT, our mock's guess: check it after the first
+    // real login). Only shown for now: storing depends on the flag alone.
+    //'health_permission' => 'HEALTH_EXPORT',
+    // Garmin's health backfill endpoint, the type's name is appended (default below)
+    //'url_oauth2_backfill_health' => 'https://apis.garmin.com/wellness-api/rest/backfill/',
     // OPTIONAL a date to ignore any activities before that date in any processing
     //'ignore_activities_date_threshold' => 1575158293,
 

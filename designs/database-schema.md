@@ -4,7 +4,7 @@
 
 The server uses MySQL with automatic schema management. Tables are created/altered automatically when the API is first accessed. Schema version is tracked in the `schema` table.
 
-**Current Schema Version:** 13 (for main database tables) / 2 (for queue database tables)
+**Current Schema Version:** 14 (for main database tables) / 2 (for queue database tables)
 
 ## Core Tables
 
@@ -356,7 +356,7 @@ CREATE TABLE backfills (
     backfill_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     cs_user_id BIGINT(20) UNSIGNED NOT NULL,
     userId VARCHAR(128),
-    kind VARCHAR(16) NOT NULL,       -- 'initial'
+    kind VARCHAR(16) NOT NULL,       -- 'initial', or a health type: 'h_dailies', 'h_sleeps'... (Backfill::HEALTH_KINDS)
     seq INT UNSIGNED NOT NULL,       -- 0 = newest window
     start_ts BIGINT(20) UNSIGNED NOT NULL,
     end_ts BIGINT(20) UNSIGNED NOT NULL,
@@ -370,6 +370,57 @@ CREATE TABLE backfills (
     UNIQUE KEY user_kind_seq (cs_user_id, kind, seq)
 );
 ```
+
+## Health Tables
+
+Garmin health data (schema v14, `lib/Health.php`, `lib/HealthSummary.php`; design in health-mcp.md, "Health ingestion"). Created with their keys by `ensure_schema()` (`$keys`), like `activity_metrics`: indexes added later must be created by hand. Small: about 365 daily rows and a few MB of compressed summaries per user and year.
+
+### health_settings
+
+The per-user flag. Pushes of users without `enabled = 1` are dropped before anything is stored. `enabled_ts` and `source` are the record of consent. Storing takes the row's lock in share mode, disabling for update.
+
+```sql
+CREATE TABLE health_settings (
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL PRIMARY KEY,
+    userId VARCHAR(128) NOT NULL,    -- Garmin userId: pushes find the user by it
+    enabled TINYINT NOT NULL DEFAULT 0,
+    source VARCHAR(16),              -- 'admin' (health.php) or 'app' (later)
+    enabled_ts DATETIME,
+    disabled_ts DATETIME,
+    disconnected_ts DATETIME,        -- set by the daily cleanup while no garmin_oauth2 row
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY userId (userId)
+);
+```
+
+### health_summaries
+
+Garmin's record, latest version only. Not keyed on `summaryId` (the spec doesn't say it's stable): a re-sent summary has the same type and start time.
+
+```sql
+CREATE TABLE health_summaries (
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL,
+    type VARCHAR(24) NOT NULL,       -- push name: dailies, sleeps, hrv, stressDetails, ...
+    start_ts BIGINT(20) NOT NULL,    -- start/measurement time, midnight UTC of the date for types without
+    calendar_date DATE NOT NULL,     -- Garmin's, or the local date of the measurement
+    duration_s INT,
+    summary_id VARCHAR(128),
+    data MEDIUMBLOB,                 -- gzip of the JSON record, objects kept, without userId/userAccessToken
+    received_ts BIGINT(20) UNSIGNED, -- milliseconds
+    PRIMARY KEY (cs_user_id, type, start_ts),
+    INDEX user_date_type (cs_user_id, calendar_date, type)
+);
+```
+
+### health_daily
+
+One row per user and day, typed columns, NULL = not measured. Every column is recomputed from `health_summaries`, so `health.php --rebuild` refills it after a definition changes. `ts` changes only when a value does: "days changed since" for the app's sync later.
+
+Columns by type (`HealthSummary::TYPE_COLUMNS`): `dailies` day_duration_s, steps, distance_m, active_kcal, bmr_kcal, floors, moderate_s, vigorous_s, min_hr, max_hr, resting_hr, avg_stress, max_stress, stress_qualifier, bb_charged, bb_drained; `sleeps` sleep_start_ts, sleep_end_ts, sleep_offset_s, sleep_s, deep_s, light_s, rem_s, awake_s, nap_s, sleep_score, sleep_qualifier, sleep_validation, sleep_respiration, sleep_spo2, sleep_spo2_min; `hrv` hrv_avg, hrv_5min_high; `stressDetails` bb_high, bb_low; `userMetrics` vo2max, vo2max_cycling, fitness_age; `skinTemp` skin_temp_dev_c; `breathingVariations` breathing_variation; `bodyComps` weight_g, body_fat_pct, muscle_mass_g; `bloodPressures` bp_systolic, bp_diastolic, bp_pulse.
+
+Keys: `PRIMARY KEY (cs_user_id, calendar_date)`, `INDEX user_ts (cs_user_id, ts)`.
+
+`error_health` holds records that couldn't be keyed: type, date and message only, never a value.
 
 ## Queue Tables (Separate Database)
 

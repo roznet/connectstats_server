@@ -1,6 +1,6 @@
 # Health Data + MCP Server + App Plan
 
-> Plan. Built so far: FIT detail (`fitjson`, `activity_metrics`) and an MCP proof of concept in `mcp_server/` (PR #8, not running on prod). Health data: designed, not built. Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. The [OAuth 2.0 migration](oauth2-migration.md) it waited for is nearly done (Garmin told on 14 Dec 2026). Update the checklists as work lands.
+> Plan. Built so far: FIT detail (`fitjson`, `activity_metrics`) and an MCP proof of concept in `mcp_server/` (PR #8, not running on prod). Health data: server ingestion built (issue #40, not deployed). Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. The [OAuth 2.0 migration](oauth2-migration.md) it waited for is nearly done (Garmin told on 14 Dec 2026). Update the checklists as work lands.
 
 ## Why
 
@@ -257,11 +257,14 @@ Reuse `Backfill` ([backfill](backfill.md)) with one `kind` per health type. Star
 
 #### Checklist
 
-- [ ] Endpoint, rewrite rule, the three tables (schema bump), `reset_schema()` and schema tests
-- [ ] Command line tool: show a user's state (flag, permission, rows per type, size, backfills), enable, disable, backfill N days, rebuild `health_daily`, daily cleanup. Like `backfill.php`, it only shows unless given `--execute`
-- [ ] Backfill kinds and the two side effects above, mock included
-- [ ] Cleanup of inactive users
+- [x] Endpoint (`api/garmin/health.php`, `lib/Health.php`), rewrite rule, the three tables (schema v14), `reset_schema()` and schema tests
+- [x] Extraction as pure functions (`lib/HealthSummary.php`): keys per type, `health_daily` columns, ranges
+- [x] Command line tool `api/connectstats/health.php`: show a user's state (flag, permission, rows per type, size, backfills), `--enable`, `--disable`, `--backfill=N`, `--rebuild`, `--cleanup`. Like `backfill.php`, it only shows unless given `--execute`. Daily cleanup in `docker/worker/crontab` (03:47 UTC; the deployment's own crontab needs the line too)
+- [x] Backfill kinds (`h_dailies`...) and the two side effects above, mock included (see [backfill](backfill.md), "Health backfill")
+- [x] Cleanup of inactive users
 - [ ] `userPermissionsChange` webhook: still open in the OAuth 2.0 plan, not in step 1
+
+As built, beyond the table above: `health_daily` also has `sleep_offset_s` (the sleep's local offset, so wake times can be shown in local time). Column names are short (`resting_hr`, `hrv_avg`, `bb_high`...): the full list is in [database-schema](database-schema.md), "Health Tables". A day left with no record at all loses its `health_daily` row rather than keeping a row of NULLs. The daily cleanup also deletes health rows of users whose flag is off (there should be none).
 
 ### FIT detail: the `fitjson` contract
 
@@ -378,7 +381,7 @@ There's no remote dev instance, and no `garmin_dev` route: health data only come
 Server, then MCP, then app (2026-12-20). MCP comes before the app because it needs no App Store release.
 
 **Health data**
-1. [ ] **Server**: "Health ingestion" above, on the local stack. GitHub issue, implemented as one PR. No health tools, app endpoint or automatic backfill yet
+1. [x] **Server**: "Health ingestion" above, on the local stack. Issue #40, one PR. No health tools, app endpoint or automatic backfill yet
 2. [ ] **Deploy.** Nothing changes for users: Garmin sends no health data yet
 3. [ ] **Portal**: enable Daily Health Stats and Historical Data for the stored types, all with the one keyed URL. Check the URLs stay saved, and leave the types we don't store disabled. New users may then see a health option on Garmin's consent screen before the app uses it, so don't leave a long gap before step 6
 4. [ ] **Our account**: turn on the flag, log out and in, tick health and historical data. Check the permission's real name, then backfill 30 days, then further back
@@ -434,3 +437,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-19: `activity_metrics` landed on `main` (PR 11), after a review: keys created with the table, profile names that utf8 refuses, `--fitsession` without weather calls. Not deployed yet; then the reprocessing of stored files on prod.
 - 2026-12-20: MCP service (PR 8) rebased and cut to one FIT session format. **Decision: `fitjson` is the only `fitsession` format readers support.** An account is converted (`reprocess_activity_metrics.php --fitsession`) before it gets MCP access, rather than having every reader translate km / km/h rows; the whole table (2.4 M rows, many of inactive users) isn't converted. Landed on `main` the same day, not running on prod. Before building the image on the droplet: pin its Python base by digest.
 - 2026-12-20: Plan reviewed against the Health API 2.1 spec and today's code. Health ingestion redesigned: per-user flag in the database instead of a config allow-list, one endpoint writing straight to two tables (no cache, no queue), a key per type, delayed deletion after a logout. App section added. Order: server, MCP, app. Steps renumbered: earlier entries in this log use the old numbers.
+- 2026-12-20: Server step 1 built (issue #40): endpoint, three tables (schema v14), `health.php`, health backfill kinds, cleanups. Tested on the local stack with the issue's invented payloads; nothing deployed, the portal and our own flag are next.

@@ -17,6 +17,8 @@ Two phases (roznet/connectstats_server#15, parent roznet/connectstats#149):
 
 Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
 
+Health data uses the same windows and tasks, by hand for now (see "Health backfill" below).
+
 ## Initial backfill
 
 ```
@@ -129,7 +131,7 @@ CREATE TABLE backfills (
     backfill_id BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     cs_user_id BIGINT(20) UNSIGNED NOT NULL,
     userId VARCHAR(128),                  -- Garmin userId, for the Bearer token
-    kind VARCHAR(16) NOT NULL,            -- 'initial' (phase 2 adds its own)
+    kind VARCHAR(16) NOT NULL,            -- 'initial', or a health kind 'h_dailies'... (phase 2 adds its own)
     seq INT UNSIGNED NOT NULL,            -- window number within the kind, 0 = newest
     start_ts BIGINT(20) UNSIGNED NOT NULL,
     end_ts BIGINT(20) UNSIGNED NOT NULL,
@@ -167,6 +169,30 @@ issue). Same rules: one `initial` backfill per user (a refused one can be run ag
 credentials needed. It shows the historical data permission as of the last login.
 `php ../garmin/runbackfill.php <backfill_id>` sends one queued window now.
 
+## Health backfill
+
+One `kind` per health type (`Backfill::HEALTH_KINDS`, short names for the `VARCHAR(16)`):
+`h_dailies`, `h_sleeps`, `h_hrv`, `h_stress`, `h_metrics`, `h_skintemp`, `h_breathing`,
+`h_bodycomp`, `h_bloodpress`. Each is sent to `url_oauth2_backfill_health` + Garmin's name
+(the push name for every type we store), the data comes back through `api/garmin/health`, and
+is only stored while the user's health flag is on.
+
+```bash
+php health.php <cs_user_id> --backfill=30 --execute   # 30 more days of every type
+```
+
+- **Extends further back.** Each run asks for N days before the oldest window already
+  requested for that kind (before now the first time), with `seq` continuing. "How far back"
+  is unclear in Garmin's spec: try 30, then run again.
+- **Paced as one sequence**: the nine types' windows are `backfill_pace_seconds` apart, not
+  nine requests at once (`start()`'s `$first_slot`).
+- **Activity notifications are not silenced**: `backfill_end_for_users()` counts activity
+  kinds only, so a health backfill of today's window doesn't hold back today's activity pushes.
+- **A health 412** stops that kind's other windows but doesn't remove
+  `HISTORICAL_DATA_EXPORT` from the stored permissions, unless Garmin's message names it: a
+  412 there usually means that one type isn't shared.
+- Windows refused for lack of permission (412) are replaced by the next run.
+
 ## Configuration
 
 | Key | Default | |
@@ -175,6 +201,7 @@ credentials needed. It shows the historical data permission as of the last login
 | `backfill_window_days` | 30 | Days per Garmin request |
 | `backfill_pace_seconds` | 120 | Between two windows of a user (dev config: 2) |
 | `backfill_new_user_days` | 7 | A user is new this long after their `users` row was created |
+| `url_oauth2_backfill_health` | `https://apis.garmin.com/wellness-api/rest/backfill/` | Health types: the type's name is appended. Dev config: the mock with `?type=` |
 | `url_oauth2_backfill_activities` | `https://apis.garmin.com/wellness-api/rest/backfill/activities` | Dev config: the mock. Not `url_backfill_activities`: older configs still hold that OAuth 1.0 key (a `%s` template on the OAuth 1.0 host) |
 
 ## Testing
@@ -183,6 +210,9 @@ credentials needed. It shows the historical data permission as of the last login
   queued tasks, 202/409/412/503 handling and retries against the mock
   (`docker/dev/mock/garmin/backfill.php`, served by `php -S`), the `record_usage` trigger,
   FIT extract at any age, and the old-format table replaced (below).
+- `setup/test_health_db.php`: one window per health type, paced, a second run extends back, a
+  health 412 leaves the historical data permission alone, health backfills don't silence
+  activity notifications (the mock answers 412 to health types for `nohealth...` users).
 - `setup/test_notifications_db.php`: an activity started before the backfill end doesn't push,
   one after does.
 - `test_full.py`: the OAuth 2.0 test user's login queues 3 windows and the queue

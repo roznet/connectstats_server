@@ -859,6 +859,119 @@ def _test_delayed_task(config: Config, suite: TestSuite, max_wait: int = 40) -> 
                 f"row={row} newer_done={newer_done}/{len(newer)}")
 
 
+def _health_rows(config: Config, cs_user_id: int) -> tuple[int, int]:
+    s = _db_query(config, "SELECT COUNT(*) FROM health_summaries WHERE cs_user_id = %s", (cs_user_id,))[0][0]
+    d = _db_query(config, "SELECT COUNT(*) FROM health_daily WHERE cs_user_id = %s", (cs_user_id,))[0][0]
+    return s, d
+
+
+def _health_flag(config: Config, cs_user_id: int):
+    rows = _db_query(config, "SELECT enabled FROM health_settings WHERE cs_user_id = %s", (cs_user_id,))
+    return rows[0][0] if rows else None
+
+
+def _test_health_data(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:
+    """Health push endpoint over HTTP, health.php, and what logout, deregistration, login and
+    the inactive-users cleanup do to health data (lib/Health.php; storing details in
+    setup/test_health_db.php)."""
+    cs_dir = os.path.join(api_dir, "connectstats")
+    pushes = _load_sample("sample-health-pushes.json")
+    dailies = copy.deepcopy(pushes[0])
+    sleeps = copy.deepcopy(pushes[1])
+
+    def for_user(push: dict, user_id: str) -> dict:
+        push = copy.deepcopy(push)
+        for records in push.values():
+            for r in records:
+                r["userId"] = user_id
+        return push
+
+    suite.start_test("health push: invalid JSON is a 400")
+    resp = client._pool.request("POST", f"{client.base_url}/api/garmin/health", body=b"{not json",
+                                headers={"Content-Type": "application/json"})
+    suite.check(resp.status == 400, "health push: invalid JSON is a 400", f"status={resp.status}")
+
+    resp = _oauth2_login(client, "health-user")
+    login = resp.json_data or {}
+    suite.start_test("health user logs in")
+    suite.check(resp.ok and bool(login.get("cs_user_id")), "health user logs in", f"status={resp.status}")
+    if not login.get("cs_user_id"):
+        return
+    cs_user_id = int(login["cs_user_id"])
+
+    suite.start_test("health push for a user without the flag: 200, nothing stored")
+    resp = client.post_json("api/garmin/health", for_user(dailies, "health-user"))
+    suite.check(resp.status == 200 and _health_rows(config, cs_user_id) == (0, 0),
+                "health push for a user without the flag: 200, nothing stored", f"status={resp.status}")
+
+    suite.start_test("health.php --enable without --execute changes nothing")
+    _run_php("health.php", [str(cs_user_id), "--enable"], cs_dir, verbose=suite.verbose)
+    suite.check(_health_flag(config, cs_user_id) is None, "health.php --enable without --execute changes nothing")
+    suite.start_test("health.php --enable --execute turns the flag on")
+    ok = _run_php("health.php", [str(cs_user_id), "--enable", "--execute"], cs_dir, verbose=suite.verbose)
+    suite.check(ok and _health_flag(config, cs_user_id) == 1, "health.php --enable --execute turns the flag on")
+
+    suite.start_test("health push on the keyed URL: stored")
+    resp = client.post_json("api/garmin/health/key123", {**for_user(dailies, "health-user"), **for_user(sleeps, "health-user"),
+                                                         "epochs": [{"userId": "health-user"}]})
+    rows = _db_query(config, "SELECT steps, sleep_score FROM health_daily WHERE cs_user_id = %s AND calendar_date = '2026-12-18'", (cs_user_id,))
+    suite.check(resp.status == 200 and _health_rows(config, cs_user_id) == (2, 1) and [tuple(r) for r in rows] == [(9120, 84)],
+                "health push on the keyed URL: stored", f"status={resp.status} rows={rows}")
+
+    suite.start_test("health push: the answer has no body")
+    suite.check(resp.body.strip() == b"", "health push: the answer has no body", f"body={resp.body[:200]!r}")
+
+    for name, action in (
+            ("logout keeps the health flag and rows",
+             lambda: client.request("POST", "api/connectstats/user_disconnect", fields={"token_id": str(login["token_id"])},
+                                    headers={"Authorization": f"Bearer {login['server_token']}"})),
+            ("deregistration keeps the health flag and rows",
+             lambda: client.post_json("api/garmin/deregistration", {"deregistrations": [{"userId": "health-user"}]})),
+            ("login again: health flag and rows still there", lambda: _oauth2_login(client, "health-user"))):
+        suite.start_test(name)
+        resp = action()
+        suite.check(resp.ok and _health_flag(config, cs_user_id) == 1 and _health_rows(config, cs_user_id) == (2, 1),
+                    name, f"status={resp.status} flag={_health_flag(config, cs_user_id)} rows={_health_rows(config, cs_user_id)}")
+
+    suite.start_test("health.php shows the state")
+    result = subprocess.run(["php", "health.php", str(cs_user_id)], cwd=cs_dir, capture_output=True, text=True, timeout=60)
+    suite.check(result.returncode == 0 and "Flag: ON" in result.stdout and "sleeps" in result.stdout and "HEALTH_EXPORT yes" in result.stdout,
+                "health.php shows the state", result.stdout[-1000:] + result.stderr[-300:])
+
+    suite.start_test("health.php --rebuild --execute")
+    ok = _run_php("health.php", [str(cs_user_id), "--rebuild", "--execute"], cs_dir, verbose=suite.verbose)
+    suite.check(ok and _health_rows(config, cs_user_id) == (2, 1), "health.php --rebuild --execute")
+
+    suite.start_test("health.php --disable without --execute keeps the data")
+    _run_php("health.php", [str(cs_user_id), "--disable"], cs_dir, verbose=suite.verbose)
+    suite.check(_health_flag(config, cs_user_id) == 1 and _health_rows(config, cs_user_id) == (2, 1),
+                "health.php --disable without --execute keeps the data")
+    suite.start_test("health.php --disable --execute deletes the data")
+    ok = _run_php("health.php", [str(cs_user_id), "--disable", "--execute"], cs_dir, verbose=suite.verbose)
+    suite.check(ok and _health_flag(config, cs_user_id) == 0 and _health_rows(config, cs_user_id) == (0, 0),
+                "health.php --disable --execute deletes the data")
+
+    suite.start_test("health.php --cleanup runs")
+    ok = _run_php("health.php", ["--cleanup", "--execute"], cs_dir, verbose=suite.verbose)
+    suite.check(ok, "health.php --cleanup runs")
+
+    # Inactive users lose their health data and flag; active ones keep them
+    _run_php("health.php", [str(cs_user_id), "--enable", "--execute"], cs_dir, verbose=suite.verbose)
+    client.post_json("api/garmin/health", for_user(dailies, "health-user"))
+    active = _oauth2_login(client, "health-active").json_data or {}
+    active_id = int(active.get("cs_user_id") or 0)
+    _run_php("health.php", [str(active_id), "--enable", "--execute"], cs_dir, verbose=suite.verbose)
+    client.post_json("api/garmin/health", for_user(dailies, "health-active"))
+    _db_execute(config, "UPDATE users_usage SET last_ts = DATE_SUB(NOW(), INTERVAL 400 DAY) WHERE cs_user_id = %s", (cs_user_id,))
+    suite.start_test("inactive users cleanup deletes health data and turns the flag off")
+    ok = _run_php("cleanup_inactive_users.php", ["--days=180", "--skip-optimize"], cs_dir, verbose=suite.verbose)
+    suite.check(ok and _health_flag(config, cs_user_id) == 0 and _health_rows(config, cs_user_id) == (0, 0)
+                and _health_flag(config, active_id) == 1 and _health_rows(config, active_id) == (1, 1),
+                "inactive users cleanup deletes health data and turns the flag off",
+                f"inactive flag={_health_flag(config, cs_user_id)} rows={_health_rows(config, cs_user_id)}, "
+                f"active flag={_health_flag(config, active_id)} rows={_health_rows(config, active_id)}")
+
+
 def _test_health_and_smoke(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:
     cs_dir = os.path.join(api_dir, "connectstats")
 
@@ -1036,6 +1149,16 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "backfill integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
+    # 1d. Garmin health data: unit tests, then storing against the database (own rows only)
+    suite.start_test("health unit tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_health.php")],
+                            capture_output=True, text=True, timeout=60)
+    suite.check(result.returncode == 0, "health unit tests", result.stdout[-2000:] + result.stderr[-500:])
+    suite.start_test("health integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_health_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "health integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
     # 2. Register test users
     suite.start_test("register user 1")
     resp = client.get("api/connectstats/user_register?userAccessToken=testtoken&userAccessTokenSecret=testsecret")
@@ -1208,7 +1331,10 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     # 13. Notification with the Garmin userId in a header instead of the body
     _test_user_id_header(client, config, suite, garmin_dir)
 
-    # 13b. Health endpoint, smoke account and smoke test, scripts skip the smoke account
+    # 13b. Garmin health data: push endpoint, health.php, logout/deregistration/cleanups
+    _test_health_data(client, config, suite, api_dir)
+
+    # 13c. Health endpoint, smoke account and smoke test, scripts skip the smoke account
     _test_health_and_smoke(client, config, suite, api_dir)
     _test_task_timeout(config, suite)
     _test_delayed_task(config, suite)

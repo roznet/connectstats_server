@@ -11,7 +11,7 @@ MAIN_TABLES = [
     "cache_fitfiles", "cache_fitfiles_map",
     "activities", "weather", "fitsession", "fitfiles",
     "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
-    "activity_metrics",
+    "activity_metrics", "health_settings", "health_summaries", "health_daily",
 ]
 
 # Tables in the queue database
@@ -27,11 +27,18 @@ KEY_COLUMNS = {
     "backfills": ["backfill_id", "cs_user_id", "kind", "seq", "start_ts", "end_ts", "status"],
     "activity_metrics": ["file_id", "session_index", "cs_user_id", "metrics_version", "start_time", "sport",
                          "hr_source", "training_load", "hr_zones"],
+    "health_settings": ["cs_user_id", "userId", "enabled", "source", "enabled_ts", "disabled_ts", "disconnected_ts"],
+    "health_summaries": ["cs_user_id", "type", "start_ts", "calendar_date", "duration_s", "summary_id", "data", "received_ts"],
+    "health_daily": ["cs_user_id", "calendar_date", "ts", "steps", "resting_hr", "sleep_score", "hrv_avg", "bb_high", "vo2max",
+                     "skin_temp_dev_c", "breathing_variation", "weight_g", "bp_systolic"],
 }
 
 # Composite keys, created with the table: table -> {index name: columns}
 INDEXES = {
     "activity_metrics": {"PRIMARY": ["file_id", "session_index"], "user_start": ["cs_user_id", "start_time"]},
+    "health_settings": {"PRIMARY": ["cs_user_id"], "userId": ["userId"]},
+    "health_summaries": {"PRIMARY": ["cs_user_id", "type", "start_ts"], "user_date_type": ["cs_user_id", "calendar_date", "type"]},
+    "health_daily": {"PRIMARY": ["cs_user_id", "calendar_date"], "user_ts": ["cs_user_id", "ts"]},
 }
 
 # Tables that need AUTO_INCREMENT on their primary key
@@ -86,11 +93,11 @@ def run(config: Config, suite: TestSuite) -> None:
             suite.check(_table_exists(cursor, table), f"table '{table}' exists")
 
         # Schema version
-        suite.start_test("schema version >= 13")
+        suite.start_test("schema version >= 14")
         cursor.execute("SELECT MAX(version) AS v FROM `schema`")
         row = cursor.fetchone()
         version = int(row[0]) if row and row[0] else 0
-        suite.check(version >= 13, "schema version >= 13", f"got {version}")
+        suite.check(version >= 14, "schema version >= 14", f"got {version}")
 
         # Key columns
         for table, columns in KEY_COLUMNS.items():

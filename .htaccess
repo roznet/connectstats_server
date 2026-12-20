@@ -2,8 +2,9 @@
 RewriteEngine on
 # Garmin push URLs carry the webhook key as a last path segment, since the developer portal
 # drops query strings: api/garmin/file/<key> -> api/garmin/file.php?k=<key>
+# (health: one URL for every health type, api/garmin/health/<key>)
 # (GarminProcess::authenticate_garmin_webhook)
-RewriteRule ^api/garmin/(activities|file|deregistration)/([0-9A-Za-z]+)$ api/garmin/$1.php?k=$2 [QSA,END]
+RewriteRule ^api/garmin/(activities|file|deregistration|health)/([0-9A-Za-z]+)$ api/garmin/$1.php?k=$2 [QSA,END]
 RewriteCond %{REQUEST_FILENAME} !-d 
 RewriteCond %{REQUEST_FILENAME}\.php -f 
 RewriteRule ^(.*)$ $1.php
