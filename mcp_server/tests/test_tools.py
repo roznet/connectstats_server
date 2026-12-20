@@ -7,6 +7,8 @@ from mcp import Client
 
 from connectstats_mcp.server import build_server
 
+from conftest import OLD_FIT_SESSION, stored
+
 pytestmark = pytest.mark.anyio
 
 
@@ -75,8 +77,26 @@ async def test_get_activity_with_fit_session(store, db):
     assert fit["sport"] == "cycling"
     assert fit["start_time_utc"] == "2019-05-07T06:13:27Z"
     assert fit["training_stress_score"] == 41.2
-    assert "message_index" not in fit and "nec_lat" not in fit
-    assert out["fit_session_units"]["total_distance"] == "km"
+    assert not {"message_index", "message_index_value", "nec_lat"} & set(fit)
+    assert fit["total_distance"] == 10190.0
+    assert out["fit_session_units"]["total_distance"] == "m"
+    assert out["fit_session_units"]["enhanced_avg_speed"] == "m/s"
+    # a list is one field of one session, not several sessions
+    assert fit["time_in_hr_zone"] == [60.0, 600.0, 1000.0, 400.0, 40.0]
+
+
+@pytest.mark.parametrize("sport", [2, [2, 1]], ids=["one session", "multisport file"])
+async def test_old_format_fit_session_is_not_returned(store, db, sport):
+    """Rows phpFITFileAnalysis wrote are in km and km/h: until the account is reprocessed they
+    count as no FIT session, everywhere, rather than give values in the wrong unit."""
+    db.execute("UPDATE fitsession SET json = %s WHERE file_id = 501", [stored({**OLD_FIT_SESSION, "sport": sport})])
+    ride = db.query("SELECT activity_id FROM activities WHERE summaryId = '3625596416'")[0]["activity_id"]
+    out = await call(store, "get_activity", {"activity_id": ride})
+    assert out["fit_session"] is None and out["activity"]["has_fit_session"] is False
+    assert "fit_session_units" not in out
+    listed = await call(store, "list_activities", {"limit": 200})
+    assert not any(a["has_fit_session"] for a in listed["activities"])
+    assert (await call(store, "get_data_overview"))["with_fit_session"] == 0
 
 
 async def test_multisport_parent_lists_its_legs(store, db):
