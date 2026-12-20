@@ -256,6 +256,33 @@ $code = store( push( 'skinTemp', 'hl-on', [ 'startTimeInSeconds' => 1797700000, 
 $x( 'RENAME TABLE health_daily_off TO health_daily' );
 check( $code == 503 && count( summaries( ON ) ) == $before, 'database failure: 503, nothing stored', [ $code, count( summaries( ON ) ), $before ] );
 
+// Two pushes of a user colliding. Another process locks the day's row, then wants the settings
+// row this push holds: a deadlock, every time. It has changed more rows, so MySQL ends ours.
+$other = <<<'PHP'
+chdir( $argv[1] );
+include_once( '../shared.php' );
+$c = ( new GarminProcess() )->sql->connection;
+$c->begin_transaction();
+for( $i = 1; $i <= 60; $i++ ){
+    $c->query( sprintf( "INSERT INTO health_daily (cs_user_id, calendar_date, steps) VALUES (%d, DATE_ADD('2001-01-01', INTERVAL %d DAY), 1)", $argv[3], $i ) );
+}
+$c->query( sprintf( "UPDATE health_daily SET floors = 99 WHERE cs_user_id = %d AND calendar_date = '2026-12-18'", $argv[2] ) );
+echo "ready\n";
+usleep( 700000 );
+$ok = $c->query( sprintf( "UPDATE health_settings SET source = 'other' WHERE cs_user_id = %d", $argv[2] ) );
+$c->commit();
+echo $ok ? "done\n" : "ended\n";
+PHP;
+$proc = proc_open( [ PHP_BINARY, '-r', $other, '--', getcwd(), (string)ON, (string)OTHER ], [ 1 => [ 'pipe', 'w' ], 2 => [ 'file', "$work/server.log", 'a' ] ], $other_pipes );
+$ready = trim( (string)fgets( $other_pipes[1] ) );
+$code = store( push( 'dailies', 'hl-on', [ 'steps' => 9600 ] ) );
+$end = trim( (string)fgets( $other_pipes[1] ) );
+proc_close( $proc );
+$source = $health->settings( ON )['source'];
+check( $ready == 'ready' && $end == 'done' && $source == 'other', 'a deadlock was forced, the other side went through', [ $ready, $end, $source ] );
+check( $code == 200 && day( ON, '2026-12-18' )['steps'] == 9600, 'deadlock: tried again at once, stored', [ $code, day( ON, '2026-12-18' )['steps'] ] );
+$x( sprintf( "DELETE FROM health_daily WHERE cs_user_id = %d AND calendar_date < '2002-01-01'", OTHER ) );
+
 // --- rebuild
 
 fwrite( STDOUT, "Rebuild\n" );
@@ -332,6 +359,16 @@ check( $p->oauth2->has_permission( 'nohealth-hl', 'HISTORICAL_DATA_EXPORT' ) ===
 check( $backfill->backfill_end_for_users( [ ON, NOHEALTH ] ) == [], 'health backfills don\'t silence activity notifications' );
 $x( sprintf( "INSERT INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status) VALUES (%d, 'hl-on', 'initial', 0, 100, %d, 'requested')", ON, $now - 3600 ) );
 check( $backfill->backfill_end_for_users( [ ON ] ) == [ ON => $now - 3600 ], 'activity backfills still do' );
+
+// disable forgets the health backfills, so enabling again can ask for the deleted days
+$health->disable( ON );
+$kinds_left = array_column( $q( sprintf( 'SELECT kind FROM backfills WHERE cs_user_id = %d', ON ) ), 'kind' );
+check( $kinds_left == [ 'initial' ] && count( $q( sprintf( 'SELECT kind FROM backfills WHERE cs_user_id = %d', NOHEALTH ) ) ) == 1,
+       'disable removes the user\'s health backfills, not the activity one or another user\'s', $kinds_left );
+$health->enable( ON );
+$backfill->start_health( ON, 'hl-on', 30, [ 'h_sleeps' ] );
+$row = $q( sprintf( "SELECT * FROM backfills WHERE cs_user_id = %d AND kind = 'h_sleeps'", ON ) );
+check( count( $row ) == 1 && $row[0]['seq'] == 0 && intval( $row[0]['end_ts'] ) >= $now, 'a backfill after enabling again starts from now', $row );
 
 // --- cleanup
 

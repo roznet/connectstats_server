@@ -192,6 +192,9 @@ php health.php <cs_user_id> --backfill=30 --execute   # 30 more days of every ty
   `HISTORICAL_DATA_EXPORT` from the stored permissions, unless Garmin's message names it: a
   412 there usually means that one type isn't shared.
 - Windows refused for lack of permission (412) are replaced by the next run.
+- **Turning the flag off deletes the user's health windows**: those not sent yet never are, and a
+  backfill after turning it on again starts from that day. Garmin may answer 409 for days already
+  requested; not tested yet.
 
 ## Configuration
 
