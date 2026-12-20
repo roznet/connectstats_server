@@ -35,9 +35,11 @@ read nothing else, and never calls Garmin.
   or below it depends on the watch.
 - `end_time_utc` is computed (start + elapsed time): some watches write the start in the
   session's `timestamp`.
-- Garmin sends `manual: true` and device `unknown` for some recorded activities. `manual` is only
-  passed on when the activity has no file, and an unknown device is left out; `garmin_summary`
-  keeps both as received.
+- Garmin sends `manual: true` and device `unknown` for many recorded activities: it pushes them
+  again unasked as `manuallyUpdatedActivities` (designs/garmin-integration.md). Since #48 the
+  server keeps the device of the first push, but older rows still carry `unknown`. So `manual` is
+  only passed on when the activity has no file, and an unknown device is left out;
+  `garmin_summary` keeps both as received.
 - `fitsession` has no `cs_user_id` index (2.4 M rows on prod): look it up by `file_id` or
   through a join from `activities`, never `WHERE cs_user_id = ...` alone (72 s on prod).
 - Known limit: the overview, list and summary tools read all the user's rows in the date range,
