@@ -341,11 +341,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 ### MCP server
 
 - Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
-- **Auth**: OAuth 2.1 as the MCP spec requires. Our own authorization server: protected-resource and AS metadata, dynamic client registration (or client ID metadata documents), `/authorize` + `/token` with PKCE, refresh tokens
-  - `/authorize` signs the user in **with Garmin OAuth 2.0 only to learn `userId`**, which maps to `cs_user_id`. A `userId` without a ConnectStats account is refused
-  - We issue our own short-lived, read-only tokens; Garmin tokens are never passed to Claude
-  - Check that this second Garmin authorization doesn't invalidate the user's `garmin_oauth2` refresh token used for downloads. If it does, throw the new tokens away, and **never call DELETE `/user/registration`** on this path, which would deregister the user
-  - Alternative that skips Garmin: a pairing code shown in the app
+- **Auth and security: [mcp-auth](mcp-auth.md)** (design). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only Claude's published clients, Garmin login to learn who the user is, permissions per connection (`activities:read`, `health:read`). Garmin tokens are never passed to Claude, and a new Garmin login's tokens are saved, not dropped. If Garmin's login doesn't fit, the fallback is a pairing code shown in the app
 - **Tools** (read only):
   - `list_activities(range, sport)`
   - `get_activity(id)`: session, laps, splits, zones, sensors
@@ -398,11 +394,8 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
    - [ ] next: `activity_metrics` for lists, trends and comparisons; `fitsession` only for one activity's full detail
    - [ ] on the droplet for our own account (issue #2)
 8. [ ] MCP auth (issue #5):
-   - authorization server in the Python service (metadata, client registration, `/authorize`, `/token` with PKCE, refresh)
-   - Garmin login used only to learn `userId`
-   - check the second Garmin authorization doesn't break the download refresh token
+   - design and checklist in [mcp-auth](mcp-auth.md); built after the SSH test on our own account (issue #2)
    - test as a claude.ai custom connector on our own account: this is what the fitness agent (on claude.ai) needs
-   - domain, e.g. `mcp.connectstats.app`
 
 **FIT detail**
 9. [x] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` (PR 10, 6 Dec). Left: remove the PHP parser one release later
