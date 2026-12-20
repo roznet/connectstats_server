@@ -59,8 +59,10 @@ Post a short summary first: one line per finding, with its bucket and why.
   table, a schema change that locks or doesn't apply, private details in this public repo.
   Anything **Critical**, and **Important** findings that are about correctness.
 - **Runs on the server but isn't a blocker**: goes in this PR if you're pushing anyway,
-  otherwise a follow-up PR. `/land-pr` doesn't commit such changes directly to `main`.
-- **Docs, comments, tests**: `/land-pr` can fix these on `main` after the merge.
+  otherwise `/land-pr` fixes it on `main` after the merge (after the full suite). Only a schema
+  or config change, a change to an app response or a webhook outcome, or a new query on a big
+  table waits for a follow-up PR.
+- **Docs, comments, tests**: `/land-pr` fixes these on `main` after the merge.
 - **Unsure**: can't tell whether it changes behaviour, or it asks to undo a decision made on
   purpose in the plan or the brief. Ask.
 
