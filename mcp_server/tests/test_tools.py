@@ -5,7 +5,7 @@ import json
 import pytest
 from mcp import Client
 
-from connectstats_mcp.data import ActivityStore
+from connectstats_mcp.data import ActivityStore, fit_session_view, hr_zones_view
 from connectstats_mcp.server import build_server
 
 from conftest import FIT_SESSION, OLD_FIT_SESSION, stored
@@ -225,3 +225,61 @@ async def test_internal_errors_stay_on_the_server(db):
 
     out = await call(ActivityStore(Broken()), "get_data_overview")
     assert "Access denied" not in out["error"] and "connectstats_mcp" not in out["error"]
+
+
+async def ride_id(db):
+    return db.query("SELECT activity_id FROM activities WHERE summaryId = '3625596416'")[0]["activity_id"]
+
+
+def test_end_time_is_start_plus_elapsed():
+    # some watches write the start time in the session's `timestamp`
+    fit = fit_session_view({**FIT_SESSION, "timestamp": FIT_SESSION["start_time"]})
+    assert (fit["start_time_utc"], fit["end_time_utc"]) == ("2019-05-07T06:13:27Z", "2019-05-07T06:48:32Z")
+    no_elapsed = {k: v for k, v in FIT_SESSION.items() if k != "total_elapsed_time"}
+    assert not {"end_time_utc", "timestamp"} & set(fit_session_view(no_elapsed))
+
+
+async def test_time_in_hr_zones(store, db):
+    out = await call(store, "get_activity", {"activity_id": await ride_id(db)})
+    assert out["hr_zones"] == {"calc": "percent_max_hr", "max_heart_rate": 190, "zones": [
+        {"up_to_bpm": 100, "seconds": 60}, {"above_bpm": 100, "up_to_bpm": 120, "seconds": 600.5},
+        {"above_bpm": 120, "up_to_bpm": 140, "seconds": 1000}, {"above_bpm": 140, "seconds": None}]}
+
+
+async def test_hr_zones_missing_malformed_or_another_users(store, db):
+    ride = await ride_id(db)
+    for sql in ("UPDATE activity_metrics SET hr_zones = '{\"calc' WHERE file_id = 501",
+                "UPDATE activity_metrics SET hr_zones = NULL WHERE file_id = 501",
+                "UPDATE activity_metrics SET hr_zones = (SELECT hr_zones FROM activity_metrics WHERE file_id = 777), "
+                "cs_user_id = 2 WHERE file_id = 501",
+                "DELETE FROM activity_metrics WHERE file_id = 501"):
+        db.execute(sql)
+        out = await call(store, "get_activity", {"activity_id": ride})
+        assert out["hr_zones"] is None and out["fit_session"]["sport"] == "cycling", sql
+
+
+def test_hr_zones_that_do_not_match_their_bounds_are_given_as_stored():
+    assert hr_zones_view({"calc": None, "bounds": None, "seconds": [1, 2]}) == {"seconds": [1, 2], "bounds": None}
+    assert "zones" not in hr_zones_view({"bounds": [100], "seconds": [1, 2, 3]})
+
+
+async def test_manual_only_without_a_file_and_no_unknown_device(store, db):
+    ride = await ride_id(db)
+    summary = json.loads(db.query("SELECT json FROM activities WHERE activity_id = %s", [ride])[0]["json"])
+    db.execute("UPDATE activities SET json = %s WHERE activity_id = %s",
+               [json.dumps({**summary, "manual": True, "deviceName": "unknown"}), ride])
+    recorded = await call(store, "get_activity", {"activity_id": ride})
+    assert not {"manual", "device"} & set(recorded["activity"])
+    assert recorded["garmin_summary"]["manual"] is True  # as received
+    db.execute("UPDATE activities SET file_id = NULL WHERE activity_id = %s", [ride])
+    assert (await call(store, "get_activity", {"activity_id": ride}))["activity"]["manual"] is True
+
+
+async def test_pace_only_on_foot(store, db):
+    ride = await ride_id(db)
+    summary = json.loads(db.query("SELECT json FROM activities WHERE activity_id = %s", [ride])[0]["json"])
+    for kind, expected in (("CYCLING", False), ("LAP_SWIMMING", False), ("TRAIL_RUNNING", True), ("HIKING", True)):
+        db.execute("UPDATE activities SET json = %s WHERE activity_id = %s",
+                   [json.dumps({**summary, "activityType": kind, "averagePaceInMinutesPerKilometer": 5.5}), ride])
+        out = await call(store, "get_activity", {"activity_id": ride})
+        assert ("avg_pace" in out["activity"]) is expected, kind

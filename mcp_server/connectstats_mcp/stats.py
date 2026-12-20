@@ -16,10 +16,9 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any, Iterable
 
-from .data import Activity, format_pace
+from .data import Activity, format_pace, has_pace
 
 PERIODS = ("week", "month", "year")
-PACE_TYPES = ("RUN", "WALK", "HIK")
 MAX_PERIODS = 160
 
 
@@ -154,9 +153,9 @@ def training_summary(activities: Iterable[Activity], period: str, start: date | 
                 raise ValueError(f"More than {MAX_PERIODS} {period}s: narrow the dates or use a longer period")
             acc = totals.get(p) or _Acc()
             row: dict[str, Any] = {"period": period_label(p, period), "start": p.isoformat(),
-                                   **acc.result(with_pace=bool(sport) and any(t in sport.upper() for t in PACE_TYPES))}
+                                   **acc.result(with_pace=bool(sport) and has_pace(sport))}
             if by_type and p in types:
-                row["by_type"] = {t: v.result(with_pace=any(x in t for x in PACE_TYPES))
+                row["by_type"] = {t: v.result(with_pace=has_pace(t))
                                   for t, v in sorted(types[p].items(), key=lambda kv: -kv[1].duration_s)}
             periods.append(row)
             p = next_period(p, period)

@@ -92,7 +92,7 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 
 All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily script in the worker's crontab (to run once by hand after the deploy that adds it) deletes sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
 
-Two MySQL users: the current one only reads the tables the tools need: `activities` and `fitsession` today, `activity_metrics`, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes these three tables and nothing else. Each request uses both, one after the other: the second checks the token and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
+Two MySQL users: the current one only reads the tables the tools need: `activities`, `fitsession` and `activity_metrics` today, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes these three tables and nothing else. Each request uses both, one after the other: the second checks the token and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
 
 ## Protecting the service
 
