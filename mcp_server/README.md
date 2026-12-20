@@ -14,7 +14,7 @@ read nothing else, and never calls Garmin.
 |---|---|---|
 | `get_data_overview` | Date range, activities per type, how many have FIT session detail | `activities`, `fitsession` |
 | `list_activities(start_date, end_date, sport, limit, offset)` | Newest first: distance, time, pace, HR, elevation, calories, device | Garmin summary |
-| `get_activity(activity_id)` | Full Garmin summary, the FIT `session` message (training effect, power, TSS, running dynamics) when extracted, multisport legs | `activities`, `fitsession` |
+| `get_activity(activity_id)` | Full Garmin summary, the FIT `session` message (training effect and load, power, TSS, HR zones, running dynamics) when available, multisport legs | `activities`, `fitsession` |
 | `get_training_summary(period, start_date, end_date, sport, by_type)` | Totals per week / month / year, by type | computed from Garmin summaries |
 
 - Dates are the activity's **local** date (Garmin's `startTimeOffsetInSeconds`). `sport` is a
@@ -23,11 +23,12 @@ read nothing else, and never calls Garmin.
   paces), HR is time-weighted, multisport parents are skipped (their legs carry the numbers),
   and an average over no activity is left out rather than shown as 0. `n_with_*` says how many
   activities each value covers.
-- FIT session coverage varies by account: today's import skips activities recorded more than
-  5 days ago (`ignore_fitextract_hours_threshold`), so new backfills get none, but history
-  extracted earlier is stored (2,781 of 2,891 activities on one long-standing account).
-  `get_data_overview` reports it. Laps, splits, zones and streams need `fitjson`
-  (FitFileParser on Linux), a later step.
+- The FIT session is served in one format, `fitjson`'s (FIT units: m, m/s). Rows written before
+  6 Dec 2026 are in phpFITFileAnalysis's (km, km/h, `sport` as a number) and count as no FIT
+  session. **Convert an account before giving it MCP access**, see below. `get_data_overview`
+  reports the coverage.
+- Only the first session of a multisport file is in `fitsession`. `activity_metrics` has one row
+  per session; the tools don't read it yet. Laps, splits and streams are a later step.
 - `fitsession` has no `cs_user_id` index (2.4 M rows on prod): look it up by `file_id` or
   through a join from `activities`, never `WHERE cs_user_id = ...` alone (72 s on prod).
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
@@ -82,11 +83,26 @@ claude mcp add --transport http connectstats http://localhost:8090/mcp --header 
 `test.py full` does it), and again on a new database. It grants SELECT on `activities` and
 `fitsession` only.
 
-On the droplet, without opening a port, stdio over SSH works the same way:
+On the droplet, without opening a port, stdio over SSH works the same way. `--no-deps` matters
+there: without it compose may recreate `db` to start the service's dependencies.
 
 ```bash
-claude mcp add connectstats -- ssh <droplet> "cd <stack dir> && docker compose run --rm -T mcp stdio --cs-user-id <id>"
+claude mcp add connectstats -- ssh <droplet> "cd <stack dir> && docker compose run --rm --no-deps -T mcp stdio --cs-user-id <id>"
 ```
+
+### Convert an account first
+
+In the worker, from `api/connectstats` (dry run without `--execute`):
+
+```bash
+php reprocess_activity_metrics.php --user=<cs_user_id> --fitsession             # counts
+php reprocess_activity_metrics.php --user=<cs_user_id> --fitsession --execute
+```
+
+It parses the stored FIT files again, fills `activity_metrics` and rewrites `fitsession` in the
+`fitjson` format. Give `--fitsession` on the first run: a file that already has metrics is only
+parsed again if its `sport` is a single number, which an old multisport row may not have. Files
+that are missing or unreadable keep their old row, so those activities have the summary only.
 
 ## Layout
 

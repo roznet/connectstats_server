@@ -294,7 +294,9 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
    - [x] Python container in the compose stack (`docker-compose.mcp.yml` overlay), with a read-only MySQL user (`create_db_user.sh`: SELECT on `activities` and `fitsession` only)
    - [x] `get_data_overview`, `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first trends tool, `get_training_summary`
    - [x] a fixed dev token for Claude Code (hashes in `CS_MCP_TOKENS`), plus stdio for one user; no OAuth yet
-   - [ ] tried in Claude Code on real data (own account)
+   - [x] one `fitsession` format: the service only serves `fitjson` rows; older ones count as no FIT session until the account is reprocessed with `--fitsession`
+   - [ ] own account reprocessed on prod, then tried in Claude Code on real data
+   - [ ] next: `activity_metrics` for lists, trends and comparisons; `fitsession` only for one activity's full detail
 
 **After the OAuth 2.0 migration is complete**
 4. [ ] Deploy health ingestion (allow-list: our account only), enable Daily Health Stats and set the endpoint URLs:
@@ -338,3 +340,4 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
 - 2026-12-01: MCP proof of concept (step 3) in `mcp_server/`: Python, MCP SDK 2.x, stdio and Streamable HTTP with dev tokens, four read-only tools on `activities` + `fitsession`. Tested with SQLite fixtures and once against MariaDB filled by `test.py full`. Review on prod: FIT session coverage is good for a long-standing account (2,781 of 2,891 activities, 93-100% per year since 2019), even though today's import skips activities recorded more than 5 days ago, so new backfills get none. `fitsession` (2.4 M rows) has no `cs_user_id` index: looking it up by user alone took 72 s, so the service goes through `file_id`. Laps, splits and streams still need `fitjson` and the reprocessing (steps 7-8).
 - 2026-12-06: `fitjson` in the image and `runfitextract` switched (PR 10). Then step 8 started: `activity_metrics` (schema v13) filled at import, `reprocess_activity_metrics.php` for stored files. Checked on the private samples (ski tour: 250 m climbed at the watch's 205 m/h, wrist HR, load 146.7; ride: power meter as sensor, TSS 24.8; strength: 12 sets, 136 reps) and gearstest.fit (strap). Best-effort curve deferred (needs records). Not deployed.
 - 2026-12-19: `activity_metrics` landed on `main` (PR 11), after a review: keys created with the table, profile names that utf8 refuses, `--fitsession` without weather calls. Not deployed yet; then the reprocessing of stored files on prod.
+- 2026-12-20: MCP service (PR 8) rebased and cut to one FIT session format. **Decision: `fitjson` is the only `fitsession` format readers support.** An account is converted (`reprocess_activity_metrics.php --fitsession`) before it gets MCP access, rather than having every reader translate km / km/h rows; the whole table (2.4 M rows, many of inactive users) isn't converted.
