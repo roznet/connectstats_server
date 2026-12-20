@@ -1,6 +1,6 @@
-# Health Data + MCP Server Plan
+# Health Data + MCP Server + App Plan
 
-> Plan; the MCP proof of concept (step 3) is built in `mcp_server/`. Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. **Starts after the [OAuth 2.0 migration](oauth2-migration.md) is complete** (deadline 31 Dec 2026). Update the checklists as work lands.
+> Plan. Built so far: FIT detail (`fitjson`, `activity_metrics`) and an MCP proof of concept in `mcp_server/` (PR #8, not running on prod). Health data: designed, not built. Started 2026-11-29. Goal: let Claude (any MCP client) read a user's ConnectStats data, meaning activities, the detail of their FIT files, and Garmin health data (sleep, HRV, resting HR...), with each user signing in themselves. The [OAuth 2.0 migration](oauth2-migration.md) it waited for is nearly done (Garmin told on 14 Dec 2026). Update the checklists as work lands.
 
 ## Why
 
@@ -15,15 +15,20 @@ The Strava connector only gives Claude activities, and Strava's data is weak on 
 
 ## What is available, and from where
 
+Health data comes as **JSON summaries, not FIT files**: the numbers and the detailed curves (maps of seconds since the start to a value) in one record. The watch's own monitoring FIT files are not in the API. What a user gets depends on their watch.
+
 | Need | Available | Source |
 |---|---|---|
 | HRV nightly avg, 5-min high, overnight values | ✅ | Health API `hrv` |
 | HRV 7-day baseline band / status | ❌ | Not in the Health API spec. Could be computed from the nightly values, but it wouldn't be Garmin's band |
-| Resting HR, stress, Body Battery | ✅ | Health API `dailies`, `stressDetails` |
+| Resting HR, HR through the day, stress, Body Battery charged and drained | ✅ | Health API `dailies` |
+| Body Battery level (high, low, curve), stress curve | ✅ | Health API `stressDetails` only |
 | Sleep stages, score, wake times, naps, overnight SpO2 and respiration | ✅ | Health API `sleeps` |
 | Respiration, skin temperature, Pulse Ox | ✅ | `allDayRespiration`, `skinTemp`, `pulseox` |
 | VO2max, fitness age | ✅ | `userMetrics` |
 | Body composition, blood pressure | ✅ | `bodyComps`, `bloodPressures` |
+| Breathing variations, nutrition, hydration | ✅ | `breathingVariations`, `nutrition`, `hydration` |
+| Training readiness | ❌ | Not in the Health API spec |
 | HR series and its sensor | ✅ | FIT `record` + `device_info` (see sample below) |
 | Training effect (aerobic/anaerobic), per-activity load | ✅ | FIT `session` |
 | Recovery time | ⚠️ | Not found in the sample file. Possibly in undocumented messages |
@@ -38,23 +43,25 @@ Activity details need **no new Garmin work**: the server already downloads and s
 
 Health API spec: *Health API 2.1* (PDF, 10/30/2026, kept outside the repo). Status in the Developer Portal on 2026-11-29: **Daily Health Stats approved but not enabled**, Activity enabled, Historical Data Export (backfill) approved and enabled, Women's Health not approved.
 
-- **Don't enable health until our endpoints exist.** The portal says the APIs selected correlate with the sharing permissions users control in Garmin Connect, so enabling probably changes the consent screen. Doing that during the OAuth 2.0 rollout would ask users to share data the app doesn't use yet.
-- **Permissions**: today our own `/user/permissions` answer is `["ACTIVITY_EXPORT"]`. After enabling, check on our own account whether a health permission appears without logging in again. That decides whether existing users must log in again to share health data.
+- **Don't enable health until our endpoint is deployed**, but enable it before our own new login, or Garmin can't offer the permission. The portal says the APIs selected correlate with the sharing permissions users control in Garmin Connect, so enabling probably changes the consent screen. Doing that during the OAuth 2.0 rollout would ask users to share data the app doesn't use yet.
+- **Permissions**: today our own `/user/permissions` answer is `["ACTIVITY_EXPORT"]`. After enabling, check on our own account whether a health permission appears without logging in again. Expect not: the historical data permission needed a new login (17 Dec 2026, [backfill](backfill.md)).
 - **Open question for Garmin**: whether the license allows exposing users' data to an AI assistant or third-party client (MCP) at their request. The spec says nothing about retention, sharing or AI. Ask before opening it to users.
 - **Spec rule**: sleep qualifiers must keep Garmin's descriptors (EXCELLENT/GOOD/FAIR/POOR) (p.16).
 
 ### Health API mechanics (from the spec)
 
-- **Push**: Garmin POSTs the full summaries to one URL per type: `{"<type>": [{userId, ...}]}`. Answer 200 within 30 s, before processing (p.5). Retries go on for up to 7 days.
+- **Push**: Garmin POSTs the full summaries to one URL per type: `{"<type>": [{userId, ...}]}`. Answer within 30 s (p.5; the spec says before processing, our storing takes milliseconds). Anything but a 200 is retried hourly for up to 7 days.
 - **Ping/pull exists, but use push.** With push, data arrives in the POST like activities do, and "ad-hoc requests for data are not permitted" (p.45). The MCP server never calls Garmin: it only reads our database.
-- **Updates**: Garmin re-sends a summary with the same start time and type and an equal or longer duration, and we must replace the old one (p.7). Sleep goes from TENTATIVE to FINAL, and dailies grow during the day. The spec doesn't promise `summaryId` is stable across updates, so **key on (`userId`, type, `startTimeInSeconds`)**.
+- **Updates**: Garmin re-sends a summary with the same start time and type and an equal or longer duration, and we must replace the old one (p.7). Sleep goes from TENTATIVE to FINAL, and dailies grow during the day. The spec doesn't promise `summaryId` is stable across updates, so **don't key on it**. Not every type has a `startTimeInSeconds`: see the keys per type in "Health ingestion".
 - **Backfill**: `GET /wellness-api/rest/backfill/{type}?summaryStartTimeInSeconds=&summaryEndTimeInSeconds=`, at most **1 month per request**. It returns 202 and the data arrives later as ordinary pushes. Requesting the same period again returns 409. Client limit: 10,000 days/minute (p.43-44).
 - **Errors**: 412 means the user hasn't allowed that summary type. Treat it as no access, not as a failure.
 - **Spec inconsistencies to code around**:
-  - `breathingVariations` is in the push list but not the ping list.
+  - `breathingVariations` is in the push list but not the ping list, and has no start time of its own. Its offset is `startTimeOffsetInSeconds` in the table, `timeOffsetInSeconds` in the examples.
+  - Sleep's unmeasurable time is `unmeasurableSleepInSeconds` or `unmeasurableSleepDurationInSeconds`.
+  - Field names in the `bodyComps` examples start with a space, probably a typo.
   - Health snapshot uses `offsetStartTimeInSeconds`.
   - Stress details name the event list both `bodyBatteryActivityEventList` and `bodyBatteryActivityEvents`.
-- **Garmin source IPs** are listed (p.6). They could be allow-listed on the new endpoints.
+- **Garmin source IPs** are listed (p.6). They could be allow-listed on the new endpoint.
 
 ## FIT file: findings from a sample
 
@@ -162,21 +169,99 @@ Done: FitFileParser 2.0.0 (Linux port, 2 Dec), 2.1.0 (`fitjson activity`, 6 Dec)
 
 ### Health ingestion
 
+Decided 2026-12-20, after checking the plan against the spec and the code. Built in server step 1 (see "Order").
+
 ```
-Garmin push POST /api/garmin/health/{type}   (one URL per type in the endpoint tool)
-   → save raw JSON to cache_health (answer 200 immediately)
-   → queue task → parse → upsert into health tables
+Garmin push POST /api/garmin/health/<webhook key>   (one endpoint, the same URL for every type)
+   → drop the records of users without our flag
+   → health_summaries (Garmin's record, compressed) + health_daily (the day's numbers), one transaction
+   → 200 once stored, 503 if the database failed
 ```
 
-- [ ] Endpoints and cache table, following `activities.php` / `cache_activities`
-- [ ] **Allow-list**: once Daily Health Stats is enabled on the prod key, Garmin may push health data for every user who grants the permission, not only us. The endpoint answers 200 to every push, but only stores data for users on a config list (`health_users`, a list of `cs_user_id`, at first only ours), and later for users who opted in. Other pushes are dropped before the cache table, and only counted. This limits load and storage, and keeps health data of users who never opted in off the server (GDPR)
-- [ ] Table `health_summaries`: `userId`, `cs_user_id`, `type`, `startTimeInSeconds`, `calendarDate`, `durationInSeconds`, `summaryId`, `json`, timestamps. Unique on (`userId`, `type`, `startTimeInSeconds`); an update replaces the row
-- [ ] Extracted columns, or a `health_daily` table per user and date, for trend queries without JSON parsing: resting HR, sleep duration and score, HRV avg, Body Battery high/low, stress avg, VO2max, weight
-- [ ] Types to enable first: `dailies`, `sleeps`, `hrv`, `stressDetails`, `userMetrics`, `skinTemp`, `allDayRespiration`, `bodyComps`. Leave `epochs` and `healthSnapshot` off: they're high volume and of little use to Claude
-- [ ] Backfill: extend [backfill](backfill.md) to the health types, at most 1 month per request, and handle the 409
-- [ ] Permissions: handle the `userPermissionsChange` webhook (open item in the OAuth 2.0 plan), refresh `garmin_oauth2.permissions`, and treat 412 as no access
-- [ ] Deregistration and cleanup also delete health rows
-- [ ] Storage estimate per user per year before enabling for everyone
+**One endpoint, no cache table, no queue.** Unlike activities there's no file to download: storing a record takes milliseconds, well inside Garmin's 30 s. The payload names its own types (`{"sleeps": [...]}`), so one URL serves all. Writing straight to the final table also avoids keeping every version of a day, which Garmin re-sends as it grows. Add `health` to the webhook key rule in `.htaccess`.
+
+- Invalid JSON: 400. A record we can't key (no date or time): skip it, note it in `error_health`, still 200, or Garmin would re-send the whole push for 7 days. A database failure: 503, and Garmin retries hourly for up to 7 days. Storing is idempotent, so a partly stored push can be sent again.
+- **Never copy health values into `error_*` tables or logs**: type, date and message only.
+- A type we don't store: 200, dropped.
+
+#### The flag
+
+Table `health_settings`: `cs_user_id` (primary key), `userId` (unique, the webhook looks users up by it), `enabled`, `source` (`admin` or `app`), `enabled_ts`, `disabled_ts`, `disconnected_ts`. In the database rather than the config, so that the app can later switch the same flag. `enabled_ts` and `source` are also the record of consent. Set by hand for our own account first.
+
+Our flag and Garmin's permission are separate, and both are needed:
+
+| Our flag | Garmin permission | Result |
+|---|---|---|
+| Off | Either | What Garmin sends is dropped before anything is stored |
+| On | Missing | Nothing arrives. The app will be told `"health": "needs_permission"` (app step) |
+| On | Granted | Stored |
+
+- Off + granted will happen: once health is enabled in the portal, anyone logging in may be offered the permission and accept it.
+- **Nobody has the permission today.** A user gets it only by logging out and in again **after** health is enabled in the portal, ticking health (and historical data for the backfill). Same flow as [the historical data permission](backfill.md).
+- The permission's real name is unconfirmed: our mock says `HEALTH_EXPORT`. Keep it in a config key with that default, and correct it after the first real login. Storing a push depends only on the flag: data arriving proves the permission.
+- Turning the flag off deletes the user's health rows. Take the settings row's lock both when storing and when disabling, so a push in flight can't store after the delete.
+
+#### Logout and deregistration don't delete at once
+
+Granting the permission **is** a logout and a login, and a logout makes Garmin send a deregistration. Deleting then would lose the setting and the history in the middle of the flow, and Garmin may refuse (409) to send the same period again. So:
+
+- Logout, deregistration and a rejected refresh token leave the health rows alone.
+- A daily cleanup marks `disconnected_ts` for users with no `garmin_oauth2` row, clears it when they're back, and after 30 days disconnected deletes their health data and turns the flag off.
+- `cleanup_inactive_users.php` also deletes health rows of inactive users and turns the flag off. Once MCP is in use, MCP calls must count as use of the app for this.
+
+#### Tables
+
+Two tables, because the two kinds of data are read differently. Create their keys with the tables: `ensure_schema()` doesn't manage indexes later (pattern: `ActivityMetrics::COLUMNS` / `KEYS`).
+
+`health_summaries`: Garmin's record, the latest version only, for one day's or night's detail, and to refill `health_daily` when a column is added.
+- `cs_user_id`, `type`, `start_ts`, `calendar_date`, `duration_s`, `summary_id`, `data` (`MEDIUMBLOB`, gzip of the JSON), `received_ts` (milliseconds)
+- Primary key (`cs_user_id`, `type`, `start_ts`), index (`cs_user_id`, `calendar_date`, `type`)
+- **Keep Garmin's JSON intact.** Decoding to PHP arrays and encoding again turns `{}` and `{"0": 55}` into lists (`[]`, `[55]`): decode to objects. Leave out `userId` and `userAccessToken`.
+
+`health_daily`: one row per user and day with typed columns, for trends, the app and most MCP questions.
+- Primary key (`cs_user_id`, `calendar_date`), index (`cs_user_id`, `ts`) for "days changed since" (app sync). `ts` changes only when a value does.
+- NULL means not measured. Values outside a plausible range, and Garmin's negative stress codes, become NULL.
+- When a record is stored, the columns of its type are recomputed from the stored records of that user, type and day, so a rebuild from `health_summaries` gives the same row.
+
+| Type (push name) | Key (`start_ts`) | `health_daily` columns, from these fields |
+|---|---|---|
+| `dailies` | `startTimeInSeconds` | `durationInSeconds` (how complete the day is), `steps`, `distanceInMeters`, `activeKilocalories`, `bmrKilocalories`, `floorsClimbed`, `moderateIntensityDurationInSeconds`, `vigorousIntensityDurationInSeconds`, `minHeartRateInBeatsPerMinute`, `maxHeartRateInBeatsPerMinute`, `restingHeartRateInBeatsPerMinute`, `averageStressLevel`, `maxStressLevel`, `stressQualifier`, `bodyBatteryChargedValue`, `bodyBatteryDrainedValue` |
+| `sleeps` | `startTimeInSeconds` | start, end (last `endTimeInSeconds` of `sleepLevelsMap`), `durationInSeconds` (excludes awake time), `deepSleepDurationInSeconds`, `lightSleepDurationInSeconds`, `remSleepInSeconds`, `awakeDurationInSeconds`, `totalNapDurationInSeconds`, `overallSleepScore.value` and `.qualifierKey`, `validation`, averages of `timeOffsetSleepRespiration` and `timeOffsetSleepSpo2`, lowest SpO2 |
+| `hrv` | `startTimeInSeconds` | `lastNightAvg`, `lastNight5MinHigh` |
+| `stressDetails` | `startTimeInSeconds` | Body Battery high and low, from `timeOffsetBodyBatteryValues` |
+| `userMetrics` | none: calendar date | `vo2Max`, `vo2MaxCycling`, `fitnessAge` |
+| `skinTemp` | `startTimeInSeconds` | `avgDeviationCelsius` |
+| `breathingVariations` | none: calendar date | `variation` (trim it: the spec's examples have spaces) |
+| `bodyComps` | `measurementTimeInSeconds` | `weightInGrams`, `bodyFatInPercent`, `muscleMassInGrams` |
+| `bloodPressures` | `measurementTimeInSeconds` | `systolic`, `diastolic`, `pulse` |
+
+- **Types without a time** use midnight UTC of `calendarDate` as `start_ts`. **Types without `calendarDate`** (`bodyComps`, `bloodPressures`) use the local date of the measurement: time plus `measurementTimeOffsetInSeconds`.
+- **Several records on one day**: the latest measurement for `bodyComps` and `bloodPressures`, the last one received for the others. A sleep's start can move between its tentative and final version, which leaves two records for one night.
+- **Late retries**: `dailies` and `stressDetails` only grow, so a shorter one than the stored record is an old push being retried: ignore it. Any other type always replaces.
+- `averageHeartRateInBeatsPerMinute` in `dailies` is a **7-day** average, not the day's: leave it out of `health_daily`.
+- **Not stored**: `epochs` and `allDayRespiration` (15-minute records, high volume; `sleeps` has the overnight respiration), `healthSnapshot`, `pulseox` (`sleeps` has the overnight values), `nutrition`, `hydration`. Easy to add later, but what's dropped meanwhile needs a backfill.
+
+#### Size (estimates, to measure on our own account)
+
+Per user and day, raw JSON: `dailies` up to ~60 KB (HR every 15 s, up to 5,760 values), `sleeps` ~13 KB, `stressDetails` ~10 KB, `hrv` ~1 KB. About 30 MB a year raw, perhaps 5 MB compressed. `health_daily` is 365 small rows. MySQL is fine for this. Never one row per sample: that's over 7,000 rows per user and day. If it grows with many users, move `data` to S3 as FIT files do, or keep one HR value per minute; `health_daily` stays in MySQL.
+
+#### Backfill
+
+Reuse `Backfill` ([backfill](backfill.md)) with one `kind` per health type. Started by hand at first, with a command for one user; automatic after the login that grants the permission once we know how it behaves (app step).
+
+- URL `https://apis.garmin.com/wellness-api/rest/backfill/<name>`. The name is the push name for all the types we store. (It differs for two we don't: `pulseOx`, `respiration`.)
+- **How far back is unclear**: "The maximum date range for a single request is 1 month (from today)", "User rate limit: 1 month". Test on our own account: 30 days, then extend further back. A second run must add the older windows, not skip because the kind exists.
+- `kind` is `VARCHAR(16)`: use short names.
+- **Side effects on activities to avoid**: `backfill_end_for_users()` takes the latest end over every kind, so a health backfill would silence activity notifications: count activity kinds only. A 412 on a health type must not remove `HISTORICAL_DATA_EXPORT` from the stored permissions unless Garmin's message names it ("... required HISTORICAL_DATA_EXPORT").
+- Pace the types too, not only the windows of one type.
+
+#### Checklist
+
+- [ ] Endpoint, rewrite rule, the three tables (schema bump), `reset_schema()` and schema tests
+- [ ] Command line tool: show a user's state (flag, permission, rows per type, size, backfills), enable, disable, backfill N days, rebuild `health_daily`, daily cleanup. Like `backfill.php`, it only shows unless given `--execute`
+- [ ] Backfill kinds and the two side effects above, mock included
+- [ ] Cleanup of inactive users
+- [ ] `userPermissionsChange` webhook: still open in the OAuth 2.0 plan, not in step 1
 
 ### FIT detail: the `fitjson` contract
 
@@ -269,67 +354,74 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
   - `get_trends(metric, range)`
 - Responses say where each number comes from (Garmin field vs computed) and keep Garmin's sleep descriptors
 
+### App
+
+Not designed in detail yet (2026-12-20). After the MCP tools, as using those will show which metrics deserve a screen.
+
+- **Sync**: one endpoint returns the `health_daily` rows changed since the last sync, because Garmin revises past days; another returns the detail of one day or night from `health_summaries`. Stored in the app for offline use.
+- **Switch and permission**: a setting turns the flag on and off (off deletes the data on the server, say so). On without the permission: `"health": "needs_permission"` in the login and search answers, and the app offers to log in again, like the historical data prompt it already has. After that login the backfill starts by itself.
+- **Screens**: last night, today against the baseline, trends. Later, sleep and HRV next to training load.
+- **Apple Health** stays a separate source (the app reads steps, HR, distance and weight from it): don't count a day twice.
+- Resting HR can then feed the app's training zones (`designs/training-zones.md` in the app repository).
+
+**Who computes the HRV and resting HR baselines** (proposed, not settled): the server, once, shown by both the app and MCP. The app computes its own activity stats (decided 2 Dec 2026, `designs/stats-graphs-modernization.md` in the app repository) because Strava and Apple Health data never reach the server. Garmin health data always does, so the reason doesn't apply here. Labelled as ours, not as Garmin's HRV status.
+
 ### Testing and environments
 
 There's no remote dev instance, and no `garmin_dev` route: health data only comes from a real watch, and the watch feeds the prod account.
-- **Local stack**: all the code, with pushes replayed from the spec's payload examples (plus variants: an update with a longer duration, a TENTATIVE sleep then FINAL, a 412, a user not on the allow-list). Tests in `connectstats_test`.
-- **Prod, own account only**: real pushes through the allow-list, then a backfill of our own account. This is the first contact with real Garmin health data.
+- **Local stack**: all the code, with pushes replayed from the spec's payload examples (plus variants: an update with a longer duration, an old shorter one arriving late, a TENTATIVE sleep then FINAL, a 412, a user without the flag). Tests in `connectstats_test`.
+- **Prod, own account only**: real pushes with only our flag on, then a backfill of our own account. This is the first contact with real Garmin health data.
 - **MCP**: first in Claude Code with a fixed token (custom header), locally then on prod. The fitness agent runs on claude.ai, and claude.ai connectors need OAuth, so the OAuth server is the milestone that makes it useful there.
 
 ## Order
 
-The server work runs in parallel with the [FitFileParser](https://github.com/roznet/FitFileParser) port (separate repo: Linux port and the `fitjson` tool, safety-net tests first). Nothing reaches prod until the OAuth 2.0 migration is done. As of 29 Nov the app is released and our own OAuth 2.0 login works; what's left is turning `garmin_login` on, the exchange re-runs and telling Garmin.
+Server, then MCP, then app (2026-12-20). MCP comes before the app because it needs no App Store release.
 
-**Now, local only (no deploy)**
-1. [ ] Ask Garmin about license terms for AI / third-party (MCP) access
-2. [ ] Health ingestion, built and tested on the local compose stack:
-   - schema bump: `cache_health`, `health_summaries`, `health_daily`
-   - `POST /api/garmin/health/{type}`: save raw JSON, answer 200, queue the processing
-   - upsert keyed by (`userId`, type, `startTimeInSeconds`), and fill `health_daily`
-   - deregistration and cleanup delete health rows
-   - the `health_users` allow-list
-   - tests in `connectstats_test` from the spec's payload examples
-   - first types: `sleeps`, `dailies`, `hrv`, `userMetrics`; then `stressDetails`, `skinTemp`, `allDayRespiration`, `bodyComps` on the same code
-3. [ ] MCP service skeleton (proof of concept in [`mcp_server/`](../mcp_server/README.md), local only):
+**Health data**
+1. [ ] **Server**: "Health ingestion" above, on the local stack. GitHub issue, implemented as one PR. No health tools, app endpoint or automatic backfill yet
+2. [ ] **Deploy.** Nothing changes for users: Garmin sends no health data yet
+3. [ ] **Portal**: enable Daily Health Stats and Historical Data for the stored types, all with the one keyed URL. Check the URLs stay saved, and leave the types we don't store disabled. New users may then see a health option on Garmin's consent screen before the app uses it, so don't leave a long gap before step 6
+4. [ ] **Our account**: turn on the flag, log out and in, tick health and historical data. Check the permission's real name, then backfill 30 days, then further back
+5. [ ] **Watch it for a week or two**: compare with Garmin Connect, measure rows and bytes per day and how often a day is re-sent. Meanwhile the MCP health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV and resting HR baselines. Usable in Claude Code with the fixed token. The MCP's MySQL user needs SELECT on the health tables
+6. [ ] **App**: see "App"
+
+**MCP, in parallel**
+7. [ ] MCP service skeleton (proof of concept in [`mcp_server/`](../mcp_server/README.md), local only; issue #1):
    - [x] Python container in the compose stack (`docker-compose.mcp.yml` overlay), with a read-only MySQL user (`create_db_user.sh`: SELECT on `activities` and `fitsession` only)
    - [x] `get_data_overview`, `list_activities`, `get_activity` (from `activities` + `fitsession`) and a first trends tool, `get_training_summary`
    - [x] a fixed dev token for Claude Code (hashes in `CS_MCP_TOKENS`), plus stdio for one user; no OAuth yet
    - [x] one `fitsession` format: the service only serves `fitjson` rows; older ones count as no FIT session until the account is reprocessed with `--fitsession`
    - [ ] own account reprocessed on prod, then tried in Claude Code on real data
    - [ ] next: `activity_metrics` for lists, trends and comparisons; `fitsession` only for one activity's full detail
-
-**After the OAuth 2.0 migration is complete**
-4. [ ] Deploy health ingestion (allow-list: our account only), enable Daily Health Stats and set the endpoint URLs:
-   - permission check on our own account: does health appear, or is a new login needed?
-   - backfill our own account (1 month per request)
-   - storage estimate per user per year
-5. [ ] MCP auth:
+   - [ ] on the droplet for our own account (issue #2)
+8. [ ] MCP auth (issue #5):
    - authorization server in the Python service (metadata, client registration, `/authorize`, `/token` with PKCE, refresh)
    - Garmin login used only to learn `userId`
    - check the second Garmin authorization doesn't break the download refresh token
    - test as a claude.ai custom connector on our own account: this is what the fitness agent (on claude.ai) needs
    - domain, e.g. `mcp.connectstats.app`
-6. [ ] Health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV / resting HR bands. Usable in Claude Code with the fixed token before step 5 is done
 
-**When `fitjson` schema 1 lands**
-7. [x] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` (PR 10, 6 Dec). Left: remove the PHP parser one release later
-8. [ ] `activity_metrics` and a one-time reprocessing of stored files; then `get_activity_streams`, `get_best_efforts`, split and zone stats
+**FIT detail**
+9. [x] Binary in the image. Run it side by side with phpFITFileAnalysis, then switch `runfitextract` (PR 10, 6 Dec). Left: remove the PHP parser one release later
+10. [ ] `activity_metrics` and a one-time reprocessing of stored files; then `get_activity_streams`, `get_best_efforts`, split and zone stats
    - [x] table filled at import, reprocessing script (6 Dec, local; `full` 151/151)
    - [ ] deploy, run the reprocessing on prod (see "Stats over time")
    - [ ] MCP tools on it (`mcp_server/` reads `activities` + `fitsession` today): trends of load and training effect, climb rate, zones per period
    - [ ] best-effort curve
 
 **Before opening to users**
-9. [ ] GDPR: health data is a special category, so it needs explicit opt-in consent. Also a privacy policy update, deletion on deregistration, and a statement of what is shared with the MCP client
-10. [ ] Opt-in (app or MCP login). Per-user rate limits and usage logging on MCP tools (`usage` pattern)
-11. [ ] Garmin's answer, then a gradual rollout
+11. [ ] Ask Garmin about license terms for AI / third-party (MCP) access. **Not sent yet, can go now**
+12. [ ] GDPR: health data is a special category, so it needs explicit opt-in consent. Also a privacy policy and App Store privacy label update, deletion (see "Logout and deregistration"), and a statement of what is shared with the MCP client
+13. [ ] Opt-in through the app's switch. Per-user rate limits and usage logging on MCP tools (`usage` pattern)
+14. [ ] Garmin's answer, then a gradual rollout
 
 **Decisions to settle early**
 - [ ] MCP service: Python in the same compose stack (recommended) or separate
 - [ ] How the MCP service reads FIT files: the S3 cache directly, or a small PHP endpoint
-- [ ] Opt-in per user, or on by default
-- [ ] `health_daily` columns (before writing the ingestion code)
-- [x] No `garmin_dev` route for health: local replay of spec samples, then prod with the allow-list (2026-11-29)
+- [x] Opt-in per user, with a flag in `health_settings` (2026-12-20)
+- [x] `health_daily` columns: in "Health ingestion" (2026-12-20)
+- [ ] Who computes the HRV and resting HR baselines: the server is proposed, see "App"
+- [x] No `garmin_dev` route for health: local replay of spec samples, then prod with only our own flag on (2026-11-29)
 - [x] MCP testing in Claude Code with a fixed token first; OAuth before claude.ai (2026-11-29)
 
 ## Progress log
@@ -341,3 +433,4 @@ The server work runs in parallel with the [FitFileParser](https://github.com/roz
 - 2026-12-06: `fitjson` in the image and `runfitextract` switched (PR 10). Then step 8 started: `activity_metrics` (schema v13) filled at import, `reprocess_activity_metrics.php` for stored files. Checked on the private samples (ski tour: 250 m climbed at the watch's 205 m/h, wrist HR, load 146.7; ride: power meter as sensor, TSS 24.8; strength: 12 sets, 136 reps) and gearstest.fit (strap). Best-effort curve deferred (needs records). Not deployed.
 - 2026-12-19: `activity_metrics` landed on `main` (PR 11), after a review: keys created with the table, profile names that utf8 refuses, `--fitsession` without weather calls. Not deployed yet; then the reprocessing of stored files on prod.
 - 2026-12-20: MCP service (PR 8) rebased and cut to one FIT session format. **Decision: `fitjson` is the only `fitsession` format readers support.** An account is converted (`reprocess_activity_metrics.php --fitsession`) before it gets MCP access, rather than having every reader translate km / km/h rows; the whole table (2.4 M rows, many of inactive users) isn't converted. Landed on `main` the same day, not running on prod. Before building the image on the droplet: pin its Python base by digest.
+- 2026-12-20: Plan reviewed against the Health API 2.1 spec and today's code. Health ingestion redesigned: per-user flag in the database instead of a config allow-list, one endpoint writing straight to two tables (no cache, no queue), a key per type, delayed deletion after a logout. App section added. Order: server, MCP, app. Steps renumbered: earlier entries in this log use the old numbers.

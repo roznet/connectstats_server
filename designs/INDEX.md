@@ -72,5 +72,5 @@ Plan and evaluation for moving prod to Ubuntu 26.04 LTS + PHP 8.5 + MySQL 8.4.
 → Full doc: droplet-migration.md
 
 ### health-mcp
-**Plan; MCP proof of concept built in `mcp_server/`**: Garmin health data (sleep, HRV, resting HR, Body Battery...) ingestion, a full FIT parse (FitFileParser on Linux), and an MCP server with its own OAuth so users can give Claude access. Starts after the OAuth 2.0 migration.
+**Plan (partly built)**: Garmin health data (sleep, HRV, resting HR, Body Battery...) ingestion with a per-user flag (designed, not built), full FIT parse (built: `fitjson`, `activity_metrics`), an MCP server (proof of concept built: `mcp_server/`) with its own OAuth so users can give Claude access, and health in the app.
 → Full doc: health-mcp.md
