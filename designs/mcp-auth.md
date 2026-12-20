@@ -12,7 +12,7 @@ The data is health and location data, and the address is public. Rule for every 
 | Public HTTPS | claude.ai (web, desktop, mobile), Claude Code, Antigravity | OAuth 2.1, Garmin login |
 | Fixed token (`CS_MCP_TOKENS`) | Local development only | **Not accepted on the public address** |
 
-The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code and Antigravity sign in with OAuth too, so the public service doesn't need them: it must refuse to start there when `CS_MCP_TOKENS` is set.
+The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code and Antigravity sign in with OAuth too, so the public service doesn't need them: `http` must refuse to start with `CS_MCP_TOKENS` unless its public URL is `localhost`.
 
 ## Address
 
@@ -80,7 +80,7 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 - Using a code or refresh token is one conditional `UPDATE`, so two parallel requests can't both win.
 - A refresh that fails for good always answers `invalid_grant`, and a dead access token 401 with the metadata address: the client then asks the user to connect again instead of retrying.
 - Revoked when: the user disconnects, Garmin deregisters the user, the account is cleaned up, or we run a command (one connection, one user, or everything).
-- An email or app notice for each new connection, and a list to disconnect from, before other users get access.
+- An email or app notice for each new connection, and a list to disconnect from, before it opens beyond the tester (see Order).
 
 ### Tables (created with the feature, not before)
 
@@ -127,7 +127,7 @@ Left to us:
 - [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. The clients need the first two to use their published identity: serve our own metadata
 - [ ] `iss` in the redirects
 - [ ] Any port for the loopback redirects (the SDK compares exactly)
-- [ ] `http` refuses to start with `CS_MCP_TOKENS` when the address isn't local, with a test (today it's the only way to sign in)
+- [ ] `http` refuses to start with `CS_MCP_TOKENS` unless its public URL is `localhost`, with a test (today it's the only way to sign in)
 - [ ] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py` (both `False` today), with a test that a token for another address is refused
 - [ ] Refusing a request whose `resource` is missing or not ours
 - [ ] Start and end coordinates out of `get_activity` by default (today it returns them, from the Garmin summary and the FIT session)
@@ -143,7 +143,15 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 4. [ ] Tests for every refusal, not only for the sign-in that works: wrong client, redirect, `resource`, PKCE, state, browser; code and refresh token reused, also in parallel; expired; revoked; missing scope; another user's activity; unknown user; fixed token on the public address
 5. [ ] Security review by an agent that didn't write it, then fix
 6. [ ] DNS and Caddy, with an allow-list of one: our account
-7. [ ] A few weeks of logs before adding anyone; opening to users also needs issue #6
+7. [ ] Use it ourselves until we're happy with it, from claude.ai, Claude Code and Antigravity, and read the logs
+8. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
+   - the two accounts tested against each other on the real service: lists, an activity by its ID, totals, health
+   - they agree in writing to what is shared, and that it goes to Google through Antigravity. Activities only at first
+   - they know how the sign-in works and that nobody will ever ask them for the code
+   - disconnecting them by command tried on our own account, and deleting their connections on request
+   - their account converted (`reprocess_activity_metrics.php --fitsession`)
+   - OAuth only: no SSH, no fixed token
+9. [ ] Opening to more users: issue #6, Garmin's answer on AI access included
 
 ## References
 
