@@ -1565,6 +1565,20 @@ class GarminProcess {
     }
 
     /**
+     *  How many bytes a FIT file lacks compared with the size its header gives (header, data and
+     *  2 bytes of CRC); 0 if it's complete. Files stored in 2018 and 2019 can have lost their
+     *  backslash bytes (designs/storage.md, "Damaged FIT files"): fitjson finds no session in
+     *  them, crashes, or runs until its timeout.
+     */
+    static function fit_missing_bytes( string $data ) : int {
+        if( strlen( $data ) < 12 ){
+            return 12 - strlen( $data );
+        }
+        $expected = ord( $data[0] ) + unpack( 'V', $data, 4 )[1] + 2;
+        return max( 0, $expected - strlen( $data ) );
+    }
+
+    /**
      * Check that conditions are met to do extract of the fit file
      *   1. it is a FIT file
      *   2. some user never deregister but don't use the service anymore, so also check if the user is active
