@@ -1264,7 +1264,7 @@ class GarminProcess {
                             }
                         }
                         
-                        if( $table == 'activities' && $summary_type == 'manuallyUpdatedActivities' ){
+                        if( $table == 'activities' && $summary_type == 'manuallyUpdatedActivities' && $this->status->success() ){
                             $extra = $this->keep_recorded_fields( $extra, $row );
                         }
 
