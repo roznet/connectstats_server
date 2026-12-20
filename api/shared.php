@@ -82,6 +82,8 @@ include_once( 'lib/GarminOAuth2.php' );
 include_once( 'lib/Apns.php' );
 include_once( 'lib/Backfill.php' );
 include_once( 'lib/ActivityMetrics.php' );
+include_once( 'lib/HealthSummary.php' );
+include_once( 'lib/Health.php' );
 
 class garmin_sql extends sql_helper{
 	function __construct() {
@@ -527,11 +529,12 @@ class GarminProcess {
                 'cache_fitfiles', 'cache_fitfiles_map',
                 'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics',
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
+                'health_settings', 'health_summaries', 'health_daily',
                 // dynamic tables
                 'notifications', 'notifications_devices', 'notifications_activities',
                 'users_active', 'backfills',
                 // error tables
-                'error_cache_activities', 'error_cache_fitfiles', 'error_users', 'error_garmin_oauth2', 'error_backfills'
+                'error_cache_activities', 'error_cache_fitfiles', 'error_users', 'error_garmin_oauth2', 'error_backfills', 'error_health'
             );
             foreach( $tables as $table ){
                 $this->sql->execute_query( "DROP TABLE IF EXISTS `$table`" );
@@ -559,7 +562,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 13;
+        $schema_version = 14;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -699,10 +702,18 @@ class GarminProcess {
             ),
             // One row per session of a FIT file, for stats over time (v13, lib/ActivityMetrics.php)
             'activity_metrics' => ActivityMetrics::COLUMNS,
+            // Garmin health data (v14, lib/Health.php, lib/HealthSummary.php): the per-user flag,
+            // Garmin's records (latest version only) and one row per user and day
+            'health_settings' => Health::SETTINGS_COLUMNS,
+            'health_summaries' => HealthSummary::SUMMARY_COLUMNS,
+            'health_daily' => HealthSummary::daily_columns(),
         );
         // Composite keys, set when the table is created
         $keys = array(
             'activity_metrics' => ActivityMetrics::KEYS,
+            'health_settings' => Health::SETTINGS_KEYS,
+            'health_summaries' => HealthSummary::SUMMARY_KEYS,
+            'health_daily' => HealthSummary::DAILY_KEYS,
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -3168,6 +3179,15 @@ class GarminProcess {
 
 
     private $backfill = NULL;
+    private $health = NULL;
+
+    /** Garmin health data: flag, pushes, deletes (lib/Health.php) */
+    function health(){
+        if( $this->health === NULL ){
+            $this->health = new Health( $this );
+        }
+        return $this->health;
+    }
 
     function backfill(){
         if( $this->backfill === NULL ){

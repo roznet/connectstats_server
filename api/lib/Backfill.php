@@ -46,10 +46,35 @@
  * (needs_permission), and a later login that grants it starts the backfill.
  *
  * Phase 1 is the automatic initial backfill of a new user ('initial', backfill_initial_days).
+ *
+ * Health data (designs/health-mcp.md, "Backfill"): one kind per health type (HEALTH_KINDS),
+ * started by hand with connectstats/health.php. Each run adds older windows before the oldest
+ * one already requested. Two differences with activities: a health backfill doesn't silence
+ * activity notifications (backfill_end_for_users), and its 412 only removes the historical
+ * data permission when Garmin's message names it.
  */
 class Backfill {
 
     const DEFAULT_URL = 'https://apis.garmin.com/wellness-api/rest/backfill/activities';
+
+    /** Health backfill URL: the type's name is appended (config url_oauth2_backfill_health) */
+    const DEFAULT_HEALTH_URL = 'https://apis.garmin.com/wellness-api/rest/backfill/';
+
+    /**
+     * Kind (VARCHAR(16)) => Garmin's backfill name, the push name for every type we store
+     * (it differs for two we don't: pulseOx, respiration)
+     */
+    const HEALTH_KINDS = [
+        'h_dailies' => 'dailies',
+        'h_sleeps' => 'sleeps',
+        'h_hrv' => 'hrv',
+        'h_stress' => 'stressDetails',
+        'h_metrics' => 'userMetrics',
+        'h_skintemp' => 'skinTemp',
+        'h_breathing' => 'breathingVariations',
+        'h_bodycomp' => 'bodyComps',
+        'h_bloodpress' => 'bloodPressures',
+    ];
 
     const KIND_INITIAL = 'initial';
 
@@ -107,6 +132,18 @@ class Backfill {
     // template on the OAuth 1.0 host that a Bearer request can't use.
     function url() {
         return $this->process->api_config['url_oauth2_backfill_activities'] ?? self::DEFAULT_URL;
+    }
+
+    static function is_health_kind($kind) {
+        return is_string($kind) && isset(self::HEALTH_KINDS[$kind]);
+    }
+
+    /** Garmin's backfill URL for a kind of backfill */
+    function url_for_kind($kind) {
+        if (self::is_health_kind($kind)) {
+            return ($this->process->api_config['url_oauth2_backfill_health'] ?? self::DEFAULT_HEALTH_URL) . self::HEALTH_KINDS[$kind];
+        }
+        return $this->url();
     }
 
     // =========================================================================
@@ -262,18 +299,22 @@ class Backfill {
      * the unique key), so two concurrent starts queue each window once. Windows refused
      * earlier for lack of permission are replaced.
      *
+     * @param int $first_seq  seq of the first window (health backfills extending an earlier one)
+     * @param int $first_slot pacing slots already taken by the caller, so several kinds queued
+     *                        together are paced as one sequence
      * @return int number of windows queued
      * @throws RuntimeException if the queue can't be reached: nothing is changed then, so it
      *                          can be tried again (a window without a task would never be sent)
      */
-    function start($cs_user_id, $userId, $kind, $from_ts, $to_ts) {
+    function start($cs_user_id, $userId, $kind, $from_ts, $to_ts, $first_seq = 0, $first_slot = 0) {
         $queue = $this->process->open_queue();
         $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
                                           intval($cs_user_id), $this->sql->escape($kind), self::NO_PERMISSION));
         $windows = self::windows($from_ts, $to_ts, $this->window_seconds());
         $queued = 0;
         $now = time();
-        foreach ($windows as $seq => list($start, $end)) {
+        foreach ($windows as $i => list($start, $end)) {
+            $seq = intval($first_seq) + $i;
             $stmt = $this->sql->connection->prepare(
                 'INSERT IGNORE INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status) VALUES (?, ?, ?, ?, ?, ?, ?)');
             if (!$stmt) {
@@ -288,12 +329,44 @@ class Backfill {
             if (!$inserted) {
                 continue;
             }
-            $not_before = $queued == 0 ? NULL : $now + $queued * $this->pace_seconds();
+            $slot = intval($first_slot) + $queued;
+            $not_before = $slot == 0 ? NULL : $now + $slot * $this->pace_seconds();
             $this->queue_task($backfill_id, $not_before, $queue);
             $queued++;
         }
         $this->process->log('INFO', 'backfill: %s for cs_user_id %d, %d windows queued from %s', $kind, $cs_user_id, $queued, date('Y-m-d', $from_ts));
         return $queued;
+    }
+
+    /**
+     * Health backfill of one user: for each type, $days more before the oldest window already
+     * requested (before now the first time), so a second run extends further back. Windows
+     * refused for lack of permission are replaced. All types are paced as one sequence.
+     *
+     * @param array $kinds health kinds (default all)
+     * @return array kind => [from_ts, to_ts, windows queued]
+     * @throws RuntimeException if the queue can't be reached
+     */
+    function start_health($cs_user_id, $userId, $days, array $kinds = []) {
+        $cs_user_id = intval($cs_user_id);
+        $days = max(1, intval($days));
+        $kinds = count($kinds) ? array_values(array_filter($kinds, [self::class, 'is_health_kind'])) : array_keys(self::HEALTH_KINDS);
+        $now = time();
+        $slot = 0;
+        $rv = [];
+        foreach ($kinds as $kind) {
+            $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
+                                              $cs_user_id, $this->sql->escape($kind), self::NO_PERMISSION));
+            $row = $this->sql->query_first_row(sprintf("SELECT MIN(start_ts) AS oldest, MAX(seq) AS seq FROM backfills WHERE cs_user_id = %d AND kind = '%s'",
+                                                       $cs_user_id, $this->sql->escape($kind)));
+            $to = isset($row['oldest']) ? intval($row['oldest']) : $now;
+            $first_seq = isset($row['seq']) ? intval($row['seq']) + 1 : 0;
+            $from = $to - $days * 86400;
+            $n = $this->start($cs_user_id, $userId, $kind, $from, $to, $first_seq, $slot);
+            $slot += $n;
+            $rv[$kind] = [$from, $to, $n];
+        }
+        return $rv;
     }
 
     /**
@@ -339,7 +412,7 @@ class Backfill {
         }
         $attempts = intval($row['attempts']) + 1;
         $url = sprintf('%s%ssummaryStartTimeInSeconds=%d&summaryEndTimeInSeconds=%d',
-                       $this->url(), strpos($this->url(), '?') === false ? '?' : '&', intval($row['start_ts']), intval($row['end_ts']));
+                       $this->url_for_kind($row['kind']), strpos($this->url_for_kind($row['kind']), '?') === false ? '?' : '&', intval($row['start_ts']), intval($row['end_ts']));
         $before = $this->process->oauth2->credentials($row['userId']);
         list($http, $body) = $this->process->oauth2->bearer_request('GET', $url, $row['userId']);
         $message = substr(trim((string)$body), 0, 250);
@@ -377,8 +450,11 @@ class Backfill {
             $this->sql->execute_query(sprintf("UPDATE backfills SET status = '%s', message = 'skipped after 412' WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
                                               self::NO_PERMISSION, intval($row['cs_user_id']), $this->sql->escape($row['kind']), self::QUEUED));
             // What we stored at login is wrong or unknown (turned off in Garmin Connect since):
-            // correct it, so the next try waits for a login that grants it
-            $this->process->oauth2->remove_permission($credentials, self::PERMISSION);
+            // correct it, so the next try waits for a login that grants it. A health type's 412
+            // is usually that type not being shared: only when Garmin names historical data.
+            if (!self::is_health_kind($row['kind']) || strpos((string)$body, self::PERMISSION) !== false) {
+                $this->process->oauth2->remove_permission($credentials, self::PERMISSION);
+            }
         }
         if ($status === self::FAILED || $status === self::NO_PERMISSION) {
             $status_collector = new StatusCollector();
@@ -417,8 +493,9 @@ class Backfill {
         if (count($ids) == 0) {
             return [];
         }
-        $rows = $this->sql->query_as_array(sprintf('SELECT cs_user_id, MAX(end_ts) AS end_ts FROM backfills WHERE cs_user_id IN (%s) GROUP BY cs_user_id',
-                                                   implode(',', $ids)));
+        // Activity kinds only: a health backfill brings no activity back
+        $rows = $this->sql->query_as_array(sprintf("SELECT cs_user_id, MAX(end_ts) AS end_ts FROM backfills WHERE cs_user_id IN (%s) AND kind NOT IN ('%s') GROUP BY cs_user_id",
+                                                   implode(',', $ids), implode("','", array_keys(self::HEALTH_KINDS))));
         $rv = [];
         foreach ($rows ?: [] as $row) {
             $rv[intval($row['cs_user_id'])] = intval($row['end_ts']);

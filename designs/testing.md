@@ -100,9 +100,10 @@ No external test framework — lightweight custom runner matching project simpli
 
 Read-only checks against the database, no HTTP requests:
 - `dev` marker table exists (safety check for `reset_schema`)
-- All 18 `ensure_schema` tables exist
-- Schema version >= 13
+- All 21 `ensure_schema` tables exist
+- Schema version >= 14
 - `activity_metrics` keys: primary key (`file_id`, `session_index`) and index `user_start`
+- Health tables' keys: `health_settings` (primary, unique `userId`), `health_summaries`, `health_daily`
 - Key columns on critical tables (`activities.parent_activity_id`, `tokens.userAccessTokenSecret`, `fitfiles.callbackURL`, etc.)
 - AUTO_INCREMENT on primary keys that need it (9 tables)
 - Queue DB: `tasks`, `queues`, `schema` tables exist, version >= 2
@@ -124,6 +125,7 @@ Destructive — resets the database, then:
 1. **Reset**: `GET /api/connectstats/reset` with system auth (requires `serviceKey`)
 1b. **Push notifications (integration)**: `php setup/test_notifications_db.php`, run from `api/garmin`: database rules against a mock APNs, see [notifications](notifications.md#testing)
 1c. **Backfill (integration)**: `php setup/test_backfill_db.php`, run from `api/garmin`: trigger rules, pacing, Garmin's answers against the backfill mock, see [backfill](backfill.md#testing). The OAuth 2.0 part (12) also checks that the new user's first Bearer search gets their backfill requested
+1d. **Health data**: `php setup/test_health.php` (unit tests of `HealthSummary` on the invented `sample-health-pushes.json`: keys, local dates, replace rules, columns, ranges; also runs alone), then `php setup/test_health_db.php` from `api/garmin` (own rows only): flag, mixed pushes, duplicates, `dailies` growth, tentative then final sleep, objects kept, skipped records without values in `error_health`, 503 on a database failure (by renaming `health_daily`), rebuild, disable, daily cleanup, health backfill kinds against the mock. Section 13b then goes over HTTP: 400, the keyed URL, `health.php`, logout, deregistration and login keeping the data, the inactive-users cleanup deleting it
 2. **Register**: 2 test users via `/api/connectstats/user_register`
 3. **Upload**: POST `sample-backfill-activities.json` (24 activities) and `sample-file-local.json` to Garmin webhook endpoints
 4. **Process**: Wait for queue worker (polls `processed_ts`), fall back to running `runactivities.php` / `runfitfiles.php` directly

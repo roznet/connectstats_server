@@ -177,7 +177,7 @@ def long_running(ps: str, service: str) -> tuple[list[str], int]:
 
 # Times of the deployment's crontab (UTC). The last two run on the 1st and can take hours:
 # the process check sees them while they run.
-CRON = [("refresh-oauth2", 2, 15, None), ("cleanup", 3, 33, None),
+CRON = [("refresh-oauth2", 2, 15, None), ("cleanup", 3, 33, None), ("health cleanup", 3, 47, None),
         ("maintenance", 4, 44, "sat"), ("S3 cleanup", 5, 22, "1st"),
         ("inactive cleanup", 5, 55, "1st"), ("check-status", 7, 35, None),
         ("check-status", 19, 35, None)]
