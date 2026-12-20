@@ -2,12 +2,11 @@
 
 Sources, as stored by the PHP server:
 - `activities.json`: the Garmin activity summary pushed by the Health API, as received.
-- `fitsession.json`: the FIT `session` message as parsed by phpFITFileAnalysis at import,
-  in its metric units (distance km, speed km/h). Coverage varies by account: today's import
-  skips activities recorded more than `ignore_fitextract_hours_threshold` (5 days) ago, so
-  activities backfilled from now on get none, but history extracted earlier is stored (2,781 of
-  2,891 activities on one long-standing account, Dec 2026). Report it from the data
-  (`get_data_overview`), never assume it.
+- `fitsession.json`: the first FIT `session` message of the file, as `fitjson` writes it (FIT names
+  and units: m, m/s; enums as names). Rows from before 6 Dec 2026 were written by
+  phpFITFileAnalysis (km, km/h, enums as numbers) and carry no marker, except that `sport` is a
+  number there. They are never returned: the user's account is converted first, with
+  `reprocess_activity_metrics.php --fitsession` (designs/health-mcp.md).
 
 Every query is scoped by `cs_user_id`: a user can never read another user's rows.
 """
@@ -45,42 +44,43 @@ SUMMARY_FIELDS: list[tuple[str, str, float]] = [
 # Fields of the Garmin summary never returned: credentials and identifiers of the account.
 PRIVATE_SUMMARY_KEYS = {"userAccessToken", "userId"}
 
-# FIT profile `sport` enum (FIT SDK Profile.xlsx)
-FIT_SPORTS = [
-    "generic", "running", "cycling", "transition", "fitness_equipment", "swimming", "basketball",
-    "soccer", "tennis", "american_football", "training", "walking", "cross_country_skiing",
-    "alpine_skiing", "snowboarding", "rowing", "mountaineering", "hiking", "multisport", "paddling",
-    "flying", "e_biking", "motorcycling", "boating", "driving", "golf", "hang_gliding",
-    "horseback_riding", "hunting", "fishing", "inline_skating", "rock_climbing", "sailing",
-    "ice_skating", "sky_diving", "snowshoeing", "snowmobiling", "stand_up_paddleboarding", "surfing",
-    "wakeboarding", "water_skiing", "kayaking", "rafting", "windsurfing", "kitesurfing", "tactical",
-    "jumpmaster", "boxing", "floor_climbing",
-]
-
-# Units of the fitsession values as phpFITFileAnalysis stores them (metric option).
+# Units of the FIT session fields, as in the FIT profile (what `fitjson` reports).
 FIT_SESSION_UNITS = {
-    "total_distance": "km",
-    "avg_speed": "km/h", "max_speed": "km/h", "enhanced_avg_speed": "km/h", "enhanced_max_speed": "km/h",
-    "avg_pos_vertical_speed": "km/h", "avg_neg_vertical_speed": "km/h",
-    "max_pos_vertical_speed": "km/h", "max_neg_vertical_speed": "km/h",
+    "total_distance": "m",
+    "avg_speed": "m/s", "max_speed": "m/s", "enhanced_avg_speed": "m/s", "enhanced_max_speed": "m/s",
+    "avg_pos_vertical_speed": "m/s", "avg_neg_vertical_speed": "m/s",
+    "max_pos_vertical_speed": "m/s", "max_neg_vertical_speed": "m/s", "avg_vam": "m/s",
     "total_ascent": "m", "total_descent": "m", "avg_altitude": "m", "max_altitude": "m", "min_altitude": "m",
     "enhanced_avg_altitude": "m", "enhanced_max_altitude": "m", "enhanced_min_altitude": "m",
     "total_elapsed_time": "s", "total_timer_time": "s", "total_moving_time": "s",
+    "time_in_hr_zone": "s per zone", "time_in_power_zone": "s per zone",
     "avg_heart_rate": "bpm", "max_heart_rate": "bpm", "min_heart_rate": "bpm",
-    "total_calories": "kcal", "total_fat_calories": "kcal",
+    "total_calories": "kcal", "total_fat_calories": "kcal", "metabolic_calories": "kcal",
     "avg_power": "W", "max_power": "W", "normalized_power": "W", "threshold_power": "W",
     "total_work": "J",
-    "avg_cadence": "rpm (running: strides/min, steps/min is twice this)",
-    "max_cadence": "rpm (running: strides/min, steps/min is twice this)",
+    "avg_cadence": "rpm", "max_cadence": "rpm",
+    "avg_running_cadence": "strides/min (steps/min is twice this)",
+    "max_running_cadence": "strides/min (steps/min is twice this)",
+    "avg_swimming_cadence": "strokes/min", "max_swimming_cadence": "strokes/min",
+    "avg_paddlesport_cadence": "strokes/min", "max_paddlesport_cadence": "strokes/min",
     "avg_stance_time": "ms", "avg_stance_time_percent": "%", "avg_vertical_oscillation": "mm",
-    "avg_temperature": "°C", "max_temperature": "°C",
+    "avg_vertical_ratio": "%", "avg_step_length": "mm",
+    "enhanced_avg_respiration_rate": "breaths/min", "enhanced_max_respiration_rate": "breaths/min",
+    "enhanced_min_respiration_rate": "breaths/min",
+    "avg_temperature": "°C", "max_temperature": "°C", "min_temperature": "°C",
     "start_position_lat": "degrees", "start_position_long": "degrees",
+    "end_position_lat": "degrees", "end_position_long": "degrees",
     "total_training_effect": "Garmin aerobic training effect, 0-5",
+    "total_anaerobic_training_effect": "Garmin anaerobic training effect, 0-5",
+    "training_load_peak": "Garmin training load of the activity",
     "training_stress_score": "TSS", "intensity_factor": "IF",
 }
 
+# A `fitsession.json` written by `fitjson`: `sport` is a name (PHP's json_encode puts no space)
+FITJSON_LIKE = '%"sport":"%'
+
 # FIT session fields that are bookkeeping, not data.
-FIT_SESSION_SKIP = {"message_index", "event", "event_type", "trigger", "first_lap_index",
+FIT_SESSION_SKIP = {"message_index", "message_index_value", "event", "event_type", "trigger", "first_lap_index",
                     "nec_lat", "nec_long", "swc_lat", "swc_long"}
 
 
@@ -167,29 +167,24 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
     return out
 
 
-def fit_session_view(raw: dict[str, Any]) -> list[dict[str, Any]]:
-    """The fitsession JSON as a list of sessions (phpFITFileAnalysis stores arrays when a file
-    has several), each with timestamps as ISO UTC and the sport named."""
-    n = max((len(v) for v in raw.values() if isinstance(v, list)), default=1)
-    sessions = []
-    for i in range(n):
-        one: dict[str, Any] = {}
-        for k, v in raw.items():
-            if k in FIT_SESSION_SKIP:
-                continue
-            if isinstance(v, list):
-                if i >= len(v):
-                    continue
-                v = v[i]
-            if k in ("timestamp", "start_time") and isinstance(v, (int, float)):
-                one["end_time_utc" if k == "timestamp" else "start_time_utc"] = iso_utc(int(v))
-                continue
-            if k == "sport" and isinstance(v, int) and 0 <= v < len(FIT_SPORTS):
-                one["sport"] = FIT_SPORTS[v]
-                continue
-            one[k] = v
-        sessions.append(one)
-    return sessions
+def is_fitjson_session(raw: Any) -> bool:
+    """True for a session written by `fitjson`, False for phpFITFileAnalysis's format, where
+    `sport` is a number (or a list of them, for a multisport file)."""
+    return isinstance(raw, dict) and isinstance(raw.get("sport"), str)
+
+
+def fit_session_view(raw: dict[str, Any]) -> dict[str, Any]:
+    """A `fitjson` session without its bookkeeping fields, with timestamps as ISO UTC. Values
+    are as in the file: a list (time_in_hr_zone...) is one field with several values."""
+    out: dict[str, Any] = {}
+    for k, v in raw.items():
+        if k in FIT_SESSION_SKIP:
+            continue
+        if k in ("timestamp", "start_time") and isinstance(v, (int, float)):
+            out["end_time_utc" if k == "timestamp" else "start_time_utc"] = iso_utc(int(v))
+        else:
+            out[k] = v
+    return out
 
 
 class ActivityStore:
@@ -276,7 +271,7 @@ class ActivityStore:
                          int(r["parent_activity_id"]), int(r["startTimeInSeconds"] or 0)) for r in rows]
 
     def fit_session_file_ids(self, cs_user_id: int, file_ids: Iterable[int | None] | None = None) -> set[int]:
-        """The user's file_ids that have a FIT session: among `file_ids` when given (one page of
+        """The user's file_ids that have a FIT session in the `fitjson` format: among `file_ids` when given (one page of
         a list), otherwise all of them.
 
         Never `fitsession WHERE cs_user_id = ...` alone: `fitsession` has no `cs_user_id` index,
@@ -289,25 +284,28 @@ class ActivityStore:
             if not ids:
                 return set()
             marks = ", ".join(["%s"] * len(ids))
-            rows = self.db.query(f"SELECT file_id FROM fitsession WHERE file_id IN ({marks}) AND cs_user_id = %s",
-                                 [*ids, cs_user_id])
+            rows = self.db.query(f"SELECT file_id FROM fitsession WHERE file_id IN ({marks}) "
+                                 "AND cs_user_id = %s AND json LIKE %s", [*ids, cs_user_id, FITJSON_LIKE])
         else:
             rows = self.db.query(
                 "SELECT f.file_id FROM activities a "
                 "JOIN fitsession f ON f.file_id = a.file_id AND f.cs_user_id = a.cs_user_id "
-                "WHERE a.cs_user_id = %s", [cs_user_id])
+                "WHERE a.cs_user_id = %s AND f.json LIKE %s", [cs_user_id, FITJSON_LIKE])
         return {int(r["file_id"]) for r in rows}
 
     def fit_session(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:
+        """The stored session in the `fitjson` format, None when there is none or it's still in
+        the old format (its units differ, and nothing in the answer would say so)."""
         if file_id is None:
             return None
         rows = self.db.query("SELECT json FROM fitsession WHERE cs_user_id = %s AND file_id = %s", [cs_user_id, file_id])
         if not rows or not rows[0].get("json"):
             return None
         try:
-            return json.loads(rows[0]["json"])
+            raw = json.loads(rows[0]["json"])
         except (TypeError, ValueError):
             return None
+        return raw if is_fitjson_session(raw) else None
 
 
 def public_summary(summary: dict[str, Any]) -> dict[str, Any]:

@@ -9,7 +9,7 @@
 #
 #   docker compose run --rm mcp-tests                 # unit + HTTP tests, no database needed
 #   docker compose up -d mcp                          # http://localhost:8090/mcp, Bearer token
-#   docker compose run --rm -T mcp stdio --cs-user-id N   # stdio, for `claude mcp add`
+#   docker compose run --rm --no-deps -T mcp stdio --cs-user-id N   # stdio, for `claude mcp add`
 
 services:
   mcp:
@@ -38,5 +38,5 @@ services:
       context: .
       dockerfile: mcp_server/Dockerfile
       target: test
-    image: connectstats-mcp-test:latest
+    image: connectstats-mcp-test:${IMAGE_TAG:-latest}
     profiles: ["tests"]

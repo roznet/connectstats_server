@@ -138,7 +138,7 @@ Destructive — resets the database, then:
 
 ## MCP service tests
 
-`mcp_server/tests` (pytest) need no database: SQLite fixtures built from `sample-backfill-activities.json`, the tools called through an in-process MCP client, and the HTTP transport with dev tokens end to end. `docker compose run --rm mcp-tests` with `docker-compose.mcp.yml`, or `pytest` in a venv; see `mcp_server/README.md`.
+`mcp_server/tests` (pytest) need no database: SQLite fixtures built from `sample-backfill-activities.json`, the tools called through an in-process MCP client, and the HTTP transport with dev tokens end to end. `docker compose run --rm mcp-tests` with `docker-compose.mcp.yml`, or `pytest` in a venv; CI runs them (`mcp` job); see `mcp_server/README.md`.
 
 ## Smoke test against a running server
 
