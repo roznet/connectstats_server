@@ -74,3 +74,7 @@ Plan and evaluation for moving prod to Ubuntu 26.04 LTS + PHP 8.5 + MySQL 8.4.
 ### health-mcp
 **Plan (partly built)**: Garmin health data (sleep, HRV, resting HR, Body Battery...) ingestion with a per-user flag (built: `lib/Health.php`, `api/garmin/health.php`, `connectstats/health.php`), full FIT parse (built: `fitjson`, `activity_metrics`), an MCP server (proof of concept built: `mcp_server/`) with its own OAuth so users can give Claude access, and health in the app.
 → Full doc: health-mcp.md
+
+### mcp-auth
+**Design, not built**: signing in to the MCP server at `mcp.connectstats.app` and keeping it secure. OAuth 2.1 for Claude's clients only, Garmin login, permissions per connection, tokens, tables, hardening.
+→ Full doc: mcp-auth.md
