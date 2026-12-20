@@ -341,7 +341,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 ### MCP server
 
 - Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
-- **Auth and security: [mcp-auth](mcp-auth.md)** (design). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only Claude's published clients, Garmin login to learn who the user is, permissions per connection (`activities:read`, `health:read`). Garmin tokens are never passed to Claude, and a new Garmin login's tokens are saved, not dropped. If Garmin's login doesn't fit, the fallback is a pairing code shown in the app
+- **Auth and security: [mcp-auth](mcp-auth.md)** (design). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude and Antigravity, Garmin login to learn who the user is, permissions per connection (`activities:read`, `health:read`). Garmin tokens are never passed to a client, and a new Garmin login's tokens are saved, not dropped. If Garmin's login doesn't fit, the fallback is a pairing code shown in the app
 - **Tools** (read only):
   - `list_activities(range, sport)`
   - `get_activity(id)`: session, laps, splits, zones, sensors
