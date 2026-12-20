@@ -803,6 +803,51 @@ def _test_user_id_header(client: ConnectStatsClient, config: Config, suite: Test
                 "notification with userId in a header", f"status={resp.status} rows={rows} logged={logged}")
 
 
+def _test_quotes_and_replay(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> None:
+    """Text with quotes, backslashes and accents goes through the cache, activities and search
+    unchanged, and replay_failed_pushes.php processes a push left unprocessed in the cache."""
+    now = int(time.time())
+    name = 'Run "easy" l\'été C:\\new'
+    template = copy.deepcopy(_load_sample("sample-backfill-activities.json")["activities"][0])
+    template.pop("userAccessToken", None)
+    template.update(userId="testuser", activityName=name)
+    cs_user_id = _db_query(config, "SELECT cs_user_id FROM tokens WHERE userAccessToken = 'testtoken'")[0][0]
+
+    def stored(summary_id: str) -> list:
+        return [(r[0], json.loads(r[1])["activityName"]) for r in _db_query(
+            config, "SELECT cs_user_id, json FROM activities WHERE summaryId = %s", (summary_id,))]
+
+    suite.start_test("activity name with quotes stored as is")
+    resp = client.post_json("api/garmin/activities", {"activities": [
+        dict(template, summaryId="9500000001", startTimeInSeconds=now + 5000)]})
+    _wait_for_caches(config, garmin_dir, suite)
+    suite.check(resp.ok and stored("9500000001") == [(cs_user_id, name)],
+                "activity name with quotes stored as is", f"status={resp.status} got {stored('9500000001')}")
+
+    suite.start_test("activity name with quotes in search")
+    resp = client.get("api/connectstats/search?token_id=1&start=0&limit=50", token_id=1)
+    names = [a.get("activityName") for a in (resp.json_data or {}).get("activityList", [])]
+    suite.check(name in names, "activity name with quotes in search", f"status={resp.status} got {names[:5]}")
+
+    # Two failed pushes from 2 hours ago: a lost activity, and an older version of the one above
+    for summary_id, old_name, start in (("9500000002", name, now + 6000), ("9500000001", "old name", now + 5000)):
+        push = {"activities": [dict(template, summaryId=summary_id, activityName=old_name, startTimeInSeconds=start)]}
+        _db_execute(config, "INSERT INTO cache_activities (ts, started_ts, json) "
+                            "VALUES (NOW() - INTERVAL 2 HOUR, NOW() - INTERVAL 2 HOUR, %s)", (json.dumps(push),))
+
+    suite.start_test("replay of failed pushes: dry run writes nothing")
+    ok = _run_php("replay_failed_pushes.php", [], garmin_dir, verbose=suite.verbose)
+    suite.check(ok and stored("9500000002") == [], "replay of failed pushes: dry run writes nothing", f"ok={ok}")
+
+    suite.start_test("replay of failed pushes: lost activity stored")
+    ok = _run_php("replay_failed_pushes.php", ["--execute"], garmin_dir, verbose=suite.verbose)
+    suite.check(ok and stored("9500000002") == [(cs_user_id, name)],
+                "replay of failed pushes: lost activity stored", f"ok={ok} got {stored('9500000002')}")
+    suite.start_test("replay of failed pushes: newer data kept")
+    suite.check(stored("9500000001") == [(cs_user_id, name)],
+                "replay of failed pushes: newer data kept", f"got {stored('9500000001')}")
+
+
 def _test_task_timeout(config: Config, suite: TestSuite, max_wait: int = 40) -> None:
     """A task that runs too long is stopped and marked finished (dev config: queue_task_timeout 10)."""
     suite.start_test("stuck queue task stopped")
@@ -1330,6 +1375,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13. Notification with the Garmin userId in a header instead of the body
     _test_user_id_header(client, config, suite, garmin_dir)
+
+    # 13a. Quotes and accents in activity names, replay of failed pushes
+    _test_quotes_and_replay(client, config, suite, garmin_dir)
 
     # 13b. Garmin health data: push endpoint, health.php, logout/deregistration/cleanups
     _test_health_data(client, config, suite, api_dir)
