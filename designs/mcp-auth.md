@@ -17,7 +17,7 @@ The fixed tokens never expire and have no owner to ask again, the weakest creden
 ## Address
 
 - MCP endpoint and OAuth `resource`: `https://mcp.connectstats.app/mcp`. Issuer: `https://mcp.connectstats.app`.
-- One service, so no app level as in `mcp.flyfun.aero/weather`. `/mcp` still leaves room for another path later.
+- One service, so no app level in the path. `/mcp` still leaves room for another path later.
 - Its own host, so nothing is shared with the app's API under `connectstats.app/prod`: no cookies, no paths.
 - Tokens and connectors are bound to this address. Changing it means everyone reconnects.
 
@@ -53,8 +53,8 @@ There is no "remember me": every new connection goes through consent and Garmin.
 ### Garmin side
 
 - **The new Garmin tokens must be saved, not thrown away.** We treat the latest grant as the one that works (`GarminOAuth2::store()`). If a second login invalidates the first, dropping the new tokens would stop the user's downloads. Save them as an app login does, permissions included. Never call DELETE `/user/registration` on this path.
-- The PHP endpoint is a new one. `user_register_oauth2.php` creates users and app tokens, and this path must do neither. It's reachable only from the MCP container: its own secret, and Caddy refuses its path from outside (Caddy forwards all of `/prod/*` today).
-- Only PHP writes `garmin_oauth2`. If saving the new Garmin tokens fails, the sign-in fails: never a connection with the downloads broken behind it.
+- The PHP endpoint is a new one. `user_register_oauth2.php` creates users and app tokens, and this path must do neither. It's reachable only from the MCP container: its own secret, checked on every call (no secret configured: every call refused), and Caddy refuses its path from outside (Caddy forwards all of `/prod/*` today).
+- Only PHP writes `garmin_oauth2`. If saving the new Garmin tokens fails, the sign-in fails: never a connection with the downloads broken behind it. A user without a row there yet gets one, as at an app login.
 - A refused user has already approved us at Garmin. With a ConnectStats account (not on the allow-list), the new tokens are saved as for any login. Without one, nothing is stored, and whether to withdraw that approval at Garmin depends on the third check below.
 - To check on our own account before building:
   - [ ] Garmin accepts a second redirect address for our client
@@ -73,13 +73,13 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 |---|---|---|
 | Authorization code | 60 s, 5 min for Antigravity (copied by hand) | Single use. Used twice: the connection is revoked |
 | Access token | 1 hour | Bound to our `resource`, looked up at every call, so revoking is immediate |
-| Refresh token | 30 days unused | Replaced at every use. An old one used again: the connection is revoked, except within 60 s (a retry, only refused) |
+| Refresh token | 30 days unused | Replaced at every use. An old one used again: the connection is revoked, except within 60 s of its replacement: taken for a retry, answered `invalid_grant`, connection kept |
 | Connection | 180 days | Then sign in again |
 
 - Codes and tokens: 32 random bytes, only their SHA-256 is stored. A prefix (`csmcp_`) so that secret scanners recognise a leaked one.
 - Using a code or refresh token is one conditional `UPDATE`, so two parallel requests can't both win.
 - A refresh that fails for good always answers `invalid_grant`, and a dead access token 401 with the metadata address: the client then asks the user to connect again instead of retrying.
-- Revoked when: the user disconnects, Garmin deregisters the user, the account is cleaned up, or we run a command (one connection, one user, or everything).
+- Revoked when: the user disconnects, Garmin deregisters the user, the account is cleaned up, or we run a command (one connection, one user, or everything). Deregistration and cleanup are PHP, which revokes the connections in the same step as the Garmin credentials (`GarminOAuth2::remove_user()`, `cleanup_inactive_users.php`). If that fails, the webhook answers 503 so that Garmin sends it again.
 - An email or app notice for each new connection, and a list to disconnect from, before it opens beyond the tester (see Order).
 
 ### Tables (created with the feature, not before)
@@ -90,9 +90,9 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 | `mcp_connections` | `cs_user_id`, client, scopes, created, last used, expires, revoked and why |
 | `mcp_tokens` | Hash, kind (code, access, refresh), connection, scopes, resource, expiry, used |
 
-All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily job in the worker deletes sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
+All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily script in the worker's crontab (to run once by hand after the deploy that adds it) deletes sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
 
-Two MySQL users: the current one reads activity data and nothing else. A second one reads and writes these three tables and nothing else. Each request uses both, one after the other: the second checks the token and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
+Two MySQL users: the current one only reads the tables the tools need: `activities` and `fitsession` today, `activity_metrics`, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes these three tables and nothing else. Each request uses both, one after the other: the second checks the token and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
 
 ## Protecting the service
 
@@ -115,7 +115,7 @@ Two MySQL users: the current one reads activity data and nothing else. A second 
 - Location is sensitive: start coordinates show where someone lives. Leave them out by default; a separate scope if a tool needs them.
 
 **Seeing and stopping**
-- Log sign-ins, refusals, refreshes, revocations and each tool call (connection, tool, size, time). Never tokens, codes, query strings of sign-in URLs, or answers.
+- Log sign-ins, refusals, refreshes, revocations and each tool call (connection, tool, size, time). Never tokens, codes, query strings of sign-in URLs, or answers. Kept 90 days, like ended connections.
 - Alert on a reused refresh token or code, many refusals, or unusual volume from one connection.
 - One switch turns the public service off without touching the app, plus a command that revokes everything. Try both before launch.
 
