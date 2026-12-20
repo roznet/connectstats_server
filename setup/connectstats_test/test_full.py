@@ -873,6 +873,49 @@ def _test_quotes_and_replay(client: ConnectStatsClient, config: Config, suite: T
                 "replay of failed pushes: newer data kept", f"got {stored('9500000001')}")
 
 
+def _test_manual_update(client: ConnectStatsClient, config: Config, suite: TestSuite, garmin_dir: str) -> None:
+    """manuallyUpdatedActivities updates the summary, without losing the device and the steps."""
+    user_id = _db_query(config, "SELECT userId FROM tokens WHERE userAccessToken = 'testtoken'")[0][0]
+    recorded = {
+        "userId": user_id, "summaryId": "9000000031", "activityId": 9000000031, "activityName": "Town Running",
+        "activityType": "RUNNING", "startTimeInSeconds": int(time.time()), "startTimeOffsetInSeconds": 0,
+        "durationInSeconds": 1800, "distanceInMeters": 5000.0, "averageRunCadenceInStepsPerMinute": 155.5,
+        "deviceName": "Garmin fenix 9", "steps": 4650, "isWebUpload": False,
+    }
+    # As Garmin sends it: the whole summary, less what recorded it
+    update = {k: v for k, v in recorded.items() if k not in ("steps", "isWebUpload")}
+    update.update(deviceName="unknown", manual=True)
+    ride = dict(update, activityName="Joe's \"easy\" ride", activityType="CYCLING", distanceInMeters=5100.0)
+    del ride["averageRunCadenceInStepsPerMinute"]
+    typed_in = dict(update, summaryId="9000000032", activityId=9000000032)
+
+    def push(kind: str, activity: dict) -> dict:
+        client.post_json("api/garmin/activities", {kind: [activity]})
+        _wait_for_caches(config, garmin_dir, suite)
+        rows = _db_query(config, "SELECT json FROM activities WHERE summaryId = %s", (activity["summaryId"],))
+        return json.loads(rows[0][0]) if len(rows) == 1 else {"rows": len(rows)}
+
+    kept = {k: recorded[k] for k in ("deviceName", "steps", "isWebUpload")}
+    push("activities", recorded)
+
+    name = "manual update keeps device and steps"
+    suite.start_test(name)
+    got = push("manuallyUpdatedActivities", update)
+    suite.check({k: got.get(k) for k in kept} == kept and got.get("manual") is True, name, f"got {got}")
+
+    name = "second manual update: edits applied, dropped fields gone, device kept"
+    suite.start_test(name)
+    got = push("manuallyUpdatedActivities", ride)
+    suite.check({k: got.get(k) for k in kept} == kept
+                and all(got.get(k) == ride[k] for k in ("activityName", "activityType", "distanceInMeters"))
+                and "averageRunCadenceInStepsPerMinute" not in got, name, f"got {got}")
+
+    name = "manual activity without a recorded one stored as sent"
+    suite.start_test(name)
+    got = push("manuallyUpdatedActivities", typed_in)
+    suite.check(got.get("deviceName") == "unknown" and "steps" not in got, name, f"got {got}")
+
+
 def _test_task_timeout(config: Config, suite: TestSuite, max_wait: int = 40) -> None:
     """A task that runs too long is stopped and marked finished (dev config: queue_task_timeout 10)."""
     suite.start_test("stuck queue task stopped")
@@ -1403,6 +1446,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13a. Quotes and accents in activity names, replay of failed pushes
     _test_quotes_and_replay(client, config, suite, garmin_dir)
+    _test_manual_update(client, config, suite, garmin_dir)
 
     # 13b. Garmin health data: push endpoint, health.php, logout/deregistration/cleanups
     _test_health_data(client, config, suite, api_dir)

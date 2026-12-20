@@ -1264,6 +1264,10 @@ class GarminProcess {
                             }
                         }
                         
+                        if( $table == 'activities' && $summary_type == 'manuallyUpdatedActivities' ){
+                            $extra = $this->keep_recorded_fields( $extra, $row );
+                        }
+
                         if( count( $extra ) > 0 ){
                             $row['json'] = json_encode( $extra ) ;
                         }
@@ -1335,6 +1339,28 @@ class GarminProcess {
             $this->sql->execute_query( $query );
         }
         return $rv;
+    }
+
+    /**
+     *  After an edit in Garmin Connect (and, unasked, for most runs of some watches) Garmin sends
+     *  the summary again as manuallyUpdatedActivities: complete, except that it never knows what
+     *  recorded the activity. Keep that from the summary we have. Nothing else: a field missing
+     *  from the update can be meant, like the run cadence of a run changed to a ride.
+     */
+    function keep_recorded_fields( array $update, array $row ){
+        $stored = $this->sql->query_first_row( sprintf( "SELECT json FROM activities WHERE summaryId = '%s' AND userId = '%s' ORDER BY activity_id DESC LIMIT 1",
+                                                        $this->sql->escape( $row['summaryId'] ), $this->sql->escape( $row['userId'] ) ) );
+        $stored = json_decode( $stored['json'] ?? '', true );
+        if( ! is_array( $stored ) ){
+            return $update;
+        }
+        foreach( array( 'deviceName', 'steps', 'isWebUpload' ) as $key ){
+            $missing = ! isset( $update[$key] ) || ( $key == 'deviceName' && $update[$key] === 'unknown' );
+            if( $missing && isset( $stored[$key] ) ){
+                $update[$key] = $stored[$key];
+            }
+        }
+        return $update;
     }
 
     /**
