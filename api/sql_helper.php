@@ -415,13 +415,8 @@ class sql_helper {
 			$rv = $this->current_query->fetch_array( MYSQLI_ASSOC );
 			if( ! $rv ){
 				$this->current_query = NULL;
-			}else{
-				foreach( $rv as $k => $v ){
-					if( is_string( $v ) ) {
-						$rv[$k] = stripslashes( $v );
-					};
-				}
 			}
+			// Values come back as stored: no stripslashes(), which breaks any JSON with a \" in it
 		};
 		return( $rv );
 	}
