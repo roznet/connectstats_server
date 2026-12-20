@@ -21,6 +21,10 @@ class MySQLDatabase:
     Fine for one or a few users; pool it when the service opens to more.
     """
 
+    # The user can only SELECT anyway. The time limit is the server's: read_timeout alone would
+    # leave a slow query running in MySQL after we gave up on it.
+    SESSION = "SET SESSION transaction_read_only = 1, SESSION max_execution_time = 20000"
+
     def __init__(self, host: str, port: int, user: str, password: str, database: str):
         self._args = dict(host=host, port=port, user=user, password=password, database=database)
 
@@ -29,7 +33,7 @@ class MySQLDatabase:
         import pymysql.cursors
 
         conn = pymysql.connect(**self._args, cursorclass=pymysql.cursors.DictCursor, charset="utf8mb4",
-                               connect_timeout=10, read_timeout=30)
+                               connect_timeout=10, read_timeout=30, init_command=self.SESSION)
         try:
             with conn.cursor() as cur:
                 cur.execute(sql, tuple(params))
