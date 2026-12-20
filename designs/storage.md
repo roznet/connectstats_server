@@ -270,7 +270,7 @@ FIT file downloaded from Garmin
 
 ## Damaged FIT files (2018-2019)
 
-Some FIT files stored in 2018 and 2019 are shorter than the size in their header: nearly all their `0x5C` (backslash) bytes are missing. Found 2026-12-20 on our own account, where it's every stored file of 2018 and 63 of 93 of 2019; 244 later ones checked are complete. Other accounts haven't been checked.
+Some FIT files stored in 2018 and 2019 are shorter than the size in their header: nearly all their `0x5C` (backslash) bytes are missing. Found 2026-12-20 on our own account, where it's 138 of the 168 files stored for those two years (all 75 of 2018, 63 of 93 of 2019); 244 later ones checked are complete. Other accounts haven't been checked.
 
 Likely cause: `sql_helper` ran `stripslashes()` on everything it read until PR #39, so a file read from `assets.data` came out damaged, and was then written to S3 that way.
 
