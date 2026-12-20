@@ -12,7 +12,7 @@ The data is health and location data, and the address is public. Rule for every 
 | Public HTTPS | claude.ai (web, desktop, mobile), Claude Code | OAuth 2.1, Garmin login |
 | Fixed token (`CS_MCP_TOKENS`) | Local development only | **Not accepted on the public address** |
 
-The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code signs in with OAuth too, so the public service doesn't need them: it must refuse to start when `CS_MCP_TOKENS` is set.
+The fixed tokens never expire and have no owner to ask again, the weakest credential here. Claude Code signs in with OAuth too, so the public service doesn't need them: it must refuse to start there when `CS_MCP_TOKENS` is set.
 
 ## Address
 
@@ -50,6 +50,8 @@ There is no "remember me": every new connection goes through consent and Garmin.
 
 - **The new Garmin tokens must be saved, not thrown away.** We treat the latest grant as the one that works (`GarminOAuth2::store()`). If a second login invalidates the first, dropping the new tokens would stop the user's downloads. Save them as an app login does, permissions included. Never call DELETE `/user/registration` on this path.
 - The PHP endpoint is a new one. `user_register_oauth2.php` creates users and app tokens, and this path must do neither. It's reachable only from the MCP container: its own secret, and Caddy refuses its path from outside (Caddy forwards all of `/prod/*` today).
+- Only PHP writes `garmin_oauth2`. If saving the new Garmin tokens fails, the sign-in fails: never a connection to Claude with the downloads broken behind it.
+- A refused user has already approved us at Garmin. With a ConnectStats account (not on the allow-list), the new tokens are saved as for any login. Without one, nothing is stored, and whether to withdraw that approval at Garmin depends on the third check below.
 - To check on our own account before building:
   - [ ] Garmin accepts a second redirect address for our client
   - [ ] whether a second login invalidates the existing tokens
@@ -84,7 +86,7 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 | `mcp_connections` | `cs_user_id`, client, scopes, created, last used, expires, revoked and why |
 | `mcp_tokens` | Hash, kind (code, access, refresh), connection, scopes, resource, expiry, used |
 
-All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily job in the worker deletes sign-ins a day after they expire, and tokens only with their connection: reuse detection needs the old refresh hashes as long as the connection lives. Ended connections are kept 90 days, to investigate an incident.
+All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily job in the worker deletes sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
 
 Two MySQL users: the current one reads activity data and nothing else. A second one reads and writes these three tables and nothing else. Each request uses both, one after the other: the second checks the token and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
 
@@ -121,12 +123,13 @@ Left to us:
 - [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. Claude needs the first two to use its published identity: serve our own metadata
 - [ ] `iss` in the redirects
 - [ ] Any port for the loopback redirects (the SDK compares exactly)
+- [ ] `http` refuses to start with `CS_MCP_TOKENS` when the address isn't local, with a test (today it's the only way to sign in)
 - [ ] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py` (both `False` today), with a test that a token for another address is refused
 - [ ] Refusing a request whose `resource` is missing or not ours
 - [ ] Start and end coordinates out of `get_activity` by default (today it returns them, from the Garmin summary and the FIT session)
 - [ ] Storage, single use, rotation, reuse detection, consent page, rate limits
 
-`flyfun-common` (`designs/mcp-oauth.md`) solves rotation, reuse and consent for the FlyFun connectors. It's tied to their users and database: take its rules and test cases, not the package.
+The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `designs/mcp-oauth.md`) solves rotation, reuse and consent for the FlyFun connectors. It's tied to their users and database: take its rules and test cases, not the package.
 
 ## Order
 
