@@ -13,6 +13,9 @@ user="${CS_MCP_DB_USER:-connectstats_mcp}"
 db="${CS_MCP_DB_NAME:-${CS_DATABASES%% *}}"
 : "${CS_MCP_DB_PASSWORD:?set CS_MCP_DB_PASSWORD}"
 : "${db:?set CS_MCP_DB_NAME}"
+case "${CS_MCP_DB_PASSWORD}" in
+    *[!A-Za-z0-9_-]*) echo "CS_MCP_DB_PASSWORD: letters, digits, _ and - only (e.g. openssl rand -hex 24)" >&2; exit 1;;
+esac
 
 sql="CREATE USER IF NOT EXISTS '${user}'@'%' IDENTIFIED BY '${CS_MCP_DB_PASSWORD}';"
 sql+="ALTER USER '${user}'@'%' IDENTIFIED BY '${CS_MCP_DB_PASSWORD}';"
@@ -21,5 +24,5 @@ for table in activities fitsession; do
 done
 sql+="FLUSH PRIVILEGES;"
 
-mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} -e "${sql}"
+mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} <<< "${sql}"
 echo "MCP read-only user ${user}: SELECT on ${db}.activities, ${db}.fitsession"
