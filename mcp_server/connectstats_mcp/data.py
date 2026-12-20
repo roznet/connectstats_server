@@ -14,6 +14,8 @@ Every query is scoped by `cs_user_id`: a user can never read another user's rows
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -68,8 +70,6 @@ FIT_SESSION_UNITS = {
     "enhanced_avg_respiration_rate": "breaths/min", "enhanced_max_respiration_rate": "breaths/min",
     "enhanced_min_respiration_rate": "breaths/min",
     "avg_temperature": "°C", "max_temperature": "°C", "min_temperature": "°C",
-    "start_position_lat": "degrees", "start_position_long": "degrees",
-    "end_position_lat": "degrees", "end_position_long": "degrees",
     "total_training_effect": "Garmin aerobic training effect, 0-5",
     "total_anaerobic_training_effect": "Garmin anaerobic training effect, 0-5",
     "training_load_peak": "Garmin training load of the activity",
@@ -82,6 +82,14 @@ FITJSON_LIKE = '%"sport":"%'
 # FIT session fields that are bookkeeping, not data.
 FIT_SESSION_SKIP = {"message_index", "message_index_value", "event", "event_type", "trigger", "first_lap_index",
                     "nec_lat", "nec_long", "swc_lat", "swc_long"}
+
+# Coordinates, under any name Garmin or FIT gives them (startingLatitudeInDegree,
+# start_position_lat...). Never returned: where activities start shows where someone lives.
+COORDINATE_KEY = re.compile(r"latitude|longitude|(^|_)(lat|long|lon|lng)($|_)|polyline", re.IGNORECASE)
+
+# Longest text passed on. Names come from outside (the user, an app, a race organiser): they are
+# data for the model, not instructions, and a name has no reason to be longer.
+MAX_TEXT = 200
 
 
 class NotFound(Exception):
@@ -142,12 +150,12 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
     s = a.summary
     out: dict[str, Any] = {
         "activity_id": a.activity_id,
-        "type": a.activity_type,
+        "type": clean_text(a.activity_type),
         "start_local": a.local_start.strftime("%Y-%m-%dT%H:%M:%S"),
         "start_utc": iso_utc(a.start_ts),
     }
     if s.get("activityName"):
-        out["name"] = s["activityName"]
+        out["name"] = clean_text(str(s["activityName"]))
     for key, name, scale in SUMMARY_FIELDS:
         value = s.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -156,7 +164,7 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
     if pace and "distance_km" in out:
         out["avg_pace"] = pace
     if s.get("deviceName"):
-        out["device"] = s["deviceName"]
+        out["device"] = clean_text(str(s["deviceName"]))
     if s.get("manual"):
         out["manual"] = True
     if a.is_multisport_parent:
@@ -165,6 +173,24 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
         out["multisport_parent_id"] = a.parent_activity_id
     out["has_fit_session"] = has_fit_session
     return out
+
+
+def clean_text(value: str) -> str:
+    """One line of visible text: no control, invisible or direction-changing characters (they
+    can hide instructions from the person reading), at most MAX_TEXT characters."""
+    visible = "".join(" " if c in "\r\n\t" else c for c in value
+                      if c in "\r\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp"))
+    return visible if len(visible) <= MAX_TEXT else visible[:MAX_TEXT] + "…"
+
+
+def clean(value: Any) -> Any:
+    """Any value read from the database, ready to be returned: coordinates removed at every
+    level, texts cleaned."""
+    if isinstance(value, dict):
+        return {clean_text(str(k)): clean(v) for k, v in value.items() if not COORDINATE_KEY.search(str(k))}
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    return clean_text(value) if isinstance(value, str) else value
 
 
 def decode_summary(value: str | None) -> dict[str, Any]:
@@ -193,7 +219,7 @@ def fit_session_view(raw: dict[str, Any]) -> dict[str, Any]:
             out["end_time_utc" if k == "timestamp" else "start_time_utc"] = iso_utc(int(v))
         else:
             out[k] = v
-    return out
+    return clean(out)
 
 
 class ActivityStore:
@@ -315,4 +341,4 @@ class ActivityStore:
 
 
 def public_summary(summary: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in summary.items() if k not in PRIVATE_SUMMARY_KEYS}
+    return clean({k: v for k, v in summary.items() if k not in PRIVATE_SUMMARY_KEYS})

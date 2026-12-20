@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import AccessToken
 
@@ -50,13 +51,29 @@ def parse_token_config(value: str | None) -> dict[str, int]:
     return out
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def require_local(public_url: str, allowed_hosts: list[str]) -> None:
+    """Dev tokens never expire, so they are for this computer only: refuse to serve them under
+    any other name. The public address will take OAuth only (designs/mcp-auth.md)."""
+    names = [public_url, *(f"//{h.removesuffix(':*')}" for h in allowed_hosts)]
+    for name in names:
+        if urlsplit(name).hostname not in LOCAL_HOSTS:
+            raise ValueError(f"dev tokens are for localhost only, not {name.removeprefix('//')} "
+                             "(CS_MCP_PUBLIC_URL, CS_MCP_ALLOWED_HOSTS)")
+
+
 class DevTokenVerifier:
-    def __init__(self, tokens: dict[str, int]):
-        self._tokens = tokens
+    """`resource` is the MCP address the tokens are for: the SDK refuses them anywhere else."""
+
+    def __init__(self, tokens: dict[str, int], resource: str):
+        self._tokens, self._resource = tokens, resource
 
     async def verify_token(self, token: str) -> AccessToken | None:
         digest = hash_token(token)
         for known, cs_user_id in self._tokens.items():
             if hmac.compare_digest(known, digest):
-                return AccessToken(token=token, client_id=CLIENT_ID, scopes=[SCOPE], subject=str(cs_user_id))
+                return AccessToken(token=token, client_id=CLIENT_ID, scopes=[SCOPE], subject=str(cs_user_id),
+                                   resource=self._resource)
         return None

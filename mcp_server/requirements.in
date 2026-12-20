@@ -1,0 +1,5 @@
+# ConnectStats MCP service. Edit this file, then regenerate requirements*.txt (README, "Dependencies").
+mcp==2.3.0
+PyMySQL==1.2.4
+# PyMySQL needs it for MySQL 8.4's default caching_sha2_password authentication
+cryptography==50.0.1
