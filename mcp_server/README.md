@@ -38,6 +38,13 @@ read nothing else, and never calls Garmin.
   into SQL before opening it to more. The overview also reads every FIT session of the user, to
   tell the two formats apart.
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
+- **Coordinates are stripped too**, at every level and under any name (`COORDINATE_KEY` in
+  `data.py`): where activities start shows where someone lives. Garmin often puts the town in the
+  activity's name, which is returned.
+- Names are data written by people or other apps. They come back as one line of visible text, 200
+  characters at most, and the instructions tell the model never to follow what they say. That
+  lowers the risk of prompt injection, it doesn't remove it: what bounds it is that every tool only
+  reads, and only this user's data.
 
 ## Auth
 
@@ -47,6 +54,8 @@ read nothing else, and never calls Garmin.
 - **HTTP** (`/mcp`, Streamable HTTP): `Authorization: Bearer <token>`. Tokens are configured
   as SHA-256 hashes mapped to a `cs_user_id` in `CS_MCP_TOKENS`; the token itself is shown
   once by `python -m connectstats_mcp token <cs_user_id>`. Wrong or missing token: 401.
+  **For this computer only**: the tokens never expire, so `http` refuses to start unless
+  `CS_MCP_PUBLIC_URL` and `CS_MCP_ALLOWED_HOSTS` are localhost.
 
 The app's OAuth 1.0 tokens, its OAuth 2.0 `server_token` and Garmin's tokens are never
 accepted: an MCP token is its own credential. claude.ai connectors need OAuth 2.1 with our own
@@ -56,7 +65,7 @@ authorization server (plan step 5), which replaces the dev tokens.
 
 ```bash
 cd mcp_server
-python3 -m venv .venv && .venv/bin/pip install -r requirements-test.txt
+python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements-test.txt
 .venv/bin/python -m pytest -q                                    # tests, no database needed
 
 .venv/bin/python -m connectstats_mcp stdio --demo                 # sample data, no database
@@ -80,7 +89,7 @@ in `.env` and set the `CS_MCP_*` values listed at its top, then:
 ```bash
 docker compose run --rm mcp-tests                                     # tests
 docker compose exec -T -e CS_MCP_DB_PASSWORD="$CS_MCP_DB_PASSWORD" db bash < mcp_server/create_db_user.sh
-docker compose run --rm mcp token <cs_user_id>                        # -> CS_MCP_TOKENS
+docker compose run --rm --no-deps mcp token <cs_user_id>                        # -> CS_MCP_TOKENS
 docker compose up -d mcp                                              # http://localhost:8090/mcp
 claude mcp add --transport http connectstats http://localhost:8090/mcp --header "Authorization: Bearer <token>"
 ```
@@ -90,12 +99,47 @@ claude mcp add --transport http connectstats http://localhost:8090/mcp --header 
 `fitsession` only. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
 
-On the droplet, without opening a port, stdio over SSH works the same way. `--no-deps` matters
-there: without it compose may recreate `db` to start the service's dependencies.
+### On the droplet
+
+stdio over SSH, without opening a port. `--no-deps` matters there: without it compose may recreate
+`db` to start the service's dependencies. The service never starts by itself (compose profile).
+
+1. Append `docker-compose.mcp.yml` to `COMPOSE_FILE`, set `CS_MCP_DB_PASSWORD` (`openssl rand -hex
+   24`) and `CS_MCP_DB_NAME`. No `CS_MCP_TOKENS`.
+2. `docker compose config --services` must list the same services as before (`mcp` has a profile),
+   and `docker compose up -d --dry-run --no-build` must not recreate any.
+3. `docker compose build mcp`, again after each deploy that changes `mcp_server/`: the deploy only
+   builds `app` and `worker`.
+4. `create_db_user.sh` as above, once. It restarts nothing.
+5. From your computer:
 
 ```bash
 claude mcp add connectstats -- ssh <droplet> "cd <stack dir> && docker compose run --rm --no-deps -T mcp stdio --cs-user-id <id>"
 ```
+
+### What the container can do
+
+Read-only filesystem, no capabilities, not root, limits on memory, processes and CPU. Its MySQL
+user can only SELECT from two tables, with at most 10 connections, and each query is stopped by
+the server after 20 seconds.
+
+Left for the public service: its own network. It can still reach the internet and the other
+containers. Cutting that off means changing `db`'s networks, which recreates `db`, so it goes with
+a planned MySQL restart ([mcp-auth](../designs/mcp-auth.md)).
+
+### Dependencies
+
+`requirements.in` and `requirements-test.in` hold what we chose. The `.txt` files, generated from
+them, pin every package with its hashes, and the image installs nothing else:
+
+```bash
+cd mcp_server
+for n in requirements requirements-test; do
+  uv pip compile --universal --python-version 3.13 --generate-hashes $n.in -o $n.txt; done
+```
+
+The Python image is pinned by digest. To update it: `docker buildx imagetools inspect
+python:3.13-slim`, then change the tag and the digest in the Dockerfile.
 
 ### Convert an account first
 

@@ -5,13 +5,15 @@
 # Targets:
 #   mcp   (default) the service, `python -m connectstats_mcp http` on :8090
 #   test  mcp + pytest; runs the tests
-FROM python:3.13-slim AS mcp
+# Pinned by digest, like MySQL: an update is a change to review, not a side effect of a build.
+FROM python:3.13.18-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS mcp
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     CS_MCP_DEMO_FILE=/app/sample-backfill-activities.json
 WORKDIR /app
 COPY mcp_server/requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+# Exact versions and hashes of every package, nothing built from source (mcp_server/README.md, "Dependencies")
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /app/requirements.txt
 COPY setup/sample-backfill-activities.json /app/sample-backfill-activities.json
 COPY mcp_server/connectstats_mcp /app/connectstats_mcp
 
@@ -24,7 +26,7 @@ CMD ["http"]
 FROM mcp AS test
 USER root
 COPY mcp_server/requirements-test.txt /app/requirements-test.txt
-RUN pip install --no-cache-dir -r /app/requirements-test.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /app/requirements-test.txt
 COPY mcp_server/tests /app/tests
 USER nobody
 HEALTHCHECK NONE

@@ -46,7 +46,8 @@ jobs:
       - name: MCP service tests
         run: |
           docker build -f mcp_server/Dockerfile --target test -t connectstats-mcp-test .
-          docker run --rm connectstats-mcp-test
+          # Locked down as in docker-compose.mcp.yml
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges connectstats-mcp-test
 
   full:
     runs-on: ubuntu-latest

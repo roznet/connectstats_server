@@ -22,6 +22,8 @@ sql+="ALTER USER '${user}'@'%' IDENTIFIED BY '${CS_MCP_DB_PASSWORD}';"
 for table in activities fitsession; do
     sql+="GRANT SELECT ON \`${db}\`.\`${table}\` TO '${user}'@'%';"
 done
+# A few connections are plenty for one query at a time, and the app must never run out of them
+sql+="ALTER USER '${user}'@'%' WITH MAX_USER_CONNECTIONS 10;"
 sql+="FLUSH PRIVILEGES;"
 
 mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} <<< "${sql}"

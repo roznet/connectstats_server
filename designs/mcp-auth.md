@@ -98,9 +98,9 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 
 **Network and container**
 - Caddy has a separate host for it and forwards only the paths it needs. No port published on the host.
-- Its own Docker networks: it reaches `db` and the one PHP endpoint, not the internet.
-- Not root, read-only filesystem, all capabilities dropped, `no-new-privileges`, memory and process limits.
-- Base image pinned by digest, Python packages pinned with hashes, vulnerability alerts on.
+- Its own Docker networks: it reaches `db` and the one PHP endpoint, not the internet. Adding `db` to a network recreates it, so do it with a planned MySQL restart, not in a routine deploy.
+- Done in `docker-compose.mcp.yml`: not root, read-only filesystem, all capabilities dropped, `no-new-privileges`, memory and process limits.
+- Done: base image pinned by digest, Python packages pinned with hashes. To do: vulnerability alerts.
 - No filter on addresses: claude.ai calls from Anthropic's published ranges, but Claude Code and Antigravity call from the user's computer. A connection made by claude.ai can be tied to Anthropic's connector ranges (`160.79.104.0/21`, `153.61.216.0/21`), so its token is useless elsewhere. An extra barrier, never the only one.
 
 **Requests**
@@ -121,16 +121,16 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 
 ## What the MCP SDK does, and what we add
 
-Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (off today, see below). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
+Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (on). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
 
 Left to us:
 - [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. The clients need the first two to use their published identity: serve our own metadata
 - [ ] `iss` in the redirects
 - [ ] Any port for the loopback redirects (the SDK compares exactly)
-- [ ] `http` refuses to start with `CS_MCP_TOKENS` unless its public URL is `localhost`, with a test (today it's the only way to sign in)
-- [ ] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py` (both `False` today), with a test that a token for another address is refused
+- [x] `http` refuses to start with `CS_MCP_TOKENS` unless its public URL is `localhost`, with a test (still the only way to sign in over HTTP)
+- [x] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py`, with a test that a token for another address is refused
 - [ ] Refusing a request whose `resource` is missing or not ours
-- [ ] Start and end coordinates out of `get_activity` by default (today it returns them, from the Garmin summary and the FIT session)
+- [x] Coordinates out of every answer
 - [ ] Storage, single use, rotation, reuse detection, consent page, rate limits
 
 The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `designs/mcp-oauth.md`) solves rotation, reuse and consent for the FlyFun connectors. It's tied to their users and database: take its rules and test cases, not the package.

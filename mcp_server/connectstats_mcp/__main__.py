@@ -9,8 +9,8 @@ Database (read-only user, see mcp_server/README.md), from the environment:
     CS_MCP_DB_HOST (db)  CS_MCP_DB_PORT (3306)  CS_MCP_DB_USER  CS_MCP_DB_PASSWORD  CS_MCP_DB_NAME
 HTTP:
     CS_MCP_TOKENS         '<sha256>:<cs_user_id>,...' (from the `token` command)
-    CS_MCP_PUBLIC_URL     base URL clients use (http://localhost:8090)
-    CS_MCP_ALLOWED_HOSTS  Host headers accepted (localhost:*,127.0.0.1:*)
+    CS_MCP_PUBLIC_URL     base URL clients use (http://localhost:8090), localhost only
+    CS_MCP_ALLOWED_HOSTS  Host headers accepted (localhost:*,127.0.0.1:*), localhost only
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import os
 import sys
 from pathlib import Path
 
-from .auth import DevTokenVerifier, new_token, parse_token_config
+from .auth import DevTokenVerifier, new_token, parse_token_config, require_local
 from .data import ActivityStore
 from .db import Database, MySQLDatabase, SQLiteDatabase
 from .server import build_server
@@ -102,11 +102,15 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("CS_MCP_TOKENS is empty: create a token with `python -m connectstats_mcp token <cs_user_id>`")
     public_url = os.environ.get("CS_MCP_PUBLIC_URL", f"http://localhost:{args.port}").rstrip("/")
     hosts = [h.strip() for h in os.environ.get("CS_MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*").split(",") if h.strip()]
+    try:
+        require_local(public_url, hosts)
+    except ValueError as e:
+        sys.exit(f"Refusing to start: {e}")
     server = build_server(
         ActivityStore(mysql_from_env()),
-        token_verifier=DevTokenVerifier(tokens),
+        token_verifier=DevTokenVerifier(tokens, f"{public_url}/mcp"),
         auth=AuthSettings(issuer_url=public_url, resource_server_url=f"{public_url}/mcp",
-                          required_scopes=["activities:read"], validate_token_resource=False),
+                          required_scopes=["activities:read"], validate_token_resource=True),
     )
 
     @server.custom_route("/health", methods=["GET"])
