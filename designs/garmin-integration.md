@@ -312,7 +312,7 @@ rows was updated since; any update counts (file link, multisport parent), so che
 ones and use `--include-newer` if nothing newer came from Garmin. Garmin's callback URLs expire,
 so the files of old pushes may not download: a backfill makes Garmin send them again.
 
-`sql_helper` returns values as stored. Until December 2026 it ran `stripslashes()` on everything
+`sql_helper` returns values as stored. Until PR #39 (December 2026) it ran `stripslashes()` on everything
 it read: a push with a `"` in any text (an activity name) couldn't be decoded and was lost, and
 accents were stored as `u00e9`. Rows written before then keep those names.
 
