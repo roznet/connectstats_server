@@ -118,7 +118,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (192 tests)
+### `full` — End-to-End Integration (272 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -136,6 +136,7 @@ Destructive — resets the database, then:
 7c. **activity_metrics**: `setup/test_activity_metrics.php` (unit tests of `ActivityMetrics` on synthetic documents: multisport, BLE strap, out-of-range values, climb splits, zones, sets; also runs alone with `php`), then the row `runfitextract` saved for gearstest.fit (Edge 530 with an ANT+ chest strap: `hr_source` strap, training effect and load, zones in seconds), then `reprocess_activity_metrics.php`: a dry run writes nothing, `--execute` refills a deleted row identically, and a row of an older `metrics_version` is refilled; `--fitsession` rewrites an old-format `fitsession` row though the metrics are current; a damaged file is skipped and keeps its rows, even with `--force`, and importing it again keeps them too
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Queue**: a task that runs too long is stopped and finished; a delayed task (`not_before_ts`) still runs once due after the workers ran newer tasks
+9b. **Queue outage** (`test_queue.py`): real `queuectl.php` / `runqueue.php` processes in the tests container, apart from the stack's own workers: copies of the queue tables in the main dev database, a temporary config, and a local TCP proxy to MySQL. Closing the proxy is the outage, since the tests container can't restart `db`. Covers workers surviving it, a task that ends during it, queues whose process is gone (`running` / `stop`), and `start` / `kill` leaving alive an unrelated process that has the recorded PID
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
 ## MCP service tests

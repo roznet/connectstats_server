@@ -67,6 +67,7 @@ If `up -d` reports that it is recreating `db` when you didn't mean to change it,
 ## Gotchas
 
 - The `php:apache` base image sets `STOPSIGNAL SIGWINCH`; the worker overrides it with `stop_signal: SIGTERM` so its shutdown handler runs.
+- Queue workers survive a `db` restart: they wait for it and reconnect (up to 270 s). A recreated `worker` container starts all its queues at once, whatever the previous one left in the database. See `designs/queue-system.md`.
 - Queue workers are tracked by PID (`ps ax`), so `queuectl.php` must run in the same container as the workers. Never run it with `docker compose exec app`.
 - On Docker Desktop, a bind-mounted MySQL init script is reported as executable and fails to run, which is why init files are baked into the `db` image.
 - Bind-mounting a single file into a bind-mounted checkout leaves an empty placeholder file on the host. That's why config comes in as a directory at `/etc/connectstats`.

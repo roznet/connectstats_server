@@ -460,7 +460,7 @@ CREATE TABLE queues (
     queue_pid BIGINT(20) UNSIGNED DEFAULT NULL,   -- OS Process ID
     created_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     heartbeat_ts DATETIME,         -- Last time processor checked in
-    status VARCHAR(16),            -- e.g., 'running', 'stop', 'dead:timeout'
+    status VARCHAR(16),            -- 'running', 'stop' or 'dead:*' (queue-system.md)
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 ```

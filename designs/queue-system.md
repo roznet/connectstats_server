@@ -55,7 +55,7 @@ CREATE TABLE queues (
     queue_pid BIGINT(20) UNSIGNED DEFAULT NULL,   -- OS Process ID
     created_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     heartbeat_ts DATETIME,         -- Last time processor checked in
-    status VARCHAR(16),            -- e.g., 'running', 'stop', 'dead:timeout'
+    status VARCHAR(16),            -- 'running', 'stop' or 'dead:*', see Worker states
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 ```
@@ -176,6 +176,31 @@ $queue->run($queue_id); // Loops infinitely, processing tasks
 - **Dedicated owner (`'queue_autostart' => false`, Docker):** web requests only add tasks. The `worker` container runs `queuectl.php start` every `QUEUE_CHECK_INTERVAL` seconds and, on SIGTERM, runs `queuectl.php stop` and waits for the workers to exit (see `docker/worker/entrypoint.sh`).
 
 Liveness is checked with `ps ax` against `queues.queue_pid`, so `queuectl.php` has to run in the same PID namespace (container) as the workers.
+
+### Worker States (`queues.status`)
+
+| Status | Set by | Meaning |
+|---|---|---|
+| `pending` | `start` | Row created, worker not up yet |
+| `running` | the worker, `start` | Working, or waiting for the database |
+| `stop` | `queuectl stop` | A live worker is asked to exit after its current task |
+| `dead:stopped` | the worker | It exited because of `stop` |
+| `dead:gone` | `stop`, `start` | It has no process in this container: nothing to wait for |
+| `dead:timeout` | `start` | Heartbeat older than `queue_timeout`: killed if it has a process |
+| `dead:killed` | `queuectl kill` | |
+| `dead:concurrent` | the worker | Another worker has the same index |
+
+- **`start` and `stop` only wait for a process that exists.** After a container is recreated, rows can still say `running` or `stop` with PIDs of the previous one. `start` restarts those queues at once. It used to wait for their heartbeat to time out, one queue after the other (2026-12-21: 5 minutes without workers).
+- **A PID to kill comes from `ps`, never from `queues.queue_pid`.** `kill_queue()` is the only place that kills, and only a process that is `php runqueue.php <queue_id>` right now. The stored PID can be from a previous container and be any process in this one (supercronic, another worker). Storing the container's hostname next to it was considered: it needs a schema change and adds nothing to the `ps` check.
+- **A worker exits when its row is missing or says `dead:*`.** `queuectl` run in another container can't see the workers and marks them dead. Without this they would keep taking tasks next to their replacements.
+
+### Database Outage
+
+A failed query throws `QueueDatabaseError`, so it isn't mistaken for "no row" (which used to be a `TypeError` that killed every worker). The worker logs `database failed` once, then reconnects every `queue_sleep` seconds, takes no task meanwhile, and logs `database back after N secs`. After 3 × `queue_timeout` (270 s) it exits and the next `queuectl start` that reaches the database replaces it.
+
+- **A task running when the database goes away** ends normally as far as the queue goes, and the worker waits for the database to record its end. Otherwise the task stays pending for this worker (see Task Selection) and runs again with the next one. The task's own queries do fail: it is then recorded as failed and not retried, as before.
+- **After an outage longer than `queue_timeout`** the heartbeats are stale until the workers reconnect. A `start` in those few seconds kills and restarts them, which can run again a task whose end wasn't recorded yet.
+- **SIGTERM during an outage**: `queuectl stop` exits non-zero when it can't record the stop, and the worker entrypoint asks again until it can. If the database doesn't come back, the container ends with Docker's `stop_grace_period` (120 s).
 
 ### Task Selection (`run_one_task`)
 
