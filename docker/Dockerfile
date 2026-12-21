@@ -23,7 +23,7 @@ RUN apt-get update \
     && docker-php-ext-install mysqli zip \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir mysql-connector-python==9.1.0 urllib3==2.2.3
+    && /opt/venv/bin/pip install --no-cache-dir mysql-connector-python==9.1.0 urllib3==2.8.1
 
 ENV PATH="/opt/venv/bin:${PATH}"
 
