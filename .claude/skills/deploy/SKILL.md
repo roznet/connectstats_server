@@ -194,12 +194,17 @@ repin to the same tag's newer build for OS fixes, which the security audit flags
 on its own at a quiet time, with no app change pending on `main` (deploy those first). The data stays
 on the Volume; a same-version repin changes no data files. Garmin pushes get a 503 while `db` is down
 (about 30 s with the long shutdown grace) and are retried.
+Stop the worker **first**, while `db` is still up: its queues then record `dead:stopped`. Taking `db` down
+under running queues (2026-12-21) froze their heartbeats before they could record the stop, and the
+restarted worker waited for them to time out: about 5 minutes with no queue processing.
 ```bash
-ssh brice@connectstats.app 'cd ~/connectstats_server && git pull --ff-only && docker compose build --pull db && docker compose up -d --no-deps db'
-ssh brice@connectstats.app 'cd ~/connectstats_server && until [ "$(docker inspect -f {{.State.Health.Status}} connectstats-db-1)" = healthy ]; do sleep 2; done; docker compose restart worker && docker compose ps'
+ssh brice@connectstats.app 'cd ~/connectstats_server && git pull --ff-only && docker compose build --pull db && docker compose stop worker'
+ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose up -d --no-deps db && until [ "$(docker inspect -f {{.State.Health.Status}} connectstats-db-1)" = healthy ]; do sleep 2; done; docker compose up -d --no-deps worker && docker compose ps'
 ```
-The worker is restarted because it runs long-lived jobs (whether it reconnects on its own is not
-verified). Then run Verify as for a normal deploy.
+Then run Verify as for a normal deploy (`db` shows `warn` "was recreated": expected here). Health
+`queue` must show 5/5 workers alive; `fail` with `workers_alive: 0` means the queues are waiting on
+stale heartbeats (the worker log repeats "Wait for Queue N to stop"): it clears by itself after the
+queue timeout.
 
 ## Summary
 
