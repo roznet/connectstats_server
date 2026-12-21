@@ -95,8 +95,11 @@ One command per tool call, read each result before the next.
    recreate **only app and worker** (`db` must not restart: while it's down Garmin pushes get
    a 503 and have to be retried):
    ```bash
-   ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD > REVISION && docker compose build -q app worker && docker compose up -d --no-deps app worker'
+   ssh brice@connectstats.app 'cd ~/connectstats_server && git rev-parse HEAD > REVISION && docker compose build -q --pull app worker && docker compose up -d --no-deps app worker'
    ```
+   `--pull` fetches the newest `php:8.5-apache` first, so each deploy also takes the base image's Debian security
+   fixes (downloads only when the base changed; that build is then slower). The security audit flags images
+   whose base has a newer build (`~/scripts/bin/security_audit.py`, `images`).
    If the output mentions recreating `db` or `caddy`, stop and find out why.
 
 ## Verify (the deploy isn't done until this passes)
