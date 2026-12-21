@@ -196,15 +196,16 @@ on the Volume; a same-version repin changes no data files. Garmin pushes get a 5
 (about 30 s with the long shutdown grace) and are retried.
 Stop the worker **first**, while `db` is still up: its queues then record `dead:stopped`. Taking `db` down
 under running queues (2026-12-21) froze their heartbeats before they could record the stop, and the
-restarted worker waited for them to time out: about 5 minutes with no queue processing.
+restarted worker waited for them to time out: about 5 minutes with no queue processing. Since #52 the
+workers wait for the database and a restart doesn't depend on what they recorded, so this order is no
+longer required. Keep it: no task runs while `db` is down.
 ```bash
 ssh brice@connectstats.app 'cd ~/connectstats_server && git pull --ff-only && docker compose build --pull db && docker compose stop worker'
 ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose up -d --no-deps db && until [ "$(docker inspect -f {{.State.Health.Status}} connectstats-db-1)" = healthy ]; do sleep 2; done; docker compose up -d --no-deps worker && docker compose ps'
 ```
 Then run Verify as for a normal deploy (`db` shows `warn` "was recreated": expected here). Health
-`queue` must show 5/5 workers alive; `fail` with `workers_alive: 0` means the queues are waiting on
-stale heartbeats (the worker log repeats "Wait for Queue N to stop"): it clears by itself after the
-queue timeout.
+`queue` must show 5/5 workers alive; they start within seconds of `db` being
+healthy. If not, look at the worker log and at `queue_*.log` in the log directory.
 
 ## Summary
 

@@ -28,6 +28,9 @@ error_reporting(E_ALL);
 
 include_once( 'sql_helper.php');
 
+/** A query on the queue database failed: not the same as a query that found no row */
+class QueueDatabaseError extends RuntimeException {}
+
 class queue_sql extends sql_helper {
 	function __construct( $input = NULL, $throw_on_error = false ) {
         if( $input ){
@@ -126,6 +129,10 @@ class Queue {
         $this->timeout_command = NULL; // looked up when the first task runs
         $this->completed = 0;
         $this->last_completed_ts = NULL;
+
+        // A worker waits this long for the database to come back, then exits
+        $this->database_wait_max = 3 * $this->queue_timeout;
+        $this->database_failed_ts = NULL; // since when queries fail, NULL when they work
     }
 
     function set_verbose( $flag ){
@@ -199,6 +206,81 @@ class Queue {
         }
     }
     
+    /* **********
+     * Database failures
+     *
+     */
+
+    /** First row of a query, NULL if there is none. Throws QueueDatabaseError if the query fails */
+    private function query_row( string $query ): ?array {
+        if( ! $this->sql->query_init( $query ) ){
+            throw new QueueDatabaseError( (string)$this->sql->lasterror );
+        }
+        $row = $this->sql->query_next();
+        $this->sql->query_close();
+        return $row ?: NULL;
+    }
+
+    private function execute_or_throw( string $query ){
+        if( ! $this->sql->execute_query( $query ) ){
+            throw new QueueDatabaseError( (string)$this->sql->lasterror );
+        }
+    }
+
+    /**
+     *   Worker only: a query failed. Wait queue_sleep seconds and reconnect, so the caller can try
+     *   again. Logs the first failure only, and exits once the database has been failing for
+     *   database_wait_max seconds: `queuectl.php start` then starts a new worker.
+     *   Returns true if the connection is back
+     */
+    private function wait_and_reconnect( string $error ): bool {
+        if( $this->database_failed_ts === NULL ){
+            $this->database_failed_ts = time();
+            $this->log( 'ERROR', 'database failed (%s), retrying every %d secs', $error, $this->queue_sleep );
+        }else if( time() - $this->database_failed_ts > $this->database_wait_max ){
+            $this->log( 'STOP', 'database still failing after %d secs (%s), exiting', time() - $this->database_failed_ts, $error );
+            exit( 1 );
+        }
+        sleep( $this->queue_sleep );
+        return $this->reconnect();
+    }
+
+    /** New connection. If that fails, keeps the old one: its queries fail, which the callers handle */
+    private function reconnect(): bool {
+        try {
+            // @: PHP would log a warning at every attempt
+            $this->sql = @new queue_sql( $this->api_config, true );
+        }catch( RuntimeException $e ){
+            return false;
+        }
+        return true;
+    }
+
+    private function database_works(){
+        if( $this->database_failed_ts !== NULL ){
+            $this->log( 'INFO', 'database back after %d secs', time() - $this->database_failed_ts );
+            $this->database_failed_ts = NULL;
+        }
+    }
+
+    /**
+     *   Worker only: run an update that must not be lost if the database is down, waiting for it
+     *   to come back. False if it still fails on new connections: the update itself is wrong
+     */
+    private function execute_when_possible( string $query ): bool {
+        $attempts = 3;
+        while( ! $this->sql->execute_query( $query ) ){
+            if( $attempts == 0 ){
+                return false;
+            }
+            if( $this->wait_and_reconnect( (string)$this->sql->lasterror ) ){
+                $attempts -= 1;
+            }
+        }
+        $this->database_works();
+        return true;
+    }
+
     /**
      *    This function will ensure that the script is called from the command line
      */
@@ -273,21 +355,24 @@ class Queue {
         $done = false;
         $due = sprintf( 'MOD(task_id,%d) = %d AND (finished_ts IS NULL ) AND ( not_before_ts IS NULL || CURRENT_TIMESTAMP() > not_before_ts )', $this->queue_count, $queue_index );
         if( isset( $this->last_task_id ) ){
-            $row = $this->sql->query_first_row( sprintf( 'SELECT * FROM tasks WHERE task_id > %d AND %s ORDER BY ts LIMIT 1', $this->last_task_id, $due ) );
+            $row = $this->query_row( sprintf( 'SELECT * FROM tasks WHERE task_id > %d AND %s ORDER BY ts LIMIT 1', $this->last_task_id, $due ) );
             if( ! $row ){
                 // A delayed task (not_before_ts) has an id below last_task_id once it is due:
                 // pick it up when nothing newer is waiting. Never started only, so a task left
                 // half-run by a dead worker is not run again here.
-                $row = $this->sql->query_first_row( sprintf( 'SELECT * FROM tasks WHERE %s AND started_ts IS NULL ORDER BY ts LIMIT 1', $due ) );
+                $row = $this->query_row( sprintf( 'SELECT * FROM tasks WHERE %s AND started_ts IS NULL ORDER BY ts LIMIT 1', $due ) );
             }
         }else{
-            $row = $this->sql->query_first_row( sprintf( 'SELECT * FROM tasks WHERE %s ORDER BY ts LIMIT 1', $due ) );
+            $row = $this->query_row( sprintf( 'SELECT * FROM tasks WHERE %s ORDER BY ts LIMIT 1', $due ) );
         }
 
         if( $row && isset( $row['task_id'] ) ){
             $task_id = $row['task_id'];
             $query = sprintf( 'UPDATE tasks SET started_ts = FROM_UNIXTIME(%d), queue_id = %d WHERE task_id = %d', time(), $this->queue_id, $task_id);
-            $this->sql->execute_query( $query );
+            if( ! $this->execute_when_possible( $query ) ){
+                // Not started: a task whose start isn't recorded could run twice
+                throw new QueueDatabaseError( (string)$this->sql->lasterror );
+            }
 
             $log_dir = $this->task_log_dir( $row['task_cwd' ] );
             $task_command = $this->command_with_timeout( $row['task_command'] );
@@ -323,13 +408,15 @@ class Queue {
             if( $elapsed > 30 ){
                 $this->log( 'TIME', 'reconnecting mysql' );
                 // Restart new connection to avoid time out
-                $this->sql = new queue_sql();
+                $this->reconnect();
             }
             if( $log && file_exists( $log ) && filesize( $log )== 0 ){
                 unlink( $log );
             }
             $query = sprintf( 'UPDATE tasks SET finished_ts = FROM_UNIXTIME(%d), queue_id = %d, exec_status = %d WHERE task_id = %d', time(), $this->queue_id, $status, $task_id);
-            if( !$this->sql->execute_query( $query ) ){
+            // If the database went away during the task: a task not marked finished stays pending
+            // for this worker, and runs again with the next one
+            if( ! $this->execute_when_possible( $query ) ){
                 $this->log( "ERROR", "%s %s", $query, $this->sql->lasterror );
             }
             $this->last_task_id = $task_id;
@@ -346,14 +433,15 @@ class Queue {
      */
 
     function update_heartbeat( int $queue_index ){
-        $this->sql->execute_query( sprintf( 'UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ) WHERE queue_id = %d', time(), $this->queue_id ) );
+        $this->execute_or_throw( sprintf( 'UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ) WHERE queue_id = %d', time(), $this->queue_id ) );
     }
 
     /**
-     *    Return information about the queue that had the most recent heartbeat for queue_index
+     *    Return information about the queue that had the most recent heartbeat for queue_index,
+     *    NULL if there is none. Throws QueueDatabaseError if the query fails
      */
-    function heartbeat_last( int $queue_index ){
-        $rv = $this->sql->query_first_row( sprintf( 'SELECT *, UNIX_TIMESTAMP(heartbeat_ts) AS last_heartbeat FROM queues WHERE queue_index = %d ORDER BY heartbeat_ts DESC LIMIT 1', $queue_index ) );
+    function heartbeat_last( int $queue_index ): ?array {
+        $rv = $this->query_row( sprintf( 'SELECT *, UNIX_TIMESTAMP(heartbeat_ts) AS last_heartbeat FROM queues WHERE queue_index = %d ORDER BY heartbeat_ts DESC LIMIT 1', $queue_index ) );
         
         if( isset( $rv['queue_id'] ) && isset( $this->processes[ $rv['queue_id'] ] ) ){
             $rv[ 'running_pid' ] = $this->processes[$rv['queue_id']];
@@ -362,11 +450,12 @@ class Queue {
         return( $rv );
     }
 
-        /**
-     *    Return information about the queue that had the most recent heartbeat for queue_index
+    /**
+     *    Return information about queue_id, NULL if it has no row. Throws QueueDatabaseError if
+     *    the query fails
      */
-    function heartbeat_for_queue_id( int $queue_id ){
-        $rv = $this->sql->query_first_row( sprintf( 'SELECT *, UNIX_TIMESTAMP(heartbeat_ts) AS last_heartbeat FROM queues WHERE queue_id = %d', $queue_id ) );
+    function heartbeat_for_queue_id( int $queue_id ): ?array {
+        $rv = $this->query_row( sprintf( 'SELECT *, UNIX_TIMESTAMP(heartbeat_ts) AS last_heartbeat FROM queues WHERE queue_id = %d', $queue_id ) );
         
         if( isset( $rv['queue_id'] ) && isset( $this->processes[ $rv['queue_id'] ] ) ){
             $rv[ 'running_pid' ] = $this->processes[$rv['queue_id']];
@@ -386,6 +475,10 @@ class Queue {
         return( isset( $heartbeat['queue_pid'] ) || intval( $heartbeat['queue_pid'] ) > 0 );
     }
 
+    /**
+     *   Return true if the queue has no process in this container (PID namespace). False when
+     *   `ps` didn't work, as nothing is known then
+     */
     function heartbeat_process_is_dead( array $heartbeat ){
         return( isset( $this->processes ) && ! isset( $this->processes[ $heartbeat['queue_id'] ] ) );
     }
@@ -413,7 +506,8 @@ class Queue {
     function check_concurrent_queue( int $queue_index ){
         $heartbeat = $this->heartbeat_last($queue_index);
 
-        if( !$this->heartbeat_belong_to_this_queue( $heartbeat ) &&
+        if( $heartbeat &&
+            !$this->heartbeat_belong_to_this_queue( $heartbeat ) &&
             !$this->heartbeat_has_timedout( $heartbeat ) &&
             $this->heartbeat_is_running( $heartbeat ) ){
             return $heartbeat;
@@ -435,7 +529,7 @@ class Queue {
         
         $this->find_running_queues();
 
-        $queue = $this->sql->query_first_row( sprintf( 'SELECT * FROM queues WHERE queue_id = %d', $queue_id ) );
+        $queue = $this->query_row( sprintf( 'SELECT * FROM queues WHERE queue_id = %d', $queue_id ) );
         if( !$queue || ! isset( $queue['queue_index'] ) ){
             die( sprintf( 'ERROR: could not start queue with queue_id = %d', $queue_id ) );
         }
@@ -465,21 +559,14 @@ class Queue {
             $execution_mode = false;
             
             while( true ){
-
-                $res_status = $this->sql->query_first_row( sprintf( 'SELECT status FROM queues WHERE queue_id = %d', $this->queue_id ) );
-                if( isset( $res_status['status'] ) && $res_status['status'] == 'stop' ){
-                    $this->log( 'STOP', "received message to stop, exiting gracefully" );
-                    $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = 'dead:stopped', queue_pid = NULL WHERE queue_id = %d", time(), $this->queue_id ) );
-                    exit( 0 );
+                try {
+                    $done = $this->run_once( $queue_index );
+                    $this->database_works();
+                }catch( QueueDatabaseError $e ){
+                    $this->wait_and_reconnect( $e->getMessage() );
+                    continue;
                 }
-                        
-                
-                if( $this->check_concurrent_queue( $queue_index ) ){
-                    $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = 'dead:concurrent', queue_pid = NULL WHERE queue_id = %d", time(), $this->queue_id ) );
-                    die( 'ERROR: concurrent queue exist, aborting' );
-                }
-                $this->update_heartbeat( $queue_index );
-                if( ! $this->run_one_task( $queue_index ) ){
+                if( ! $done ){
                     if( $execution_mode ){
                         $execution_mode = false;
                         if( $this->verbose ){
@@ -492,6 +579,33 @@ class Queue {
                 }
             }
         }
+    }
+
+    /**
+     *   One pass of the worker: exit if it was told to stop, otherwise record the heartbeat and
+     *   run the next task. Returns true if there was one. Throws QueueDatabaseError
+     */
+    private function run_once( int $queue_index ): bool {
+        $row = $this->query_row( sprintf( 'SELECT status FROM queues WHERE queue_id = %d', $this->queue_id ) );
+        $status = $row['status'] ?? NULL;
+        if( $status == 'stop' ){
+            $this->log( 'STOP', "received message to stop, exiting gracefully" );
+            $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = 'dead:stopped', queue_pid = NULL WHERE queue_id = %d", time(), $this->queue_id ) );
+            exit( 0 );
+        }
+        if( $row === NULL || substr( (string)$status, 0, 5 ) == 'dead:' ){
+            // Something else decided this queue is dead (for example queuectl run in another
+            // container, which can't see this process): its index may already have a new worker
+            $this->log( 'STOP', 'queue is %s in the database, exiting', $row === NULL ? 'missing' : $status );
+            exit( 0 );
+        }
+
+        if( $this->check_concurrent_queue( $queue_index ) ){
+            $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = 'dead:concurrent', queue_pid = NULL WHERE queue_id = %d", time(), $this->queue_id ) );
+            die( 'ERROR: concurrent queue exist, aborting' );
+        }
+        $this->update_heartbeat( $queue_index );
+        return $this->run_one_task( $queue_index );
     }
 
     function clean_tasks_and_queues(){
@@ -534,7 +648,8 @@ class Queue {
 
         $safeguard = intval( $this->queue_timeout / $this-> queue_sleep );
         
-        while( $safeguard > 0 && ! $this->heartbeat_process_has_stopped( $heartbeat ) && ! $this->heartbeat_has_timedout( $heartbeat ) ){
+        while( $safeguard > 0 && $heartbeat && ! $this->heartbeat_process_has_stopped( $heartbeat ) &&
+               ! $this->heartbeat_process_is_dead( $heartbeat ) && ! $this->heartbeat_has_timedout( $heartbeat ) ){
             $this->log( 'INFO', 'Wait for Queue %d to stop', $queue_id );
             print_r( $heartbeat );
             sleep( $this->queue_sleep );
@@ -542,11 +657,14 @@ class Queue {
             $heartbeat = $this->heartbeat_for_queue_id($queue_id);
             $safeguard -= 1;
         }
-        if( ! $this->heartbeat_process_has_stopped( $heartbeat ) && ! $this->heartbeat_has_timedout( $heartbeat ) ){
-            $this->log( 'ERROR', 'Queue %d did not stopped', $queue_id );
-            $this->kill_queue( $heartbeat['queue_id'], $heartbeat['queue_pid'] );
-        }else{
+        if( ! $heartbeat || $this->heartbeat_process_has_stopped( $heartbeat ) ){
             $this->log( 'INFO', 'Queue %d stopped', $queue_id );
+        }else if( $this->heartbeat_process_is_dead( $heartbeat ) ){
+            $this->log( 'INFO', 'Queue %d has no process', $queue_id );
+            $this->mark_queue_dead( $queue_id, 'dead:gone' );
+        }else{
+            $this->log( 'ERROR', 'Queue %d did not stop', $queue_id );
+            $this->kill_queue( $queue_id );
         }
     }
     
@@ -562,12 +680,11 @@ class Queue {
             $description = $this->heartbeat_queue_description( $queue_index, $heartbeat );
             if( $heartbeat ){
                 if( $this->heartbeat_has_timedout( $heartbeat ) ){
-                    $this->sql->execute_query( sprintf( "UPDATE queues SET status = 'dead:timeout', queue_pid = NULL WHERE queue_id = %d", $heartbeat['queue_id'] ) );
-                    if( isset( $heartbeat['queue_pid'] ) ){
-                        $cmd = sprintf( 'kill -9 %d > /dev/null 2>&1', intval( $heartbeat['queue_pid'] ) );
-                        $this->log( 'KILL', 'Queue %d: %s', $queue_index, $cmd );
-                        exec( $cmd );
-                    }
+                    $this->kill_queue( $heartbeat['queue_id'], 'dead:timeout' );
+                    $queue_need_restart = true;
+                }else if( $heartbeat['status'] == 'stop' && $this->heartbeat_process_is_dead( $heartbeat ) ){
+                    // Told to stop, but there is no process to do it (its container is gone)
+                    $this->mark_queue_dead( $heartbeat['queue_id'], 'dead:gone' );
                     $queue_need_restart = true;
                 }else if( $this->heartbeat_process_is_stopping( $heartbeat ) ){
                     $this->wait_for_queue_to_stop( $heartbeat );
@@ -676,7 +793,7 @@ class Queue {
         if( $rv == 0 ){
             $processes = array();
             foreach( $output as $line ){
-                preg_match( '/([0-9]+) +[-\/a-z0-9]*php runqueue.php ([0-9]+)/', $line, $matches );
+                preg_match( '/^ *([0-9]+) +[-\/a-z0-9]*php runqueue\.php ([0-9]+)( |$)/', $line, $matches );
                 if( $matches ){
                     $pid = intval($matches[1]);
                     $queue_id = intval($matches[2]);
@@ -700,16 +817,22 @@ class Queue {
         return( $processes );
     }
 
+    /**
+     *   Ask the running workers to stop once their current task is done. A queue without a process
+     *   here is marked dead at once: nothing would answer the message
+     */
     function stop_queues(){
         $this->find_running_queues();
         for( $queue_index = 0 ; $queue_index < $this->queue_count; $queue_index++ ){
-            $queue_need_start = true;
-            $reason = NULL;
-            
             $heartbeat = $this->heartbeat_last( $queue_index );
             if( isset( $heartbeat['status'] ) && $heartbeat['status'] == 'running' ){
                 $desc = $this->heartbeat_queue_description( $queue_index, $heartbeat );
-                $this->sql->execute_query( sprintf( "UPDATE queues SET status = 'stop' WHERE queue_id = %d", $heartbeat['queue_id'] ) );
+                if( $this->heartbeat_process_is_dead( $heartbeat ) ){
+                    $this->mark_queue_dead( $heartbeat['queue_id'], 'dead:gone' );
+                    printf( 'Already gone %s'.PHP_EOL, $desc );
+                    continue;
+                }
+                $this->execute_or_throw( sprintf( "UPDATE queues SET status = 'stop' WHERE queue_id = %d", $heartbeat['queue_id'] ) );
                 printf( 'Stopping %s'.PHP_EOL, $desc );
             }
         }
@@ -724,8 +847,6 @@ class Queue {
             $reason = NULL;
             
             $heartbeat = $this->heartbeat_last( $queue_index );
-            $queue_id = $heartbeat['queue_id'];
-            
             $desc = $this->heartbeat_queue_description( $queue_index, $heartbeat );
             if( isset( $heartbeat['queue_id'] ) ){
                 $done = $this->queue_task_status( $heartbeat['queue_id'], $queue_index );
@@ -736,31 +857,43 @@ class Queue {
         }
     }
     
-    function kill_queue($queue_id, $queue_pid ){
-        $cmd = sprintf('kill -9 %d > /dev/null 2>&1', intval($queue_pid));
-        $this->log('KILL','Queue pid %d: %s' . PHP_EOL, $queue_id, $cmd);
-        exec($cmd);
-        $this->sql->execute_query(sprintf("UPDATE queues SET status = 'dead:killed', queue_pid = NULL WHERE queue_id = %d", $queue_id));
+    private function mark_queue_dead( int $queue_id, string $status ){
+        $this->sql->execute_query( sprintf( "UPDATE queues SET status = '%s', queue_pid = NULL WHERE queue_id = %d", $status, $queue_id ) );
+    }
+
+    /**
+     *   Mark a queue dead and kill its process, if it has one here. The only place that kills.
+     *   The PID comes from `ps`, for a `runqueue.php <queue_id>` running now, never from
+     *   queues.queue_pid: that one can be from a previous container, and be any process in this one
+     */
+    function kill_queue( int $queue_id, string $status = 'dead:killed' ){
+        $this->mark_queue_dead( $queue_id, $status );
+        $this->find_running_queues();
+        if( isset( $this->processes[ $queue_id ] ) ){
+            $cmd = sprintf( 'kill -9 %d > /dev/null 2>&1', $this->processes[ $queue_id ] );
+            $this->log( 'KILL', 'Queue id %d: %s', $queue_id, $cmd );
+            exec( $cmd );
+        }else{
+            $this->log( 'INFO', 'Queue id %d: no process here, marked %s', $queue_id, $status );
+        }
     }
     
     function kill_queues(){
         for( $queue_index = 0 ; $queue_index < $this->queue_count; $queue_index++ ){
-            $queue_need_start = true;
-            
             $heartbeat = $this->heartbeat_last( $queue_index );
             if( $heartbeat == NULL ){
                 printf( 'Queue %d: no heartbeat'.PHP_EOL, $queue_index );
             }else {
                 if( $this->heartbeat_is_running( $heartbeat ) ){
-                    $this->kill_queue( $heartbeat['queue_id'], $heartbeat['queue_pid'] );
+                    $this->kill_queue( $heartbeat['queue_id'] );
                 }
             }
         }
 
         $this->find_running_queues();
-        while( count( $this->processes ) > 0 ){
-            foreach( $this->processes as $queue_id => $queue_pid ){
-                $this->kill_queue( $queue_id, $queue_pid );
+        while( ! empty( $this->processes ) ){
+            foreach( array_keys( $this->processes ) as $queue_id ){
+                $this->kill_queue( $queue_id );
             }
             $this->find_running_queues();
         }

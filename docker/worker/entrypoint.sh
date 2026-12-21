@@ -22,7 +22,10 @@ shutdown() {
     stopping=1
     log "stopping queues"
     [[ -n "${cron_pid:-}" ]] && kill "${cron_pid}" 2>/dev/null
-    (cd "${API_DIR}/queue" && php queuectl.php stop)
+    # Workers stay up while the database is down, so ask again until it could record the stop.
+    until (cd "${API_DIR}/queue" && php queuectl.php stop) || ! pgrep -f 'runqueue.php' >/dev/null; do
+        sleep 2
+    done
     # Workers see status 'stop' between tasks (every queue_sleep seconds) and exit;
     # wait for them so a running task isn't killed mid-way. Docker's stop_grace_period
     # (120s) is the upper bound.
