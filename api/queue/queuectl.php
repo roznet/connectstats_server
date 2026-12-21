@@ -42,39 +42,45 @@ if( count( $remain ) > 0 ){
     $command = $remain[0];
     $args = array_slice( $remain, 1 );
 
-    switch( $command ){
-    case 'kill':
-        $queue->kill_queues();
-        break;
-    case 'start':
-        $queue->start_queues();
-        break;
-    case 'clean':
-        $queue->clean_tasks_and_queues();
-        break;
-    case 'list':
-        $queue->list_queues();
-        break;
-    case 'stop':
-        $queue->stop_queues();
-        break;
-    case 'ps':
-        $queue->find_running_queues(true);
-        break;
-    case 'add':
-        $not_before_ts = NULL;
-        if( isset($args[1] ) ){
-            if( intval( $args[1] ) > 0 ){
-                $not_before_ts = time() + intval( $args[1] );
+    try {
+        switch( $command ){
+        case 'kill':
+            $queue->kill_queues();
+            break;
+        case 'start':
+            $queue->start_queues();
+            break;
+        case 'clean':
+            $queue->clean_tasks_and_queues();
+            break;
+        case 'list':
+            $queue->list_queues();
+            break;
+        case 'stop':
+            $queue->stop_queues();
+            break;
+        case 'ps':
+            $queue->find_running_queues(true);
+            break;
+        case 'add':
+            $not_before_ts = NULL;
+            if( isset($args[1] ) ){
+                if( intval( $args[1] ) > 0 ){
+                    $not_before_ts = time() + intval( $args[1] );
+                }
             }
-        }
-        $queue->add_task( $args[0], getcwd(), $not_before_ts );
-        break;
-    case 'run':
-        $queue->run($args[0]);
-        break;
-    default:
+            $queue->add_task( $args[0], getcwd(), $not_before_ts );
+            break;
+        case 'run':
+            $queue->run($args[0]);
+            break;
+        default:
         
+        }
+    }catch( QueueDatabaseError $e ){
+        // Non-zero, so the worker's shutdown knows the queues didn't get the message
+        fwrite( STDERR, sprintf( 'queue database failed: %s'.PHP_EOL, $e->getMessage() ) );
+        exit( 1 );
     }
 }
 

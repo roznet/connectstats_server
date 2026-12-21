@@ -11,7 +11,7 @@ import time
 from .client import ConnectStatsClient, Response
 from .config import Config
 from .runner import TestSuite
-from . import test_schema
+from . import test_queue, test_schema
 
 
 # __file__ is setup/connectstats_test/test_full.py → up 2 = setup/, up 3 = project root
@@ -1455,6 +1455,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     _test_health_and_smoke(client, config, suite, api_dir)
     _test_task_timeout(config, suite)
     _test_delayed_task(config, suite)
+
+    # 13d. Queue workers: database outage, queues whose process is gone, PIDs of other processes
+    test_queue.run(config, suite)
 
     # 14. Run schema checks
     test_schema.run(config, suite)
