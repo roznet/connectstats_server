@@ -12,7 +12,8 @@
  *      flaky...      503
  *      anything else 202, or 409 for a range already requested
  *  A range over 30 days, or a missing or reversed one, gets a 400.
- *  So does a health window that starts more than 31 days ago ("before min start time").
+ *  So does a health window that starts more than 31 days ago ("before min start time"). That is
+ *  Garmin's own limit, on purpose not the server's Backfill::HEALTH_MAX_DAYS, which is a day less.
  *  The 409 is per type. Each request is appended as one JSON line to $MOCK_BACKFILL_LOG (default
  *  /var/www/tmp/mock_backfill_requests), which also remembers the ranges for the 409.
  */
