@@ -1,10 +1,29 @@
-# Droplet overlay: TLS with Caddy in front of `app`.
+# Droplet overlay: TLS with Caddy in front of `app`, logs in the journal.
 # Enabled by COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml (see .env.prod.sample).
 
+# Logs go to the host's journal: with Docker's own files, recreating a container (every deploy,
+# for app and worker) deletes its log. The host's journald settings say how long they're kept.
+# Not db: it would have to restart, so with the next MySQL update.
 services:
+  app:
+    logging:
+      driver: journald
+      options:
+        tag: connectstats-app
+
+  worker:
+    logging:
+      driver: journald
+      options:
+        tag: connectstats-worker
+
   caddy:
     image: caddy:2.11.9
     restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: connectstats-caddy
     depends_on:
       - app
     ports:
