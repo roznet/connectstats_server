@@ -11,33 +11,37 @@ Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 class RateLimiter:
-    """At most `limit` hits per `window` seconds for a name and a key, in fixed windows."""
+    """At most `limit` hits per `window` seconds for a name and a key, in fixed windows.
 
-    MAX_KEYS = 20000
+    Each name has its own table: filling one (sign-ins, from many addresses) doesn't close the
+    others (the token requests of those already connected)."""
+
+    MAX_KEYS = 20000  # per name
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
-        self._hits: dict[tuple[str, str], tuple[float, int]] = {}  # -> (end of the window, hits)
+        self._hits: dict[str, dict[str, tuple[float, int]]] = {}  # name -> key -> (end of the window, hits)
         self._lock = threading.Lock()
 
     def hit(self, name: str, key: str, limit: int, window: float) -> bool:
         """Count one. False: over the limit, refuse."""
         now = self._clock()
         with self._lock:
-            end, hits = self._hits.get((name, key), (0.0, 0))
+            table = self._hits.setdefault(name, {})
+            end, hits = table.get(key, (0.0, 0))
             if end <= now:
                 end, hits = now + window, 0
-                if len(self._hits) >= self.MAX_KEYS:
-                    self._hits = {k: v for k, v in self._hits.items() if v[0] > now}
-                    if len(self._hits) >= self.MAX_KEYS:
+                if key not in table and len(table) >= self.MAX_KEYS:
+                    table = self._hits[name] = {k: v for k, v in table.items() if v[0] > now}
+                    if len(table) >= self.MAX_KEYS:
                         return False  # too many addresses at once: closed, not unlimited
-            self._hits[(name, key)] = (end, hits + 1)
+            table[key] = (end, hits + 1)
             return hits < limit
 
     def over(self, name: str, key: str, limit: int) -> bool:
         """Whether the limit was reached, without counting."""
         with self._lock:
-            end, hits = self._hits.get((name, key), (0.0, 0))
+            end, hits = self._hits.get(name, {}).get(key, (0.0, 0))
             return end > self._clock() and hits >= limit
 
 

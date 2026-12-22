@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+import anyio
 import anyio.to_thread
 from mcp.server.auth.provider import AccessToken
 from starlette.datastructures import Headers, MutableHeaders
@@ -33,8 +34,10 @@ from .oauth_store import SCOPES, AuthStore
 log = logging.getLogger("connectstats_mcp.audit")
 
 MAX_FORM = 8 * 1024
+BODY_TIME = 5  # seconds to send it: a caller that stops halfway must not keep its place
 CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
+COOKIE = re.compile(r"[A-Za-z0-9_-]{43}")
 STATE = re.compile(r"[\x20-\x7e]{1,2048}")
 
 # --- clients
@@ -108,10 +111,14 @@ async def form(request: Request) -> dict[str, str]:
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
         raise BadRequest("the body must be application/x-www-form-urlencoded")
     body = b""
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_FORM:
-            raise BadRequest("the body is too large")
+    try:
+        with anyio.fail_after(BODY_TIME):
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_FORM:
+                    raise BadRequest("the body is too large")
+    except TimeoutError:
+        raise BadRequest("the body took too long") from None
     try:
         return single(parse_qsl(body.decode("ascii"), keep_blank_values=True, max_num_fields=20, errors="strict"))
     except ValueError:
@@ -194,8 +201,9 @@ class OAuthService:
 
     async def authorize(self, request: Request) -> Response:
         address = self.address(request)
-        if not self.within("sign-ins", address, self.SIGN_INS) or not self.within("sign-ins", "all", self.ALL_SIGN_INS):
-            return page(pages.message_page("Too many attempts", "Wait ten minutes, then connect again."), 429)
+        too_many = page(pages.message_page("Too many attempts", "Wait ten minutes, then connect again."), 429)
+        if not self.within("sign-ins", address, self.SIGN_INS):
+            return too_many
 
         def refuse(why: str) -> Response:
             log.warning("sign-in refused from %s: %s", address, why)
@@ -234,6 +242,9 @@ class OAuthService:
         scopes = [s for s in SCOPES if s in asked]
         if not scopes:
             return error("invalid_scope", "no such scope")
+        # Only what gets this far counts for everyone, or refused requests could stop all sign-ins
+        if not self.within("all sign-ins", "all", self.ALL_SIGN_INS):
+            return too_many
 
         secret = await anyio.to_thread.run_sync(lambda: self.store.create_login(
             client_id=client.client_id, client_name=client.name, redirect_uri=redirect_uri, state=state,
@@ -242,6 +253,11 @@ class OAuthService:
         response = RedirectResponse("/pair", 303, headers={"Cache-Control": "no-store"})
         response.set_cookie(self.cookie, secret, path="/", secure=self.secure, httponly=True, samesite="lax")
         return response
+
+    def secret(self, request: Request) -> str:
+        """The browser's cookie, empty when there is none or it can't be ours."""
+        value = request.cookies.get(self.cookie, "")
+        return value if COOKIE.fullmatch(value) else ""
 
     @staticmethod
     def csrf(secret: str) -> str:
@@ -258,7 +274,7 @@ class OAuthService:
     async def pair_page(self, request: Request) -> Response:
         if not self.within("polls", self.address(request), self.POLLS):
             return page(pages.message_page("Too many attempts", "Wait a minute, then connect again."), 429)
-        secret = request.cookies.get(self.cookie, "")
+        secret = self.secret(request)
         if not secret:
             return self._over()
         step, login, code = await anyio.to_thread.run_sync(self.store.answer, secret)
@@ -280,18 +296,21 @@ class OAuthService:
                 or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
             log.warning("pairing code refused from %s: sent by another site", address)
             return self._over()
-        try:
-            fields = await form(request)
-        except BadRequest:
+        secret = self.secret(request)
+        if not secret:
             return self._over()
-        secret = request.cookies.get(self.cookie, "")
-        if not secret or not hmac.compare_digest(self.csrf(secret), fields.get("csrf", "").encode("ascii", "replace").decode()):
-            log.warning("pairing code refused from %s: no sign-in in this browser", address)
-            return self._over()
+        # Limits before the body: reading it is what a slow caller would abuse
         if (self.limiter.over("wrong codes", "all", self.ALL_WRONG_CODES[0])
                 or not self.within("codes", address, self.CODES)):
             log.warning("pairing code not checked, too many: %s", address)
             return page(pages.message_page("Too many attempts", "Wait ten minutes, then connect again."), 429)
+        try:
+            fields = await form(request)
+        except BadRequest:
+            return self._over()
+        if not hmac.compare_digest(self.csrf(secret), fields.get("csrf", "").encode("ascii", "replace").decode()):
+            log.warning("pairing code refused from %s: no sign-in in this browser", address)
+            return self._over()
         result = await anyio.to_thread.run_sync(self.store.type_code, secret, fields.get("code", ""))
         if result == "typed":
             # A page and not a redirect: `form-action` would also apply to where it leads
@@ -364,7 +383,7 @@ class OAuthTokenVerifier:
 
 
 class Guard:
-    """Around everything: the Host, wrong tokens by the dozen, headers, and errors that say nothing."""
+    """Around everything: the Host, headers, and errors that say nothing."""
 
     def __init__(self, app: Callable[..., Awaitable[None]], service: OAuthService):
         self.app, self.service = app, service
@@ -391,6 +410,10 @@ class Guard:
                 if service.secure:
                     out["Strict-Transport-Security"] = "max-age=31536000"
                 if message["status"] == 401 and scope["path"] == "/mcp" and headers.get("authorization"):
+                    # Written down, not blocked: claude.ai's users share its addresses, so one of them with
+                    # a dead token would stop the others. Guessing 32 random bytes isn't a risk
+                    if service.limiter.over("bad tokens", address, service.BAD_TOKENS[0] - 1):
+                        log.warning("many wrong tokens from %s", address)
                     service.limiter.hit("bad tokens", address, *service.BAD_TOKENS)
             await send(message)
 
@@ -402,9 +425,6 @@ class Guard:
         # /health is asked by the container itself, under its own address
         if scope["path"] != "/health" and [h.lower() for h in headers.getlist("host")] != [service.host.lower()]:
             await answer(oauth_error("invalid_request", "unknown host", 421))
-            return
-        if scope["path"] == "/mcp" and service.limiter.over("bad tokens", address, service.BAD_TOKENS[0]):
-            await answer(oauth_error("temporarily_unavailable", "too many requests", 429))
             return
         try:
             await self.app(scope, receive, guarded_send)

@@ -372,14 +372,26 @@ def _test_parallel(stack: Stack) -> None:
     stack.check("an authorization code used 8 times at once: one answer, connection ended", ok["code"], detail["code"])
     stack.check("a refresh token used 8 times at once: one answer, connection kept", ok["refresh"], detail["refresh"])
 
-    # A sign-out while the browser comes back: whoever is first, nothing stays open
+    # A sign-out while the browser comes back. Both are held at the pairing's row, so they do overlap;
+    # whoever gets it first, nothing stays open
     left = []
-    for _ in range(6):
+    for first in ("browser", "sign-out") * 2:
         browser, pairing = allowed(stack, OTHER)
-        page, out = at_once([browser.page, lambda: stack.php("mcp_pair.php", f"--revoke-user={OTHER}")])
+        actions = {"browser": browser.page, "sign-out": lambda: stack.php("mcp_pair.php", f"--revoke-user={OTHER}")}
+        with stack.config.db_connection() as holder, ThreadPoolExecutor(2) as pool:
+            holder.cursor(buffered=True).execute("SELECT pairing_id FROM mcp_pairings WHERE cs_user_id = %s FOR UPDATE", (OTHER,))
+            running = {first: pool.submit(actions.pop(first))}
+            time.sleep(0.5)
+            (second, action), = actions.items()
+            running[second] = pool.submit(action)
+            time.sleep(0.5)
+            waited = not any(f.done() for f in running.values())
+            holder.rollback()
+            page, out = running["browser"].result(), running["sign-out"].result()
         pairing.end()
-        left.append((page.status, out.returncode, live(stack, OTHER)))
-    stack.check("ending access while the browser comes back leaves nothing open", all(rc == 0 and n == 0 for _, rc, n in left), left)
+        left.append((first, waited, page.status, out.returncode, live(stack, OTHER)))
+    stack.check("ending access while the browser comes back leaves nothing open",
+                all(waited and rc == 0 and n == 0 for _, waited, _, rc, n in left), left)
 
 
 def _test_reuse_and_expiry(stack: Stack) -> None:
@@ -459,12 +471,22 @@ def _test_sign_outs(stack: Stack) -> None:
     r = stack.app.post_json("api/garmin/deregistration", {"deregistrations": [{"userId": f"mcp-stack-{MAIN}", "userAccessToken": "mcp-stack-old"}]})
     stack.check("a deregistration naming one OAuth 1.0 token keeps the connection", r.ok and stack.call(tokens["access_token"])[1] is not None, r.status)
 
+    r = stack.app.post_json("api/garmin/deregistration", {"deregistrations": [{"userId": f"mcp-stack-{MAIN}", "userAccessToken": "mcp-stack-unknown"}]})
+    stack.check("naming a token we don't know ends it", r.ok and stack.call(tokens["access_token"])[0] == 401, r.status)
+    _users(stack)
+    _, tokens = connect(stack)
+    stack.execute("UPDATE tokens SET server_token_hash = NULL WHERE cs_user_id = %s", (MAIN,))
+    r = stack.app.post_json("api/garmin/deregistration", {"deregistrations": [{"userAccessToken": f"mcp-stack-{MAIN}"}]})
+    stack.check("naming the user's last login ends it", r.ok and stack.call(tokens["access_token"])[0] == 401, r.status)
+
     # If access can't be ended, Garmin must send it again
+    _users(stack)
+    _, tokens = connect(stack)
     stack.execute("RENAME TABLE mcp_connections TO mcp_connections_away")
     try:
         r = stack.app.post_json("api/garmin/deregistration", {"deregistrations": [{"userId": f"mcp-stack-{MAIN}"}]})
         out = stack.app.get(f"api/connectstats/user_disconnect?token_id={_token_id(stack)}", token_id=_token_id(stack))
-        calls = [stack.call(tokens["access_token"])[0], stack.http("GET", "/pair", "198.51.100.253", {"Cookie": "csmcp_login_dev=x"}).status]
+        calls = [stack.call(tokens["access_token"])[0], stack.http("GET", "/pair", "198.51.100.253", {"Cookie": "csmcp_login_dev=" + "x" * 43}).status]
     finally:
         stack.execute("RENAME TABLE mcp_connections_away TO mcp_connections")
     kept = stack.rows("SELECT COUNT(*) FROM tokens WHERE cs_user_id = %s AND userAccessTokenSecret IS NOT NULL", (MAIN,))[0][0]
@@ -506,6 +528,7 @@ def _test_mysql_users(stack: Stack) -> None:
 
     tools = refused(os.environ.get("CS_MCP_DB_USER") or "connectstats_mcp", os.environ["CS_MCP_DB_PASSWORD"], [
         *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("mcp_tokens", "mcp_connections", "mcp_logins", "mcp_pairings", "tokens", "garmin_oauth2", "users", "users_usage", "health_daily")),
+        "SELECT userAccessToken FROM activities LIMIT 1", "SELECT userId FROM activities LIMIT 1",
         "UPDATE activities SET json = '' WHERE activity_id = 0", "DELETE FROM activities WHERE activity_id = 0", "CREATE TABLE mcp_x (a INT)"])
     stack.check("the tools' MySQL user can read neither sign-ins nor credentials, and write nothing", not tools, tools)
     auth = refused(os.environ.get("CS_MCP_AUTH_DB_USER") or "connectstats_mcp_auth", os.environ["CS_MCP_AUTH_DB_PASSWORD"], [

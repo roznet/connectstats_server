@@ -1,7 +1,7 @@
 #!/bin/bash
 # Creates (or updates) the MCP service's MySQL users, each with the least it needs
 # (designs/mcp-auth.md, "Tables"). Neither can read tokens, garmin_oauth2, users or any credential.
-#   connectstats_mcp       the tools: SELECT on the tables they read
+#   connectstats_mcp       the tools: SELECT on the columns they read
 #   connectstats_mcp_auth  the sign-in: the mcp_* tables, column by column, and when the app was
 #                          last used. Only created when CS_MCP_AUTH_DB_PASSWORD is given
 #
@@ -37,9 +37,9 @@ grant() { sql+="GRANT $1 ON \`${db}\`.\`$2\` TO '$3'@'%';"; }
 
 sql=""
 create "${user}" "${CS_MCP_DB_PASSWORD}"
-for table in activities fitsession activity_metrics; do
-    grant "SELECT" "${table}" "${user}"
-done
+grant "SELECT (activity_id, cs_user_id, file_id, parent_activity_id, startTimeInSeconds, summaryId, json)" activities "${user}"
+grant "SELECT (file_id, cs_user_id, json)" fitsession "${user}"
+grant "SELECT (file_id, session_index, cs_user_id, hr_zones)" activity_metrics "${user}"
 if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
     create "${auth_user}" "${CS_MCP_AUTH_DB_PASSWORD}"
     # It can't create a pairing, nor change whose it is or what it gives. No DELETE: the daily
@@ -52,7 +52,7 @@ if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
 fi
 
 mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} <<< "${sql}"
-echo "MCP user ${user}: SELECT on ${db}.activities, ${db}.fitsession, ${db}.activity_metrics"
+echo "MCP user ${user}: the columns the tools read in ${db}.activities, fitsession and activity_metrics"
 if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
     echo "MCP user ${auth_user}: the sign-in tables of ${db}, and users_usage (cs_user_id, last_ts)"
 fi

@@ -46,7 +46,7 @@ def code_page(client: str, returns_to: str, csrf: str, wrong: bool = False) -> s
         'autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">'
         "<button>Continue</button></form>"
         f'<p class="note">Only continue if you started this in {escape(client)} yourself, just now. '
-        "Never give the code to anyone.</p>")
+        "Never give anyone the code, nor the address of the page you end on.</p>")
 
 
 def waiting_page(client: str) -> str:

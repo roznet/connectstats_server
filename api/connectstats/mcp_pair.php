@@ -178,4 +178,9 @@ if ($state['state'] !== 'used') {
     exit(1);
 }
 echo "\nConnected. See it with --list, end it with --revoke=<connection_id>\n";
+$others = count($mcp->connections($cs_user_id) ?: []) - 1;
+if ($others > 0) {
+    // Pairing again doesn't end the earlier one: it may be another computer
+    echo "This user has $others other live connection(s): end those no longer used\n";
+}
 exit(0);

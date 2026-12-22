@@ -127,9 +127,9 @@ in `CS_MCP_TOKENS`, empty `CS_MCP_AUTH_DB_PASSWORD`, and add the server with
 `--header "Authorization: Bearer <token>"`.
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
-`test.py full` does it), and again on a new database. It grants SELECT on `activities`,
-`fitsession` and `activity_metrics` only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
-user, on the four `mcp_*` tables and two columns of `users_usage`. When a new version reads one more table, run it again
+`test.py full` does it), and again on a new database. It grants SELECT on the columns the tools
+read in `activities`, `fitsession` and `activity_metrics` only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
+user, on the four `mcp_*` tables and two columns of `users_usage`. When a new version reads one more table or column, run it again
 **before** building the new image: without the grant, the tools that read the table fail. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
 
