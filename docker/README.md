@@ -61,8 +61,8 @@ On the droplet, from main: `git pull --ff-only && git rev-parse HEAD > REVISION 
 - `app` and `worker` restart on every deploy, because the code is baked into the image (a few seconds).
 - `db` keeps running, because its base image is pinned by digest (`docker/mysql/Dockerfile`). With a floating `mysql:8.4` tag, every build looked the tag up again on Docker Hub, so a new patch release rebuilt the image and the deploy restarted (and upgraded) the database.
 - Garmin pushes that arrive while the database is unreachable get a 503 and are retried by Garmin.
-- A change to `docker/caddy/Caddyfile` needs `docker compose up -d --no-deps --force-recreate caddy` as well (a few seconds without TLS). It's a single-file mount, so `git pull` replaces the file and the running container keeps the old one: a `caddy reload` isn't enough.
-- In production `app`, `worker` and `caddy` log to the host's journal (`docker-compose.prod.yml`), so their logs survive a deploy: `journalctl -t connectstats-caddy --since today` (also `connectstats-app`, `connectstats-worker`; needs the `systemd-journal` group). `docker compose logs` shows the current container only. How long they're kept is a journald setting on the host. Task and cron logs stay files in `LOG_DIR`, and `db` keeps Docker's own log until its next update.
+- A change to a file in `docker/caddy/` needs `docker compose up -d --no-deps --force-recreate caddy` as well (a few seconds without TLS). It's a single-file mount, so `git pull` replaces the file and the running container keeps the old one: a `caddy reload` isn't enough.
+- In production `app`, `worker`, `caddy` and the public `mcp` log to the host's journal (`docker-compose.prod.yml`, `docker-compose.mcp-public.yml`), so their logs survive a deploy: `journalctl -t connectstats-caddy --since today` (also `connectstats-app`, `connectstats-worker`, `connectstats-mcp`; needs the `systemd-journal` group). `docker compose logs` shows the current container only. How long they're kept is a journald setting on the host. Task and cron logs stay files in `LOG_DIR`, and `db` keeps Docker's own log until its next update.
 
 If `up -d` reports that it is recreating `db` when you didn't mean to change it, stop and find out why. To update MySQL, bump the pin in a deploy of its own, at a quiet time.
 
@@ -94,13 +94,11 @@ If `up -d` reports that it is recreating `db` when you didn't mean to change it,
 
 **End every connection**: `docker compose exec -w /var/www/html/prod/api/connectstats worker php mcp_pair.php --revoke-all`. It works with the service on or off. Everyone has to pair again.
 
-**Log**: `${DATA_DIR}/mcp-log/mcp.log`, one file a day. Not under `LOG_DIR`, which is emptied after 15 days.
+**Log**: `${DATA_DIR}/mcp-log/mcp.log`, one file a day. Not under `LOG_DIR`, which is emptied after 15 days. A crash or a refusal to start is only in the journal: `journalctl -t connectstats-mcp`.
 
 `python3 scripts/ops/stack.py test mcp-public` rehearses all of this locally.
 
 ## Gotchas
-
-- `docker/caddy/` files are mounted one by one: after a `git pull` that changes them, Caddy keeps the old ones until `docker compose up -d --no-deps --force-recreate caddy`.
 
 - The `php:apache` base image sets `STOPSIGNAL SIGWINCH`; the worker overrides it with `stop_signal: SIGTERM` so its shutdown handler runs.
 - Queue workers survive a `db` restart: they wait for it and reconnect (up to 270 s). A recreated `worker` container starts all its queues at once, whatever the previous one left in the database. See `designs/queue-system.md`.
