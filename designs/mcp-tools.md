@@ -43,6 +43,8 @@ To build:
 - [ ] SELECT for the MCP user on the `health_daily` columns, on `health_summaries` without `data`, and on the flag in `health_settings`. In `create_db_user.sh`, run by hand on production once the new column exists and before the new version of the service starts: `ensure_schema()` doesn't manage grants
 - [ ] Scope `health:read`, with the check of the user's flag. **The service requires every scope in `SCOPES` on every token** (`required_scopes` in `__main__.py`): adding one there locks out existing connections, so require none globally and rely on the check per tool. Existing connections need a new approval to get health
 
+- [ ] **Health backfill reaches back about a month, no more** (found on 2026-12-22): Garmin answers 400, "before min start time", when a window *starts* earlier than 31 days ago, even if part of it is recent. `start_health()` must stop at that limit, and not count a refused window as requested. History before that only builds up from the day a user turns health on, so averages say how many nights they use
+
 ### Fixes to current tools
 
 - [ ] `list_activities`: `hr_source`, sensors, training effect, training load, moving time (from `activity_metrics`)
