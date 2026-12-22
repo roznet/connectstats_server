@@ -228,7 +228,7 @@ Two tables, because the two kinds of data are read differently. Create their key
 | `dailies` | `startTimeInSeconds` | `durationInSeconds` (how complete the day is), `steps`, `distanceInMeters`, `activeKilocalories`, `bmrKilocalories`, `floorsClimbed`, `moderateIntensityDurationInSeconds`, `vigorousIntensityDurationInSeconds`, `minHeartRateInBeatsPerMinute`, `maxHeartRateInBeatsPerMinute`, `restingHeartRateInBeatsPerMinute`, `averageStressLevel`, `maxStressLevel`, `stressQualifier`, `bodyBatteryChargedValue`, `bodyBatteryDrainedValue` |
 | `sleeps` | `startTimeInSeconds` | start, end (last `endTimeInSeconds` of `sleepLevelsMap`), `durationInSeconds` (excludes awake time), `deepSleepDurationInSeconds`, `lightSleepDurationInSeconds`, `remSleepInSeconds`, `awakeDurationInSeconds`, `totalNapDurationInSeconds`, `overallSleepScore.value` and `.qualifierKey`, `validation`, averages of `timeOffsetSleepRespiration` and `timeOffsetSleepSpo2`, lowest SpO2 |
 | `hrv` | `startTimeInSeconds` | `lastNightAvg`, `lastNight5MinHigh` |
-| `stressDetails` | `startTimeInSeconds` | Body Battery high and low, from `timeOffsetBodyBatteryValues` |
+| `stressDetails` | `startTimeInSeconds` | Body Battery high and low, from `timeOffsetBodyBatteryValues`. With the day's sleep: Body Battery at wake (`bb_wake`, [mcp-tools](mcp-tools.md)) |
 | `userMetrics` | none: calendar date | `vo2Max`, `vo2MaxCycling`, `fitnessAge` |
 | `skinTemp` | `startTimeInSeconds` | `avgDeviationCelsius` |
 | `breathingVariations` | none: calendar date | `variation` (trim it: the spec's examples have spaces) |
@@ -237,6 +237,7 @@ Two tables, because the two kinds of data are read differently. Create their key
 
 - **Types without a time** use midnight UTC of `calendarDate` as `start_ts`. **Types without `calendarDate`** (`bodyComps`, `bloodPressures`) use the local date of the measurement: time plus `measurementTimeOffsetInSeconds`.
 - **Several records on one day**: the latest measurement for `bodyComps` and `bloodPressures`, the last one received for the others. A sleep's start can move between its tentative and final version, which leaves two records for one night.
+- **Two types in one column** (`HealthSummary::derived()`): recomputed when either arrives. A sync sends both at the same moment, so the pushes of one user wait for each other.
 - **Late retries**: `dailies` and `stressDetails` only grow, so a shorter one than the stored record is an old push being retried: ignore it. Any other type always replaces.
 - `averageHeartRateInBeatsPerMinute` in `dailies` is a **7-day** average, not the day's: leave it out of `health_daily`.
 - **Not stored**: `epochs` and `allDayRespiration` (15-minute records, high volume; `sleeps` has the overnight respiration), `healthSnapshot`, `pulseox` (`sleeps` has the overnight values), `nutrition`, `hydration`. Easy to add later, but what's dropped meanwhile needs a backfill.

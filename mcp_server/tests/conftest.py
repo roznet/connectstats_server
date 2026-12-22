@@ -25,6 +25,9 @@ FIT_SESSION = {
 # What ActivityMetrics::zones() stores: upper bounds, and one more time than bounds
 HR_ZONES = {"calc": "percent_max_hr", "bounds": [100, 120, 140], "seconds": [60, 600.5, 1000, None],
             "max_heart_rate": 190}
+SENSORS = [{"type": "heart_rate", "manufacturer": "garmin", "product": "hrm_pro"},
+           {"type": "bike_power", "manufacturer": "favero_electronics"},
+           {"type": "heart_rate", "manufacturer": "garmin", "product": "hrm_pro"}]
 # What phpFITFileAnalysis wrote until 6 Dec 2026: km, km/h, enums as numbers
 OLD_FIT_SESSION = {
     "timestamp": 1557211712, "start_time": 1557209607,
@@ -62,8 +65,9 @@ def db():
                                  "userAccessToken": "secret-other"}, file_id=777)
     db.execute("INSERT INTO fitsession (file_id, cs_user_id, json) VALUES (%s, %s, %s)", [777, 2, stored(FIT_SESSION)])
     for file_id, user in ((501, 1), (777, 2)):
-        db.execute("INSERT INTO activity_metrics (file_id, session_index, cs_user_id, hr_zones) VALUES (%s, %s, %s, %s)",
-                   [file_id, 0, user, stored(HR_ZONES)])
+        db.execute("INSERT INTO activity_metrics (file_id, session_index, cs_user_id, start_time, device, hr_source, sensors, "
+                   "aerobic_te, anaerobic_te, training_load, hr_zones) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                   [file_id, 0, user, 1557209607, "edge_1040", "strap", stored(SENSORS), 2.7, 0.0, 58.7, stored(HR_ZONES)])
     db.other_activity_id = other
     return db
 

@@ -1,6 +1,6 @@
 # MCP Tools: Health, Session Detail, Comparisons
 
-> Plan (2026-12-22), nothing built yet. What the MCP server's next tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
+> Step 1 (daily health, fixes to the first tools) is built, steps 2 and 3 are the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
 
 ## Intent
 
@@ -16,42 +16,50 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 
 | Tool | Scope | Status |
 |---|---|---|
-| `get_data_overview`, `list_activities`, `get_activity`, `get_training_summary` | `activities:read` | Built; changes below |
-| `get_daily_health(start_date, end_date)` | `health:read` | Step 1 |
-| `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Step 2 |
+| `get_data_overview`, `list_activities`, `get_activity`, `get_training_summary` | `activities:read` | Built |
+| `get_daily_health(start_date, end_date)` | `health:read` | Built |
+| `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | `raw` and `location` built, the rest in step 2 |
 | `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Step 2 |
 | `get_interval_stats(activity_id, intervals)` | `activities:read` | Step 2 |
 | `find_section_efforts(start_latlng, end_latlng, sport, start_date, end_date)` | `activities:read` | Step 3 |
 
 **Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.
 
-## Step 1: daily health and fixes
+## Step 1: daily health and fixes (built, issue #64)
 
 ### `get_daily_health`
 
-One flat row per date from `health_daily`, at least 90 days per call. A sleep belongs to the date of waking up, as Garmin dates it.
+`mcp_server/connectstats_mcp/health.py`. One flat row per date from `health_daily`, 28 days by default, 184 at most. A sleep belongs to the date of waking up, as Garmin dates it.
 
-- Sleep: start, end, offset, total, deep, light, REM and awake minutes, naps, score, Garmin's own descriptor
+- Sleep: start, end, total, deep, light, REM and awake minutes, naps, score, Garmin's own descriptor
 - Overnight: HRV average, respiration (computed: mean of Garmin's curve), skin temperature deviation, SpO2
 - Day: resting HR, steps, average stress, Body Battery high, low and at wake
-- 7 and 28-day averages of HRV and resting HR (computed), with the number of nights used
-- `day_complete`, and per answer how far the watch's data goes. A recent night that hasn't arrived is `not_synced`, which isn't the same as no data. Sources: start plus duration of the latest `dailies`, and `received_ts`
+- 7 and 28-day averages of HRV and resting HR (computed), each with the number of values used. The window ends with the day itself, as Garmin's "HRV Status" does
+- `night` (`recorded`, `not_synced`, `no_data`), `day_complete`, and per answer how far the watch's data goes and when it last came
 
-To build:
-- [ ] Body Battery at wake: new `health_daily` column, the `stressDetails` sample nearest to the end of the sleep. It depends on two types: recompute when either arrives. Bump `$schema_version` in `api/shared.php`, then `health.php N --rebuild`
-- [ ] **`day_duration_s` over 86400**: a day with a flight west is longer than 24 h, and `HealthSummary::RANGES` turns it into NULL. Allow up to 50 h. The column is an `INT`, so only the rule changes. The stored records are right: rebuild after the fix
-- [ ] SELECT for the MCP user on the `health_daily` columns, on `health_summaries` without `data`, and on the flag in `health_settings`. In `create_db_user.sh`, run by hand on production once the new column exists and before the new version of the service starts: `ensure_schema()` doesn't manage grants
-- [ ] Scope `health:read`, with the check of the user's flag. **The service requires every scope in `SCOPES` on every token** (`required_scopes` in `__main__.py`): adding one there locks out existing connections, so require none globally and rely on the check per tool. Existing connections need a new approval to get health
+**Choices**
+- **Every date has a row**, also without data: a gap must show. But none before the first day we have, nor after today where the user is (the offset of their last sleep): these would read as gaps of the user.
+- **`not_synced` or `no_data`** comes from the `dailies` records, which cover a day from midnight until the watch's last sync. A missing night is `not_synced` until its day is complete: one that ended this morning may still come. A night after it, or a complete day, makes it `no_data`. A weight or a blood pressure doesn't count: they say nothing about the watch.
+- **A day is complete when the next one starts where it ends**, or after 24 h when there is no next one. Days of 23 h and 33 h exist.
+- Times carry the offset of the start of the sleep. In the night of a clock change the end is the right moment, but an hour off the clock on the wall.
+- **Body Battery at wake** (`health_daily.bb_wake`) is the `stressDetails` sample nearest to the end of the sleep, at most 15 minutes away. Without that limit, a curve that hasn't fully arrived would give an evening value as the one at wake.
+- It depends on two types that a sync sends at the same moment. Pushes of one user therefore wait for each other (the `health_settings` row, `FOR UPDATE`): side by side, neither would see the other's record and the value would stay empty.
+- `day_duration_s` allows up to 50 h: the day of a flight west is longer than 24 h.
+- **The user's flag is checked at every call**, in `ToolAccess`, on top of the scope. Both refusals say what the user can do.
+- **No scope is required of every token any more** (`required_scopes` is empty): each tool checks its own, so a connection with activities only keeps working. The service announces both scopes itself, as the SDK announces the required ones. Existing connections need a new approval to get health.
+- `history_notice` is about FIT files, so it isn't added to health answers.
 
+Still to do:
 - [ ] **Health backfill reaches back about a month, no more** (found on 2026-12-22): Garmin answers 400, "before min start time", when a window *starts* earlier than 31 days ago, even if part of it is recent. `start_health()` must stop at that limit, and not count a refused window as requested. History before that only builds up from the day a user turns health on, so averages say how many nights they use
 
-### Fixes to current tools
+### The other tools
 
-- [ ] `list_activities`: `hr_source`, sensors, training effect, training load, moving time (from `activity_metrics`)
-- [ ] NULL for "not set": `resting_heart_rate` 0 in the HR zones, altitude -500 m on indoor activities
-- [ ] Device from the FIT file when Garmin's summary says `unknown`
-- [ ] `get_activity`: raw summary and coordinates only on request (`include`)
-- [ ] HR zones, maximum HR and threshold of the activity: already stored per file, and different per sport. Present them as "in force for this activity"
+- `list_activities` and `get_activity`: `hr_source`, sensors, training effect and load from `activity_metrics`, and the device from the FIT file when Garmin's summary says `unknown`. A product that `fitjson` only knows by number is left out.
+- A multisport file has one row per session: a leg gets the one that starts with it (5 s), the parent none.
+- "Not set" is NULL: a heart rate of 0 (measured, resting or threshold) and an altitude of -500 m, FIT's zero. Done when reading, so stored rows need no rewrite. An ascent or a power of 0 is a value.
+- `get_activity` leaves out Garmin's raw summary and every coordinate unless `include` asks for `raw` or `location`. `raw` alone has no coordinates.
+- HR zones, maximum and threshold HR are presented as in force for that activity.
+- `sources` replaces the single `source` of a list.
 
 **Moving time** isn't in the files, and Garmin's average speed is distance over *timer* time: pauses are out, standing still isn't. Computed from the records, so it comes with step 2's reader and is stored in `activity_metrics`. One threshold doesn't fit all:
 - Running: timer time.
@@ -110,6 +118,8 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 | Laps | Equal to Strava within 1 s and 1 bpm. Ascent and power aren't comparable: Strava recalculates them |
 
 ## Acceptance tests
+
+The first and the third need real data on the server: to check there after the deploy and `health.php N --rebuild`.
 
 - Every night equal to the Garmin CSV export.
 - Laps and streams equal to Strava for one run: time, distance and HR.

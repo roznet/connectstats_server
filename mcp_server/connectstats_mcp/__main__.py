@@ -29,12 +29,12 @@ import sys
 from pathlib import Path
 
 from .audit import start_logging
-from .auth import DevTokenVerifier, new_token, parse_token_config, parse_users, require_local
+from .auth import SCOPES, DevTokenVerifier, new_token, parse_token_config, parse_users, require_local
 from .auth_db import MySQLAuthDatabase
 from .data import ActivityStore
 from .db import Database, MySQLDatabase, SQLiteDatabase
 from .limits import RateLimiter, parse_networks
-from .oauth_store import SCOPES, AuthStore
+from .oauth_store import AuthStore
 from .server import build_server
 
 # The server's integration-test sample (setup/), or a copy in the Docker image
@@ -112,20 +112,27 @@ def main(argv: list[str] | None = None) -> None:
 def oauth_app(activities: ActivityStore, auth: AuthStore, public_url: str, trusted_proxies: str | None = None,
               limiter: RateLimiter | None = None):
     """The public service: the MCP endpoint, the sign-in, and the guard around both."""
+    from mcp.server.auth.routes import create_protected_resource_routes
     from mcp.server.auth.settings import AuthSettings
     from mcp.server.transport_security import TransportSecuritySettings
+
+    from pydantic import AnyHttpUrl
 
     from .oauth import Guard, OAuthService, OAuthTokenVerifier
 
     service = OAuthService(auth, public_url, parse_networks(trusted_proxies), limiter)
+    # No scope required of every token: a connection has the ones its user chose, and each tool checks its own
     server = build_server(
         activities, token_verifier=OAuthTokenVerifier(auth),
         auth=AuthSettings(issuer_url=service.issuer, resource_server_url=service.resource,
-                          required_scopes=list(SCOPES), validate_token_resource=True))
+                          required_scopes=[], validate_token_resource=True))
     app = server.streamable_http_app(
         stateless_http=True, json_response=True, host="0.0.0.0", max_request_body_size=MAX_BODY,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=[service.host],
                                                      allowed_origins=[]))
+    # Before the SDK's own, which announces the required scopes, now none: a client asks for what it reads here
+    app.router.routes[:0] = create_protected_resource_routes(
+        AnyHttpUrl(service.resource), [AnyHttpUrl(service.issuer)], scopes_supported=list(SCOPES))
     app.router.routes.extend(service.routes())
     app.router.routes.append(health_route())
     return Guard(app, service)
@@ -148,7 +155,7 @@ def dev_token_app(activities: ActivityStore, tokens: dict[str, int], public_url:
     server = build_server(
         activities, token_verifier=DevTokenVerifier(tokens, f"{public_url}/mcp"),
         auth=AuthSettings(issuer_url=public_url, resource_server_url=f"{public_url}/mcp",
-                          required_scopes=["activities:read"], validate_token_resource=True))
+                          required_scopes=[], validate_token_resource=True))
     app = server.streamable_http_app(
         stateless_http=True, json_response=True, host="0.0.0.0", max_request_body_size=MAX_BODY,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts,

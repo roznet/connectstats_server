@@ -47,11 +47,10 @@
 class McpPairing {
 
     /**
-     * What a connection may be given. `health:read` is added with the first health tool, as the
-     * MCP service must then check the user's health flag at every call. The flag is already asked
-     * for here: see available_scopes().
+     * What a connection may be given. A user can only choose `health:read` with their health flag
+     * on (available_scopes()), and the MCP service checks the flag again at every call.
      */
-    const SCOPES = ['activities:read'];
+    const SCOPES = ['activities:read', 'health:read'];
     const HEALTH_SCOPE = 'health:read';
 
     const PAIRING_COLUMNS = [

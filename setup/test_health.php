@@ -80,6 +80,24 @@ check( 'sleeps columns', $d == [ 'sleep_start_ts' => 1797546600, 'sleep_end_ts' 
     'sleep_validation' => 'ENHANCED_TENTATIVE', 'sleep_respiration' => 14.2, 'sleep_spo2' => 94.0, 'sleep_spo2_min' => 93 ], $d );
 
 check( 'hrv columns', HealthSummary::daily( 'hrv', $sample['hrv'] ) == [ 'hrv_avg' => 52, 'hrv_5min_high' => 81 ] );
+// Over 24 h: the day of a flight west
+$long = HealthSummary::daily( 'dailies', [ 'durationInSeconds' => 34 * 3600, 'steps' => 9 ] );
+check( 'a day of 34 h keeps its duration', $long['day_duration_s'] === 122400, $long );
+check( 'not one of 51 h', HealthSummary::daily( 'dailies', [ 'durationInSeconds' => 51 * 3600 ] )['day_duration_s'] === NULL );
+
+// Body Battery at wake: sleep ends at 1797573600
+$wake = function( array $samples, $sleep = 'sample', int $start = 1797548400 ) use ( $sample ){
+    return HealthSummary::derived( $sleep === 'sample' ? $sample['sleeps'] : $sleep,
+                                   [ 'startTimeInSeconds' => $start, 'timeOffsetBodyBatteryValues' => $samples ] )['bb_wake'];
+};
+$at = 1797573600 - 1797548400;
+check( 'at wake: the nearest sample', $wake( [ '0' => 20, strval( $at - 170 ) => 80, strval( $at + 10 ) => 81, strval( $at + 190 ) => 79 ] ) === 81 );
+check( 'at wake: a code is not a sample', $wake( [ strval( $at - 170 ) => 80, strval( $at ) => -1, strval( $at + 180 ) => 101 ] ) === 80 );
+check( 'at wake: 0 is a value', $wake( [ strval( $at ) => 0 ] ) === 0 );
+check( 'at wake: a curve that stops before the end of the sleep has none', $wake( [ strval( $at - 3600 ) => 70 ] ) === NULL );
+check( 'at wake: no sleep, no stages or no curve', $wake( [ strval( $at ) => 80 ], NULL ) === NULL && $wake( [ strval( $at ) => 80 ], [ 'startTimeInSeconds' => 1 ] ) === NULL
+       && $wake( [] ) === NULL && HealthSummary::derived( $sample['sleeps'], NULL ) === [ 'bb_wake' => NULL ] );
+
 check( 'stress columns', HealthSummary::daily( 'stressDetails', $sample['stressDetails'] ) == [ 'bb_high' => 55, 'bb_low' => 55 ] );
 check( 'userMetrics columns', HealthSummary::daily( 'userMetrics', $sample['userMetrics'] ) == [ 'vo2max' => 51.0, 'vo2max_cycling' => 49.0, 'fitness_age' => 38 ] );
 check( 'skinTemp columns', HealthSummary::daily( 'skinTemp', $sample['skinTemp'] ) == [ 'skin_temp_dev_c' => -0.4 ] );

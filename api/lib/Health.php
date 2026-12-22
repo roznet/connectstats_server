@@ -33,8 +33,11 @@
  *   record, latest version only) and `health_daily` (the day's numbers), in one transaction.
  * - 200 once stored, 503 when the database failed (Garmin retries hourly for 7 days; storing
  *   is idempotent), 400 for a body that isn't a JSON object.
- * - Turning the flag off deletes the user's health rows. Storing takes the settings row's lock
- *   in share mode and disabling takes it for update, so a push in flight can't store after the delete.
+ * - Turning the flag off deletes the user's health rows. Storing and disabling both take the
+ *   settings row's lock, so a push in flight can't store after the delete.
+ * - That lock also makes the pushes of one user wait for each other: a day's row can depend on
+ *   records of two types (HealthSummary::derived()), which a watch sync sends at the same moment.
+ *   Side by side, each push would miss the other's record.
  * - Never copy health values into error_* tables or logs: type, date and message only.
  */
 class Health {
@@ -121,7 +124,7 @@ class Health {
         if (!$conn->begin_transaction()) {
             return false;
         }
-        // The settings rows' lock: a push in flight holds it in share mode until it commits
+        // The settings rows' lock: a push in flight holds it until it commits
         $ok = $this->sql->execute_query("SELECT cs_user_id FROM health_settings WHERE cs_user_id IN ($in) FOR UPDATE") !== false;
         if ($ok) {
             $ok = $this->sql->execute_query("DELETE FROM health_summaries WHERE cs_user_id IN ($in)");
@@ -283,13 +286,13 @@ class Health {
 
     /**
      * cs_user_id of the user if their flag is on, 0 if not (or unknown user), false if the
-     * database failed. Takes the settings row's lock in share mode, held until the push commits.
+     * database failed. Takes the settings row's lock, held until the push commits.
      */
     private function enabled_user($userId) {
         if (!is_string($userId) || $userId === '' || strlen($userId) > 128) {
             return 0;
         }
-        $stmt = $this->sql->connection->prepare('SELECT cs_user_id FROM health_settings WHERE userId = ? AND enabled = 1 FOR SHARE');
+        $stmt = $this->sql->connection->prepare('SELECT cs_user_id FROM health_settings WHERE userId = ? AND enabled = 1 FOR UPDATE');
         if (!$stmt) {
             return $this->failed();
         }
@@ -372,18 +375,20 @@ class Health {
             return $this->sql->execute_query(sprintf("DELETE FROM health_daily WHERE cs_user_id = %d AND calendar_date = '%s'", $cs_user_id, $this->sql->escape($date))) ? true : $this->failed();
         }
 
-        $columns = [];
-        foreach ($types as $type) {
-            if (!HealthSummary::is_stored_type($type)) {
-                continue;
-            }
-            $record = NULL;
+        // The record the day shows, of one type
+        $shown = function ($type) use ($by_type) {
             $rows = $by_type[$type] ?? [];
             $i = HealthSummary::pick($type, $rows);
-            if ($i !== NULL) {
-                $record = self::decode($rows[$i]['data']);
+            return $i === NULL ? NULL : self::decode($rows[$i]['data']);
+        };
+        $columns = [];
+        foreach ($types as $type) {
+            if (HealthSummary::is_stored_type($type)) {
+                $columns = array_merge($columns, HealthSummary::daily($type, $shown($type)));
             }
-            $columns = array_merge($columns, HealthSummary::daily($type, $record));
+        }
+        if (array_intersect(HealthSummary::DERIVED_FROM, $types)) {
+            $columns = array_merge($columns, HealthSummary::derived($shown('sleeps'), $shown('stressDetails')));
         }
         if (count($columns) == 0) {
             return true;

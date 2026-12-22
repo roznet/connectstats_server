@@ -146,14 +146,14 @@ class Pairing:
 class Browser:
     """A sign-in started by Claude Code in one browser."""
 
-    def __init__(self, stack: Stack):
+    def __init__(self, stack: Stack, scope: str = "activities:read"):
         self.stack, self.address = stack, stack.new_address()
         self.verifier, self.state = stack.keep("verifier", secrets.token_urlsafe(48)), stack.keep("state", secrets.token_urlsafe(24))
         challenge = base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).decode().rstrip("=")
         r = stack.http("GET", "/authorize?" + urlencode({
             "response_type": "code", "client_id": CLAUDE_CODE, "redirect_uri": CALLBACK, "state": self.state,
             "code_challenge": stack.keep("challenge", challenge), "code_challenge_method": "S256",
-            "resource": f"{stack.public_url}/mcp", "scope": "activities:read"}), self.address)
+            "resource": f"{stack.public_url}/mcp", "scope": scope}), self.address)
         self.started = r.status
         self.cookie = r.headers.get("set-cookie", "").split(";")[0]
         if self.cookie:
@@ -202,9 +202,9 @@ def at_once(actions: list[Callable]) -> list:
         return [f.result() for f in [pool.submit(one, a) for a in actions]]
 
 
-def allowed(stack: Stack, user: int = MAIN) -> tuple[Browser, Pairing]:
+def allowed(stack: Stack, user: int = MAIN, scope: str = "activities:read") -> tuple[Browser, Pairing]:
     """A browser whose code was typed and allowed, not come back yet."""
-    pairing, browser = Pairing(stack, user), Browser(stack)
+    pairing, browser = Pairing(stack, user), Browser(stack, scope)
     browser.type(pairing.code)
     pairing.question()
     pairing.answer("yes")
@@ -215,8 +215,8 @@ def allowed(stack: Stack, user: int = MAIN) -> tuple[Browser, Pairing]:
     return browser, pairing
 
 
-def connect(stack: Stack, user: int = MAIN) -> tuple[Browser, dict]:
-    browser, pairing = allowed(stack, user)
+def connect(stack: Stack, user: int = MAIN, scope: str = "activities:read") -> tuple[Browser, dict]:
+    browser, pairing = allowed(stack, user, scope)
     code = browser.back().get("code", "")
     pairing.end()
     return browser, browser.exchange(code).json()
@@ -228,7 +228,8 @@ def live(stack: Stack, user: int) -> int:
 
 def _delete(stack: Stack) -> None:
     stack.execute(f"DELETE FROM mcp_tokens WHERE connection_id IN (SELECT connection_id FROM mcp_connections WHERE cs_user_id IN ({IDS}))")
-    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activities", "tokens", "users_usage", "users"):
+    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activities", "health_settings",
+                  "health_summaries", "health_daily", "tokens", "users_usage", "users"):
         stack.execute(f"DELETE FROM `{table}` WHERE cs_user_id IN ({IDS})")
     stack.execute("DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-stack-%'")
 
@@ -330,6 +331,53 @@ def _test_from_the_app(stack: Stack, token_ids: dict[int, int]) -> None:
     ended = app("POST", "mcp_logout")
     stack.check("logout in the app ends it at the next call", ended == (200, {"status": 1, "ended": 1}) and stack.call(tokens["access_token"])[0] == 401
                 and browser.refresh(tokens["refresh_token"]).status == 400, ended)
+
+
+def _test_health(stack: Stack) -> None:
+    """Health from Garmin's push to the tool's answer, and who doesn't get it."""
+    both, day = "activities:read health:read", {"start_date": "2026-12-18", "end_date": "2026-12-18"}
+    _, tokens = connect(stack, scope=both)
+    stack.check("without the user's flag a connection asking for health gets activities only", tokens["scope"] == "activities:read", tokens["scope"])
+    stack.execute("INSERT INTO health_settings (cs_user_id, userId, enabled) VALUES (%s, %s, 1), (%s, %s, 1)",
+                  (MAIN, f"mcp-stack-{MAIN}", OTHER, f"mcp-stack-{OTHER}"))
+    with open(os.path.join(PROJECT_ROOT, "setup", "sample-health-pushes.json")) as f:
+        pushes = json.load(f)
+    for push in pushes:
+        for kind, records in push.items():
+            record = {**records[0], "userId": f"mcp-stack-{MAIN}"}
+            if kind == "stressDetails":
+                record |= {"durationInSeconds": 86400, "timeOffsetBodyBatteryValues": {"0": 20, "25200": 81, "80000": 30}}
+            r = stack.app.post_json("api/garmin/health", {kind: [record]})
+            if not r.ok:
+                stack.check(f"push {kind}", False, r.status)
+    old = stack.call(tokens["access_token"], "get_daily_health", **day)
+    stack.check("a connection made before the flag still works, and gets no health", old[1] is None and "permission health:read" in old[2]
+                and stack.call(tokens["access_token"])[1] is not None, old)
+    _, tokens = connect(stack, scope=both)
+    status, answer, why = stack.call(tokens["access_token"], "get_daily_health", **day)
+    row = answer["days"][0] if answer and answer["days"] else {}
+    got = {k: row.get(k) for k in ("date", "night", "day_complete", "sleep_start", "sleep_end", "sleep_min", "sleep_score", "hrv_ms", "respiration_brpm",
+                                   "skin_temp_deviation_c", "resting_hr_bpm", "body_battery_high", "body_battery_at_wake", "hrv_7d_avg_ms", "hrv_7d_nights")}
+    stack.check("the pushed night, through MySQL", tokens["scope"] == both and got == {
+        "date": "2026-12-18", "night": "recorded", "day_complete": True, "sleep_start": "2026-12-17T23:30:00+01:00", "sleep_end": "2026-12-18T07:00:00+01:00",
+        "sleep_min": 440, "sleep_score": 84, "hrv_ms": 52, "respiration_brpm": 14.2, "skin_temp_deviation_c": -0.4, "resting_hr_bpm": 49,
+        "body_battery_high": 81, "body_battery_at_wake": 81, "hrv_7d_avg_ms": 52.0, "hrv_7d_nights": 1}, (status, got, why))
+    _, others = connect(stack, OTHER, both)
+    theirs = stack.call(others["access_token"], "get_daily_health", **day)
+    stack.check("another user sees none of it", theirs[1] is not None and theirs[1]["days"] == [], theirs)
+    stack.execute("UPDATE activities SET file_id = 990301000 WHERE summaryId = 'mcp-stack-0'")
+    stack.execute("INSERT INTO activity_metrics (file_id, session_index, cs_user_id, start_time, device, hr_source, sensors, aerobic_te, training_load) "
+                  "VALUES (990301000, 0, %s, 1790000000, 'fr965', 'strap', '[{\"type\":\"heart_rate\"}]', 3.1, 120.5)", (MAIN,))
+    listed = stack.call(tokens["access_token"], "list_activities")
+    first = next((a for a in (listed[1] or {}).get("activities", []) if "hr_source" in a), {})
+    stack.check("the list has what the FIT file says", {k: first.get(k) for k in ("device", "hr_source", "sensors", "aerobic_training_effect", "training_load")}
+                == {"device": "fr965", "hr_source": "strap", "sensors": ["heart_rate"], "aerobic_training_effect": 3.1, "training_load": 120.5}, listed)
+    stack.execute("UPDATE health_settings SET enabled = 0 WHERE cs_user_id = %s", (MAIN,))
+    off = stack.call(tokens["access_token"], "get_daily_health", **day)
+    stack.check("the flag turned off ends it at the next call, activities stay", off[1] is None and "turned off" in off[2]
+                and stack.call(tokens["access_token"])[1] is not None, off)
+    for user in (MAIN, OTHER):
+        stack.php("mcp_pair.php", f"--revoke-user={user}")
 
 
 def _test_refusals(stack: Stack) -> None:
@@ -581,12 +629,14 @@ def _test_mysql_users(stack: Stack) -> None:
         return through
 
     tools = refused(os.environ.get("CS_MCP_DB_USER") or "connectstats_mcp", os.environ["CS_MCP_DB_PASSWORD"], [
-        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("mcp_tokens", "mcp_connections", "mcp_logins", "mcp_pairings", "mcp_history", "tokens", "garmin_oauth2", "users", "users_usage", "health_daily")),
+        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("mcp_tokens", "mcp_connections", "mcp_logins", "mcp_pairings", "mcp_history", "tokens", "garmin_oauth2", "users", "users_usage", "backfills")),
+        "SELECT data FROM health_summaries LIMIT 1", "SELECT summary_id FROM health_summaries LIMIT 1", "SELECT userId FROM health_settings LIMIT 1",
+        "SELECT weight_g FROM health_daily LIMIT 1", "UPDATE health_settings SET enabled = 1 WHERE cs_user_id = 0",
         "SELECT userAccessToken FROM activities LIMIT 1", "SELECT userId FROM activities LIMIT 1",
         "UPDATE activities SET json = '' WHERE activity_id = 0", "DELETE FROM activities WHERE activity_id = 0", "CREATE TABLE mcp_x (a INT)"])
     stack.check("the tools' MySQL user can read neither sign-ins nor credentials, and write nothing", not tools, tools)
     auth = refused(os.environ.get("CS_MCP_AUTH_DB_USER") or "connectstats_mcp_auth", os.environ["CS_MCP_AUTH_DB_PASSWORD"], [
-        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("activities", "fitsession", "activity_metrics", "tokens", "garmin_oauth2", "users", "health_daily")),
+        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("activities", "fitsession", "activity_metrics", "tokens", "garmin_oauth2", "users", "health_daily", "health_summaries", "health_settings")),
         "SELECT attempts FROM mcp_history LIMIT 1", "UPDATE mcp_history SET history_state = 'done' WHERE cs_user_id = 0",
         "SELECT status FROM users_usage LIMIT 1", "UPDATE users_usage SET last_ts = NOW() WHERE cs_user_id = 0",
         "INSERT INTO mcp_pairings (cs_user_id, code_hash, scopes, created_at, expires_at) VALUES (1, 'x', 'x', 1, 1)",
@@ -637,6 +687,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
         _test_mysql_users(stack)
         _test_whole_path(stack)
         _test_from_the_app(stack, token_ids)
+        _test_health(stack)
         _test_refusals(stack)
         _test_parallel(stack)
         _test_reuse_and_expiry(stack)

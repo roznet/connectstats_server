@@ -133,23 +133,18 @@ check( $mcp->start( A, [] ) === false && $mcp->start( A, [ 'health:read' ] ) ===
        && $mcp->last_error == 'bad_scopes', 'permissions we do not have' );
 check( $one( 'SELECT COUNT(*) FROM mcp_pairings WHERE cs_user_id IN (' . A . ',' . C . ')' ) == 0, 'no code was created by any of these' );
 
-// --- health, once a tool needs it
+// --- health
 
-/** McpPairing when health:read can be asked for */
-class WithHealth extends McpPairing {
-    const SCOPES = [ 'activities:read', 'health:read' ];
-}
-$h = new WithHealth( $sql, [ 'mcp_allowed_users' => [ A, B ] ] );
 $both = [ 'activities:read', 'health:read' ];
-check( $mcp->available_scopes( A ) == SCOPES, 'today: activities only' );
-check( $h->available_scopes( A ) == SCOPES && ! $h->start( A, $both, $t['a1'] ) && $h->last_error == 'bad_scopes', 'health needs the user\'s flag' );
+check( $mcp->available_scopes( A ) == SCOPES, 'activities only, never asked about health' );
+check( $mcp->available_scopes( A ) == SCOPES && ! $mcp->start( A, $both, $t['a1'] ) && $mcp->last_error == 'bad_scopes', 'health needs the user\'s flag' );
 $x( sprintf( "INSERT INTO health_settings (cs_user_id, userId, enabled) VALUES (%d, 'mcp-test-a', 0), (%d, 'mcp-test-b', 1)", A, B ) );
-check( $h->available_scopes( A ) == SCOPES && ! $h->start( A, $both, $t['a1'] ), 'turned off is not on, and another user\'s does not count' );
+check( $mcp->available_scopes( A ) == SCOPES && ! $mcp->start( A, $both, $t['a1'] ), 'turned off is not on, and another user\'s does not count' );
 $x( 'UPDATE health_settings SET enabled = 1 WHERE cs_user_id = ' . A );
-$both_code = $h->start( A, $both, $t['a1'] );
-check( $h->available_scopes( A ) == $both && $both_code && $h->state( $both_code['pairing_id'], A, $t['a1'] )['scopes'] == $both, 'on: it can be chosen' );
+$both_code = $mcp->start( A, $both, $t['a1'] );
+check( $mcp->available_scopes( A ) == $both && $both_code && $mcp->state( $both_code['pairing_id'], A, $t['a1'] )['scopes'] == $both, 'on: it can be chosen' );
 $x( 'RENAME TABLE health_settings TO health_settings_gone' );
-$r = [ $h->available_scopes( A ), $h->start( A, $both, $t['a1'] ), $h->last_error ];
+$r = [ $mcp->available_scopes( A ), $mcp->start( A, $both, $t['a1'] ), $mcp->last_error ];
 $x( 'RENAME TABLE health_settings_gone TO health_settings' );
 check( $r === [ false, false, 'database' ], 'the flag can not be read: no code', $r );
 $x( 'UPDATE mcp_pairings SET pairing_state = \'refused\' WHERE cs_user_id = ' . A );

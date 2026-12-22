@@ -23,12 +23,10 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from .audit import REFUSED, WRONG_CODE
-from .auth import hash_token
+from .auth import SCOPES, hash_token
 from .auth_db import AuthDatabase, Transaction
 
 log = logging.getLogger("connectstats_mcp.audit")
-
-SCOPES = ("activities:read",)  # McpPairing::SCOPES. health:read comes with its first tool
 
 LOGIN_LIFETIME = 600
 WRONG_CODES = 5

@@ -145,7 +145,9 @@ case 'cleanup':
 // --- pair
 
 $cs_user_id = $args[0];
-$pairing = $process->mcp_start($cs_user_id, McpPairing::SCOPES);
+// Everything this user can share: health only with their flag on
+$scopes = $mcp->available_scopes($cs_user_id);
+$pairing = $scopes === false ? false : $process->mcp_start($cs_user_id, $scopes);
 if ($pairing === false) {
     failed("No code for user $cs_user_id");
 }

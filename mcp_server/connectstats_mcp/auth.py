@@ -20,7 +20,10 @@ from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import AccessToken
 
-SCOPE = "activities:read"
+# What a connection may be given: McpPairing::SCOPES
+ACTIVITIES, HEALTH = "activities:read", "health:read"
+SCOPES = (ACTIVITIES, HEALTH)
+
 CLIENT_ID = "connectstats-dev-token"
 
 
@@ -80,6 +83,6 @@ class DevTokenVerifier:
         digest = hash_token(token)
         for known, cs_user_id in self._tokens.items():
             if hmac.compare_digest(known, digest):
-                return AccessToken(token=token, client_id=CLIENT_ID, scopes=[SCOPE], subject=str(cs_user_id),
+                return AccessToken(token=token, client_id=CLIENT_ID, scopes=list(SCOPES), subject=str(cs_user_id),
                                    resource=self._resource)
         return None
