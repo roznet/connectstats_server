@@ -74,7 +74,7 @@ Afterwards the app authenticates with `Authorization: Bearer <server_token>` and
 
 **Not called by the app** (logout clears the phone only; decided 22 Nov). Kept for a possible explicit "disconnect from Garmin" action. Removes the user's consent at Garmin (DELETE user/registration: Bearer for OAuth 2.0 users, which disconnects the whole Garmin user, OAuth 1.0 otherwise) and clears the credentials, so `token_id` stops working. Local credentials are cleared even if Garmin's call fails.
 
-**Response:** `{"status": 1, "garmin": "oauth2"|"oauth1"|"none", "garmin_http": 204}`. The user's MCP connections end too. If our database fails: 503 with `"status": 0` and `error`, the login may still work, ask again.
+**Response:** `{"status": 1, "garmin": "oauth2"|"oauth1"|"none", "garmin_http": 204}`. All the user's MCP connections end too, even when they are still signed in on another device. If our database fails: 503 with `"status": 0` and `error`. The login may still work, so the app must ask again and not treat it as logged out.
 
 ---
 
