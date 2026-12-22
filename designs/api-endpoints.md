@@ -326,7 +326,7 @@ Called when a user revokes app access.
 `userAccessToken` is absent after the OAuth 2.0 migration.
 
 **Processing:**
-- With `userAccessToken`: marks that token as deregistered
+- With `userAccessToken`: marks that token as deregistered. The user's MCP connections end if it was their last login, or if we don't know the token
 - With only `userId`: marks all that user's tokens as deregistered and ends their MCP connections, or changes nothing
 - Neither, or a database failure: returns 503 and records the error, so that Garmin sends it again
 - Does NOT delete user data
