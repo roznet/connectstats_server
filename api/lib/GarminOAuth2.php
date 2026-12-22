@@ -208,7 +208,7 @@ class GarminOAuth2 {
      * Garmin credentials, and the app credentials of every row of that user so the app
      * gets a 401 and asks for a new login. Their MCP connections end with them.
      *
-     * @param string $why recorded with the connections ('deregistered', 'logout')
+     * @param string $why recorded with the connections ('deregistered', 'logout', 'refresh_refused')
      * @return bool false: nothing was removed, so the same call can be tried again
      */
     function remove_user($userId, $why = 'deregistered') {
@@ -289,7 +289,7 @@ class GarminOAuth2 {
             if ($status == 400 || $status == 401) {
                 // invalid_grant & co: the refresh token is dead, the user has to log in again
                 // If removing fails, everything stays and the next refresh, also rejected, tries again
-                $removed = $this->remove_user($userId);
+                $removed = $this->remove_user($userId, 'refresh_refused');
                 $this->record_failure($userId, ($removed ? 'refresh rejected, credentials removed: ' : 'refresh rejected, removing the credentials failed: ') . $this->last_error);
                 return null;
             }
