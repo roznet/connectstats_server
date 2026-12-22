@@ -38,9 +38,9 @@ One flat row per date from `health_daily`, at least 90 days per call. A sleep be
 - `day_complete`, and per answer how far the watch's data goes. A recent night that hasn't arrived is `not_synced`, which isn't the same as no data. Sources: start plus duration of the latest `dailies`, and `received_ts`
 
 To build:
-- [ ] Body Battery at wake: new `health_daily` column, the `stressDetails` sample nearest to the end of the sleep. It depends on two types: recompute when either arrives, then `health.php N --rebuild`
-- [ ] **`day_duration_s` over 86400**: a day with a flight west is longer than 24 h, and `HealthSummary::RANGES` turns it into NULL. Allow up to 50 h. The stored records are right: rebuild after the fix
-- [ ] SELECT for the MCP user on the `health_daily` columns, on `health_summaries` without `data`, and on the flag in `health_settings`
+- [ ] Body Battery at wake: new `health_daily` column, the `stressDetails` sample nearest to the end of the sleep. It depends on two types: recompute when either arrives. Bump `$schema_version` in `api/shared.php`, then `health.php N --rebuild`
+- [ ] **`day_duration_s` over 86400**: a day with a flight west is longer than 24 h, and `HealthSummary::RANGES` turns it into NULL. Allow up to 50 h. The column is an `INT`, so only the rule changes. The stored records are right: rebuild after the fix
+- [ ] SELECT for the MCP user on the `health_daily` columns, on `health_summaries` without `data`, and on the flag in `health_settings`. In `create_db_user.sh`, run by hand on production once the new column exists and before the new version of the service starts: `ensure_schema()` doesn't manage grants
 - [ ] Scope `health:read`, with the check of the user's flag. **The service requires every scope in `SCOPES` on every token** (`required_scopes` in `__main__.py`): adding one there locks out existing connections, so require none globally and rely on the check per tool. Existing connections need a new approval to get health
 
 ### Fixes to current tools
@@ -70,7 +70,10 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 ```
 
 - `fit-reader`: a small service from the app image that serves one route and nothing else. On `mcp-fit` with `mcp`, and on the default network. A new network between these two doesn't recreate `db`.
-- It checks that the file belongs to `cs_user_id`, which the MCP service takes from the token. Read only, its own MySQL user.
+- **Not public**: no published port, no route in Caddy, and `mcp-fit` is `internal` like the other MCP networks.
+- **Asks who is calling**: `app`, `worker` and Caddy share the default network with it, so it answers only requests with a secret that it shares with `mcp`.
+- It checks that the file belongs to `cs_user_id`, which the MCP service takes from the token, never from a tool's parameter. This guards against mistakes, not against an MCP service that was taken over: that one could name any user, as its MySQL user can already read every user's activities.
+- Read only, with its own MySQL user: SELECT on the columns of `fitfiles`, `activities` and `assets` that it needs. MySQL's init scripts run only on an empty data folder, so on production this user is created by hand, like the MCP ones (`create_db_user.sh`), before the reader starts.
 - Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, with records. Limits on time, answer size and parallel parses: it shares the machine with the app.
 - Measured before: S3 read about 80 ms, full `fitjson` p50 34 ms, p99 about 1 s.
 - Stopped or failing: the tools say detail isn't available right now, never that the activity has none.
@@ -115,4 +118,4 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 - Ingestion, `health_daily`, `activity_metrics`: [health-mcp](health-mcp.md), [database-schema](database-schema.md)
 - Permissions, network: [mcp-auth](mcp-auth.md)
-- Issues: #64 (step 1), #65 (step 2), #4 (stats). Step 3 gets one once designed
+- Issues that build this plan: #64 (step 1), #65 (step 2). Step 3 gets one once designed. Related: #4 (stats)
