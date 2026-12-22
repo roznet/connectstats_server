@@ -119,7 +119,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (314 tests)
+### `full` — End-to-End Integration (321 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -132,7 +132,7 @@ Destructive — resets the database, then:
 4. **Process**: Wait for queue worker (polls `processed_ts`), fall back to running `runactivities.php` / `runfitfiles.php` directly
 5. **Validate**: Fetch via `/api/connectstats/search`, verify activity count (24), all summaryIds present, parent/child multi-sport links
 6. **Auth**: Wrong token still rejected after rebuild
-7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade (from v12: `activity_metrics` is created with its keys; from v14: the `mcp_*` tables, by the deregistration that then uses them)
+7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, OAuth 1.0 logins signed out or registered again without Garmin's confirmation, hostile values, schema upgrade (from v12: `activity_metrics` is created with its keys; from v14: the `mcp_*` tables, by the deregistration that then uses them)
 7b. **FIT extract**: a file notification whose callback serves a real activity (`docker/dev/mock/garmin/samples/gearstest.fit`, a public FitFileParser sample, via `?sample=gearstest`) is downloaded, `runfitextract` parses it with `fitjson` and `fitsession` holds its first session with known values (sport, times, distance in m, start position in degrees). The 14-byte FIT header the mock serves otherwise gives no row and a logged error
 7c. **activity_metrics**: `setup/test_activity_metrics.php` (unit tests of `ActivityMetrics` on synthetic documents: multisport, BLE strap, out-of-range values, climb splits, zones, sets; also runs alone with `php`), then the row `runfitextract` saved for gearstest.fit (Edge 530 with an ANT+ chest strap: `hr_source` strap, training effect and load, zones in seconds), then `reprocess_activity_metrics.php`: a dry run writes nothing, `--execute` refills a deleted row identically, and a row of an older `metrics_version` is refilled; `--fitsession` rewrites an old-format `fitsession` row though the metrics are current; a damaged file is skipped and keeps its rows, even with `--force`, and importing it again keeps them too
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)

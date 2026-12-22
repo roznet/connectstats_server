@@ -413,6 +413,54 @@ def _test_deregistration(client: ConnectStatsClient, config: Config, suite: Test
     suite.check(live == {"dereg-b2", "dereg-c1"}, "deregistration ignores SQL in userId", f"status={resp.status}, live={live}")
 
 
+def _test_login_secrets(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
+    """An OAuth 1.0 login works with its own secret only: not without one after it's signed out, nor
+    with one that was sent to user_register but not confirmed by Garmin."""
+    ids = {}
+    for name in ("refused-login", "unreachable-login"):
+        _db_execute(config, "INSERT INTO users (userId) VALUES (%s)", (name,))
+        cs_user_id = _db_query(config, "SELECT cs_user_id FROM users WHERE userId = %s", (name,))[0][0]
+        _db_execute(config, "INSERT INTO tokens (cs_user_id, userId, userAccessToken, userAccessTokenSecret) VALUES (%s, %s, %s, 'real')",
+                    (cs_user_id, name, name))
+        ids[name] = _db_query(config, "SELECT token_id FROM tokens WHERE userAccessToken = %s", (name,))[0][0]
+
+    def signed(name: str, secret: str) -> int:
+        url = f"{client.base_url}/api/connectstats/search?token_id={ids[name]}&start=0&limit=1"
+        return client._pool.request("GET", url, headers=client._oauth_header(url, name, secret)).status
+
+    def register(token: str, secret: str) -> Response:
+        return client.get(f"api/connectstats/user_register?userAccessToken={token}&userAccessTokenSecret={secret}")
+
+    for name in ids:
+        suite.start_test(f"{name}: a secret Garmin didn't confirm changes nothing")
+        resp = register(name, "not-its-secret")
+        got = (resp.status, signed(name, "real"), signed(name, "not-its-secret"))
+        suite.check(got == (401, 200, 401), f"{name}: a secret Garmin didn't confirm changes nothing", f"got {got}")
+
+    suite.start_test("Garmin unreachable: the login's own secret still gets its answer")
+    resp = register("unreachable-login", "real")
+    suite.check(resp.ok and str((resp.json_data or {}).get("token_id")) == str(ids["unreachable-login"]),
+                "Garmin unreachable: the login's own secret still gets its answer", f"status={resp.status} {resp.body[:200]}")
+
+    suite.start_test("a new token not confirmed yet is kept, without a user")
+    resp = register("refused-new", "first")
+    row = _db_query(config, "SELECT userAccessTokenSecret, cs_user_id FROM tokens WHERE userAccessToken = 'refused-new'")
+    suite.check(resp.status == 401 and [tuple(r) for r in row] == [("first", None)], "a new token not confirmed yet is kept, without a user", f"{resp.status} {row}")
+
+    suite.start_test("no secret in error_users")
+    rows = _db_query(config, "SELECT json, message FROM error_users")
+    suite.check(rows and not [r for r in rows if "Secret" in (r[0] or "") or "not-its-secret" in repr(r)], "no secret in error_users", f"{len(rows)} rows")
+
+    _db_execute(config, "UPDATE tokens SET userAccessTokenSecret = NULL WHERE userAccessToken = 'refused-login'")
+    _db_execute(config, "UPDATE tokens SET userAccessTokenSecret = '' WHERE userAccessToken = 'unreachable-login'")
+    suite.start_test("a signed-out login is refused, with an empty secret too")
+    got = [signed(name, secret) for name in ids for secret in ("", "real")]
+    suite.check(got == [401] * 4, "a signed-out login is refused, with an empty secret too", f"got {got}")
+    suite.start_test("and can't be registered again without Garmin")
+    got = [register(name, "").status for name in ids] + [register(name, "not-its-secret").status for name in ids]
+    suite.check(got == [401] * 4 and [signed(n, "not-its-secret") for n in ids] == [401, 401], "and can't be registered again without Garmin", f"got {got}")
+
+
 def _test_dormant_deregistration(config: Config, suite: TestSuite, api_dir: str) -> None:
     """deregister_dormant_users.php against the mock (secret = "secret-" + token)."""
     cs_dir = os.path.join(api_dir, "connectstats")
@@ -1442,6 +1490,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 9. Deregistration by token and by userId
     _test_deregistration(client, config, suite)
+
+    # 9a. OAuth 1.0 logins: signed out, or registered again with a secret Garmin didn't confirm
+    _test_login_secrets(client, config, suite)
 
     # 9b. Deregistration of dormant users with Garmin (script)
     _test_dormant_deregistration(config, suite, api_dir)
