@@ -200,6 +200,7 @@ A failed query throws `QueueDatabaseError`, so it isn't mistaken for "no row" (w
 
 - **A task running when the database goes away** ends normally as far as the queue goes, and the worker waits for the database to record its end. Otherwise the task stays pending for this worker (see Task Selection) and runs again with the next one. The task's own queries do fail: it is then recorded as failed and not retried, as before.
 - **After an outage longer than `queue_timeout`** the heartbeats are stale until the workers reconnect. A `start` in those few seconds kills and restarts them, which can run again a task whose end wasn't recorded yet.
+- **A worker that starts during an outage** doesn't wait: only the main loop does. It logs the error and exits, and the next `queuectl start` (every 60 s) replaces it.
 - **SIGTERM during an outage**: `queuectl stop` exits non-zero when it can't record the stop, and the worker entrypoint asks again until it can. If the database doesn't come back, the container ends with Docker's `stop_grace_period` (120 s).
 
 ### Task Selection (`run_one_task`)
