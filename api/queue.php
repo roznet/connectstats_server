@@ -437,11 +437,11 @@ class Queue {
     }
 
     /**
-     *    Return information about the queue that had the most recent heartbeat for queue_index,
-     *    NULL if there is none. Throws QueueDatabaseError if the query fails
+     *    Return information about the queue that had the most recent heartbeat for queue_index
+     *    (the newest queue if several have it in the same second), NULL if there is none. Throws QueueDatabaseError if the query fails
      */
     function heartbeat_last( int $queue_index ): ?array {
-        $rv = $this->query_row( sprintf( 'SELECT *, UNIX_TIMESTAMP(heartbeat_ts) AS last_heartbeat FROM queues WHERE queue_index = %d ORDER BY heartbeat_ts DESC LIMIT 1', $queue_index ) );
+        $rv = $this->query_row( sprintf( 'SELECT *, UNIX_TIMESTAMP(heartbeat_ts) AS last_heartbeat FROM queues WHERE queue_index = %d ORDER BY heartbeat_ts DESC, queue_id DESC LIMIT 1', $queue_index ) );
         
         if( isset( $rv['queue_id'] ) && isset( $this->processes[ $rv['queue_id'] ] ) ){
             $rv[ 'running_pid' ] = $this->processes[$rv['queue_id']];
@@ -590,7 +590,7 @@ class Queue {
         $status = $row['status'] ?? NULL;
         if( $status == 'stop' ){
             $this->log( 'STOP', "received message to stop, exiting gracefully" );
-            $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = 'dead:stopped', queue_pid = NULL WHERE queue_id = %d", time(), $this->queue_id ) );
+            $this->record_own_end( 'dead:stopped' );
             exit( 0 );
         }
         if( $row === NULL || substr( (string)$status, 0, 5 ) == 'dead:' ){
@@ -601,11 +601,21 @@ class Queue {
         }
 
         if( $this->check_concurrent_queue( $queue_index ) ){
-            $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = 'dead:concurrent', queue_pid = NULL WHERE queue_id = %d", time(), $this->queue_id ) );
+            $this->record_own_end( 'dead:concurrent' );
             die( 'ERROR: concurrent queue exist, aborting' );
         }
         $this->update_heartbeat( $queue_index );
         return $this->run_one_task( $queue_index );
+    }
+
+    /**
+     *   Worker only, just before it exits. A failure is only logged: `start` finds that the queue
+     *   has no process
+     */
+    private function record_own_end( string $status ){
+        if( ! $this->sql->execute_query( sprintf( "UPDATE queues SET heartbeat_ts = FROM_UNIXTIME( %d ), status = '%s', queue_pid = NULL WHERE queue_id = %d", time(), $status, $this->queue_id ) ) ){
+            $this->log( 'ERROR', 'could not record %s: %s', $status, (string)$this->sql->lasterror );
+        }
     }
 
     function clean_tasks_and_queues(){
@@ -858,7 +868,9 @@ class Queue {
     }
     
     private function mark_queue_dead( int $queue_id, string $status ){
-        $this->sql->execute_query( sprintf( "UPDATE queues SET status = '%s', queue_pid = NULL WHERE queue_id = %d", $status, $queue_id ) );
+        if( ! $this->sql->execute_query( sprintf( "UPDATE queues SET status = '%s', queue_pid = NULL WHERE queue_id = %d", $status, $queue_id ) ) ){
+            $this->log( 'ERROR', 'Queue id %d: could not record %s: %s', $queue_id, $status, (string)$this->sql->lasterror );
+        }
     }
 
     /**

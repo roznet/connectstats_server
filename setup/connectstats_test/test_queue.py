@@ -295,6 +295,19 @@ def _test_dead_queues(sandbox: QueueSandbox, suite: TestSuite) -> None:
     suite.check(started and stopped and rows[0][0] == QUEUE_COUNT and "Wait for Queue" not in out,
                 name, f"started={started} stopped={stopped} rows={rows} {out[-1500:]}")
 
+    # A replacement can have its first heartbeat in the same second as the dead queue's last one
+    name = "queue: stop picks the newest queue when heartbeats are equal"
+    suite.start_test(name)
+    _wait(lambda: not sandbox.processes(), 10)
+    sandbox.execute("DELETE FROM queues")
+    for status in ("dead:gone", "running"):
+        for index in range(QUEUE_COUNT):
+            sandbox.execute("INSERT INTO queues (queue_index, status, heartbeat_ts) "
+                            f"VALUES ({index}, '{status}', DATE(NOW()))")
+    sandbox.queuectl("stop")
+    rows = sandbox.rows("SELECT status, COUNT(*) FROM queues GROUP BY status")
+    suite.check(rows == [("dead:gone", 2 * QUEUE_COUNT)], name, f"got {rows}")
+
     name = "queue: a worker marked dead by another container exits"
     suite.start_test(name)
     sandbox.queuectl("start")
