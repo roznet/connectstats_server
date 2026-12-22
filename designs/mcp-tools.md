@@ -34,7 +34,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 - Sleep: start, end, total, deep, light, REM and awake minutes, naps, score, Garmin's own descriptor
 - Overnight: HRV average, respiration (computed: mean of Garmin's curve), skin temperature deviation, SpO2
 - Day: resting HR, steps, average stress, Body Battery high, low and at wake
-- 7 and 28-day averages of HRV and resting HR (computed), each with the number of values used. The window ends with the day itself, as Garmin's "HRV Status" does
+- 7 and 28-day averages of HRV and resting HR (computed), each with the number of values used. Our own definition: the mean of the values in the 7 or 28 days ending with that day. It isn't Garmin's "HRV Status" (see "Checked against real data"), and the tool says so
 - `night` (`recorded`, `not_synced`, `no_data`), `day_complete`, and per answer how far the watch's data goes and when it last came
 
 **Choices**
@@ -108,8 +108,8 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 | Asked for | Found |
 |---|---|
-| Health values | 21 nights equal to Garmin Connect's CSV export: score, quality, resting HR, respiration, skin temperature, duration, bed and wake times |
-| HRV 7-day average | The export's "HRV Status" is our 7-day mean rounded down, on all 15 nights with a full window |
+| Health values | 29 nights equal to Garmin Connect's CSV export: score, quality, resting HR, respiration, skin temperature, duration, bed and wake times |
+| HRV 7-day average | Close to the export's "HRV Status", within about 1 ms on every night with a full window, but not the same calculation: rounding our mean down gives Garmin's number on most nights, not all. So ours is labelled as computed, and nothing should expect the two to be equal |
 | Time zone change | A return trip (+1 h) gave days of 23 h and 25 h that follow each other exactly, and the right date for each night |
 | Sleep need | Only in Garmin's export, not in the Health API |
 | SpO2 | Empty when overnight Pulse Ox is off |
@@ -120,7 +120,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 The first and the third need real data on the server: to check there after the deploy and `health.php N --rebuild`.
 
-- Every night equal to the Garmin CSV export.
+- Every night equal to the Garmin CSV export, on the values in "Health values" above. Not the HRV average, which is our own calculation.
 - Laps and streams equal to Strava for one run: time, distance and HR.
 - A long flight west: one row per date, no night missing or twice.
 - An activity-only connection still works after `health:read` exists, and gets no health.

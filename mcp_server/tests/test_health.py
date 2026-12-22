@@ -99,6 +99,17 @@ def test_averages_count_their_nights_and_look_before_the_period(db, watch):
     assert (r["resting_hr_28d_avg_bpm"], r["resting_hr_28d_days"]) == (50.0, 28)
 
 
+def test_the_7_day_hrv_is_the_mean_of_the_nights_with_a_value(db, watch):
+    # Our own definition, not Garmin's "HRV Status": nothing here may compare the two
+    for i, hrv in enumerate([61, 72, None, 65, 70, 68, 63, 200]):  # the 8th night back is outside
+        watch.day(D18 - timedelta(days=i))
+        watch.night(D18 - timedelta(days=i), hrv_avg=hrv)
+    out, days = days_of(db, D18, D18)
+    r = days["2026-12-18"]
+    assert (r["hrv_7d_avg_ms"], r["hrv_7d_nights"]) == (66.5, 6)  # 399 / 6, not rounded down
+    assert out["sources"]["hrv_7d_avg_ms"] == out["sources"]["hrv_28d_avg_ms"] == "computed"
+
+
 def test_a_night_not_sent_yet_is_not_a_night_without_data(db, watch):
     watch.day(D18 - timedelta(days=3))
     watch.night(D18 - timedelta(days=3))
