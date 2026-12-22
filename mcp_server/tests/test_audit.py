@@ -64,6 +64,12 @@ def test_files_are_kept_90_days(tmp_path):
     assert abs((datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S") - today.replace(tzinfo=None)).total_seconds()) < 5
 
 
+def test_old_file_already_gone(tmp_path, monkeypatch):
+    """Two containers starting at once: the other one deleted it first."""
+    monkeypatch.setattr(audit.FileLog, "getFilesToDelete", lambda self: [str(tmp_path / "mcp.log.2020-01-01")])
+    audit.FileLog(str(tmp_path)).close()
+
+
 def test_no_log_no_service(tmp_path):
     with pytest.raises(ValueError, match="CS_MCP_LOG_DIR"):
         audit.start_logging(str(tmp_path / "missing"))
