@@ -1,0 +1,76 @@
+# The MCP service on the internet, behind Caddy (designs/mcp-auth.md, "Public service").
+# Off unless this file is in COMPOSE_FILE, after docker-compose.prod.yml and docker-compose.mcp.yml.
+#
+# Adding it changes the networks of `db` and `caddy`, so both are recreated: a planned MySQL
+# restart, not a routine deploy. Steps: docker/README.md, "The public MCP service".
+#
+# Needs, in .env, besides those of docker-compose.mcp.yml:
+#   MCP_HOST                 mcp.connectstats.app: its DNS record must exist first (certificate)
+#   CS_MCP_AUTH_DB_PASSWORD  required here
+#   CS_MCP_ALLOWED_USERS     who may connect. Empty: nobody
+# And a folder ${DATA_DIR}/mcp-log that the group APP_GID can write.
+#
+#   docker compose up -d --no-deps mcp     # on. Its profile stays: a plain `up` never starts it
+#   docker compose stop mcp                # off, also after a reboot. The app doesn't notice
+
+services:
+  mcp:
+    restart: unless-stopped
+    # Still nobody's user, but in the group that owns the log folder
+    user: "65534:${APP_GID:-2000}"
+    # Caddy is the only way in
+    ports: !reset []
+    networks: !override
+      mcp-db:
+      mcp-web:
+    volumes:
+      - ${DATA_DIR:?set DATA_DIR}/mcp-log:/var/log/mcp
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    environment:
+      CS_MCP_PUBLIC_URL: https://${MCP_HOST:?set MCP_HOST}
+      CS_MCP_AUTH_DB_PASSWORD: ${CS_MCP_AUTH_DB_PASSWORD:?set CS_MCP_AUTH_DB_PASSWORD}
+      CS_MCP_TRUSTED_PROXIES: ${MCP_CADDY_IP:-172.31.250.2}
+      CS_MCP_LOG_DIR: /var/log/mcp
+      # Fixed tokens are for one's own computer
+      CS_MCP_TOKENS: ""
+
+  db:
+    networks:
+      default:
+      mcp-db:
+
+  caddy:
+    networks:
+      default:
+      mcp-web:
+        ipv4_address: ${MCP_CADDY_IP:-172.31.250.2}
+    environment:
+      MCP_HOST: ${MCP_HOST:?set MCP_HOST}
+    volumes:
+      - ./docker/caddy/mcp.caddy:/etc/caddy/sites/mcp.caddy:ro
+
+  # The status check looks at the service and at its alerts (docker/worker/check_status.sh)
+  worker:
+    environment:
+      CHECK_MCP_URL: https://${MCP_HOST:?set MCP_HOST}
+    volumes:
+      - ${DATA_DIR}/mcp-log:/var/www/mcp-log:ro
+
+networks:
+  # No way out of either (`internal`), and no address of the server itself on them (`isolated`):
+  # the service reaches MySQL and Caddy, nothing else.
+  mcp-db:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  mcp-web:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        # Caddy's address is outside the range Docker gives out, so no other container can get it
+        - subnet: ${MCP_WEB_SUBNET:-172.31.250.0/28}
+          ip_range: ${MCP_WEB_RANGE:-172.31.250.8/29}

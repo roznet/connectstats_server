@@ -22,6 +22,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from .audit import REFUSED, WRONG_CODE
 from .auth import hash_token
 from .auth_db import AuthDatabase, Transaction
 
@@ -142,7 +143,7 @@ class AuthStore:
                 ended = wrong >= WRONG_CODES
                 tx.change("UPDATE mcp_logins SET wrong_codes = %s, step = %s WHERE login_id = %s",
                           [wrong, "failed" if ended else "open", login["login_id"]])
-                log.warning("sign-in %s: wrong pairing code, %s of %s", login["login_id"], wrong, WRONG_CODES)
+                log.warning("sign-in %s: wrong pairing code, %s of %s", login["login_id"], wrong, WRONG_CODES, extra=WRONG_CODE)
                 return "ended" if ended else "wrong"
             pairing = tx.query("SELECT pairing_id, cs_user_id, scopes FROM mcp_pairings WHERE login_id = %s "
                                "AND pairing_state = 'typed'", [login["login_id"]])[0]
@@ -152,7 +153,8 @@ class AuthStore:
             if int(pairing["cs_user_id"]) not in self._allowed or not common(pairing["scopes"], login["scopes"]):
                 # Don't ask the user about something that can't work; the browser gets a plain refusal
                 tx.change("UPDATE mcp_pairings SET pairing_state = 'refused' WHERE pairing_id = %s", [pairing["pairing_id"]])
-                log.warning("sign-in %s: pairing %s refused, user or permissions", login["login_id"], pairing["pairing_id"])
+                log.warning("sign-in %s: pairing %s refused, user or permissions", login["login_id"], pairing["pairing_id"],
+                            extra=REFUSED)
             else:
                 log.info("sign-in %s: code of pairing %s typed", login["login_id"], pairing["pairing_id"])
             return "typed"
@@ -230,7 +232,7 @@ class AuthStore:
                                   "expires_at > UNIX_TIMESTAMP() AS in_time FROM mcp_connections WHERE connection_id = %s",
                                   [row["connection_id"]]))
         if connection is None or connection["client_id"] != client_id:
-            log.warning("connection %s: %s presented by another client", row["connection_id"], kind)
+            log.warning("connection %s: %s presented by another client", row["connection_id"], kind, extra=REFUSED)
             return None
         if row["used_at"] is not None:
             if kind == "refresh" and int(row["now"]) - int(row["used_at"]) <= RETRY_WINDOW:

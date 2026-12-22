@@ -1,0 +1,8 @@
+# For `stack.py test mcp-public` only: docker-compose.prod.yml's Caddy on this computer, without the
+# host's ports 80 and 443. `.internal` names get a certificate from Caddy itself.
+services:
+  caddy:
+    ports: !reset []
+    networks:
+      default:
+        aliases: [mcp.internal, app.internal]

@@ -1,0 +1,50 @@
+# The MCP service's own host (docker-compose.mcp-public.yml, designs/mcp-auth.md). Nothing shared
+# with the app's host: no path, no cookie.
+
+{$MCP_HOST} {
+	request_body {
+		max_size 256KB
+	}
+
+	# Only what a client or a browser needs. The service's /health isn't among them.
+	@service path /mcp /authorize /pair /token /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp
+	handle @service {
+		reverse_proxy mcp:8090 {
+			# X-Forwarded-For: Caddy replaces what the caller sent with its address, the only
+			# one the service believes (CS_MCP_TRUSTED_PROXIES).
+			#
+			# The whole body first: a slow caller waits here, where that's cheap, and never
+			# takes one of the service's 60 places. No more than 40 of those at once.
+			request_buffers 256KiB
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 60s
+				max_conns_per_host 40
+				keepalive 10s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+
+	# Switched off or restarting. Not a 401: that would make the client drop its tokens.
+	handle_errors 502 504 {
+		header Retry-After 60
+		respond "ConnectStats isn't available right now" 503
+	}
+
+	# Without the query, which holds `state` and the codes of a sign-in, and without headers
+	# (Location, Authorization, Cookie).
+	log {
+		output stdout
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp \?.* ""
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}

@@ -11,8 +11,8 @@ judgement. Every check reports `ok / problem / unknown / warn / skip` with its e
 ok (warnings allowed), 1 a problem, 2 could not tell.
 
 Production: `brice@connectstats.app`, checkout `~/connectstats_server` on `main`, Docker
-compose with `db`, `app`, `worker`, `caddy`. The code is baked into the `app`/`worker` image, so
-a deploy is `git pull` + build + recreate those two. Background: `docker/README.md`
+compose with `db`, `app`, `worker`, `caddy`, and `mcp` once it is public. The code is baked into the
+images, so a deploy is `git pull` + build + recreate `app`, `worker` and, if it is running, `mcp`. Background: `docker/README.md`
 ("Deploying"), `designs/testing.md`.
 
 What this skill deploys is **code from `origin/main`**. Server config (`config.json`,
@@ -48,6 +48,14 @@ How to read it:
 - `mysql image` → **not a routine deploy**: MySQL updates go in a deploy of their own, at a
   quiet time (`docker/README.md`).
 - `docker` → read the diff, check which services would be recreated.
+- `MCP service` → `running`: it is built and switched with the others. `off`: someone stopped it, so
+  build it but don't start it, and say so. `not on this server`: leave `mcp` out of every command.
+- `MCP database users` → `create_db_user.sh` changed (a tool reads one more table): step 3 below.
+  Skipping it makes every MCP call fail.
+- `caddy` → its files changed: it keeps the old ones until recreated (a few seconds without the
+  site). Say so in the report and do it after Verify, `up -d --no-deps --force-recreate caddy`.
+- `docker-compose.mcp-public.yml` in the range → the networks of `db` or `caddy` may change: where
+  it is in use, treat it like a database deploy (`docker/README.md`, "The public MCP service").
 - `worker script` → cron runs the new version next time without anyone watching: run it by hand
   in Verify.
 - `long-running` → the switch kills these (a cleanup, an exchange run by hand): ask. Queue
@@ -103,6 +111,20 @@ One command per tool call, read each result before the next.
    If the output mentions recreating `db` or `caddy`, stop and find out why.
    If the deploy changes `docker/caddy/Caddyfile`, recreate `caddy` afterwards, as its own step
    (`docker/README.md`, "Deploying").
+3. `mcp`, only where preflight said `running` (for `off`, only the build). After `app`, whose first
+   request updates the schema: `curl -fsS https://connectstats.app/prod/api/status/health`.
+   ```bash
+   ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose build -q mcp'
+   ```
+   With `MCP database users` (MCP calls fail from here until the new service is up, so go straight on):
+   ```bash
+   ssh brice@connectstats.app 'cd ~/connectstats_server && for k in CS_MCP_DB_PASSWORD CS_MCP_AUTH_DB_PASSWORD CS_MCP_DB_NAME; do export "$k=$(sed -n "s/^$k=//p" .env)"; done && docker compose exec -T -e CS_MCP_DB_PASSWORD -e CS_MCP_AUTH_DB_PASSWORD -e CS_MCP_DB_NAME db bash < mcp_server/create_db_user.sh'
+   ```
+   Then:
+   ```bash
+   ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose up -d --no-deps --wait mcp'
+   ```
+   Connections and tokens are in the database: nobody has to connect again.
 
 ## Verify (the deploy isn't done until this passes)
 
@@ -110,7 +132,8 @@ One command per tool call, read each result before the next.
 python3 scripts/ops/deploy.py verify $SERVER_SHA $TARGET_SHA --since $SINCE
 ```
 
-It checks that the new image is the one answering (revision, containers newer than `SINCE`),
+It checks that the new image is the one answering (revision, containers newer than `SINCE`), the MCP
+service at its public address (it must refuse a call without a token),
 `db` and `caddy` were left alone, the schema version, the queue workers, the smoke test
 (synthetic account, signed requests through the public URL, never Garmin), PHP fatals, Garmin
 webhook answers, new rows and new `error_*` rows.
@@ -183,7 +206,7 @@ Any `problem` → not deployed: diagnose or roll back. Never report success on a
   python3 scripts/ops/deploy.py mark-prod $SERVER_SHA $TARGET_SHA --since $SINCE             # dry run
   python3 scripts/ops/deploy.py mark-prod $SERVER_SHA $TARGET_SHA --since $SINCE --execute
   ```
-- Roll back: on the server `git checkout $SERVER_SHA` (detached) + the same build/up as above,
+- Roll back: on the server `git checkout $SERVER_SHA` (detached) + the same build/up as above, `mcp` included,
   then `verify $TARGET_SHA $SERVER_SHA --since` the rollback's start (`schema version` will
   report the newer schema: expected). Schema upgrades are **not** undone by checking out old
   code: added columns/tables are harmless to old code; a changed column type isn't. The next

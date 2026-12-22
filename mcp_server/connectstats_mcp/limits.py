@@ -5,7 +5,8 @@ from __future__ import annotations
 import ipaddress
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -43,6 +44,52 @@ class RateLimiter:
         with self._lock:
             end, hits = self._hits.get(name, {}).get(key, (0.0, 0))
             return end > self._clock() and hits >= limit
+
+
+class Busy(Exception):
+    pass
+
+
+class Parallel:
+    """At most `most` at once for a key; the next ones wait their turn, a few and not for long.
+
+    Claude asks several things at once, so waiting is better than refusing. But those that wait
+    hold a thread, so one user can't have many of them either."""
+
+    def __init__(self, most: int, waiting: int, wait: float):
+        self._most, self._waiting, self._wait = most, waiting, wait
+        self._keys: dict[str, tuple[int, int]] = {}  # running, waiting
+        self._changed = threading.Condition()
+
+    def _add(self, key: str, running: int, waiting: int) -> None:
+        r, w = self._keys.get(key, (0, 0))
+        self._keys[key] = (r + running, w + waiting)
+        if self._keys[key] == (0, 0):
+            del self._keys[key]
+
+    @contextmanager
+    def one(self, key: str) -> Iterator[None]:
+        """Raises Busy when there is no turn for this one."""
+        def free() -> bool:
+            return self._keys.get(key, (0, 0))[0] < self._most
+
+        with self._changed:
+            if not free():
+                if self._keys[key][1] >= self._waiting:
+                    raise Busy
+                self._add(key, 0, 1)
+                try:
+                    if not self._changed.wait_for(free, self._wait):
+                        raise Busy
+                finally:
+                    self._add(key, 0, -1)
+            self._add(key, 1, 0)
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._add(key, -1, 0)
+                self._changed.notify_all()
 
 
 def parse_networks(value: str | None) -> tuple[Network, ...]:

@@ -32,7 +32,7 @@ Config options added for this setup (see `api/config.sample.php`): `queue_autost
 
 ### Scheduled jobs
 
-Crontab lines call `cronjob <slug> '<command>'` (`docker/worker/cronjob.sh`): output goes to `/var/www/log/cron/<slug>_<time>.log`, and with `HEALTHCHECKSIO_PING_KEY` set each run pings the healthchecks.io check `connectstats-<slug>` (start, then success or the exit code with the log tail). Output containing a PHP fatal or uncaught exception counts as a failure even with exit 0. There is no local mail. `connectstats-check-status` checks the public status endpoint and a signed search; the deployment crontab runs it twice a day.
+Crontab lines call `cronjob <slug> '<command>'` (`docker/worker/cronjob.sh`): output goes to `/var/www/log/cron/<slug>_<time>.log`, and with `HEALTHCHECKSIO_PING_KEY` set each run pings the healthchecks.io check `connectstats-<slug>` (start, then success or the exit code with the log tail). Output containing a PHP fatal or uncaught exception counts as a failure even with exit 0. There is no local mail. `connectstats-check-status` checks the public status endpoint and a signed search; the deployment crontab runs it twice a day. With `CHECK_MCP_URL` (set by `docker-compose.mcp-public.yml`) it also checks the MCP service and its alerts.
 
 ## Local development
 
@@ -66,7 +66,41 @@ On the droplet, from main: `git pull --ff-only && git rev-parse HEAD > REVISION 
 
 If `up -d` reports that it is recreating `db` when you didn't mean to change it, stop and find out why. To update MySQL, bump the pin in a deploy of its own, at a quiet time.
 
+## The public MCP service
+
+`docker-compose.mcp.yml` defines the service ([mcp_server](../mcp_server/README.md)), `docker-compose.mcp-public.yml` puts it on the internet: its own host in Caddy (`docker/caddy/mcp.caddy`), two networks of its own, a log kept 90 days. Without the second file nothing is public. Why it's built this way: `designs/mcp-auth.md`, "Public service".
+
+**Going live.** It changes the networks of `db` and `caddy`, so both are recreated: a planned step at a quiet time, with nothing else to deploy. MySQL is away for about 30 s (Garmin retries), Caddy for a few seconds.
+
+1. DNS record of the new host, checked with `dig`: Caddy asks for its certificate as soon as it starts.
+2. The folder of its log, writable by the group: `mkdir ${DATA_DIR}/mcp-log && chgrp ${APP_GID} ${DATA_DIR}/mcp-log && chmod 2770 ${DATA_DIR}/mcp-log`.
+3. `.env`: append `docker-compose.mcp-public.yml` to `COMPOSE_FILE` and set the values at the top of that file. `mcp_allowed_users` in `config.php`. The two user lists start with one account.
+4. `docker compose config -q`, then `docker compose up -d --no-build --dry-run`: only `db`, `caddy`, `worker` (and `app`, which depends on `db`) may be listed.
+5. `docker compose build mcp`, then MySQL with the worker stopped, as for an image update:
+   ```bash
+   docker compose stop worker
+   docker compose up -d --no-build --no-deps --wait db
+   docker compose up -d --no-build --no-deps worker caddy
+   ```
+6. The MySQL users, then the service:
+   ```bash
+   for k in CS_MCP_DB_PASSWORD CS_MCP_AUTH_DB_PASSWORD CS_MCP_DB_NAME; do export "$k=$(sed -n "s/^$k=//p" .env)"; done
+   docker compose exec -T -e CS_MCP_DB_PASSWORD -e CS_MCP_AUTH_DB_PASSWORD -e CS_MCP_DB_NAME db bash < mcp_server/create_db_user.sh
+   docker compose up -d --no-build --no-deps --wait mcp
+   docker compose exec worker connectstats-check-status
+   ```
+
+**Off switch**: `docker compose stop mcp`. Clients get a 503 and keep their tokens; the app isn't touched. It stays off after a reboot and after a deploy (the deploy only starts `mcp` where it was running). `up -d --no-deps mcp` turns it on again. The status check reports it as long as it's off: to stop that, take the file out of `COMPOSE_FILE` at the next planned restart.
+
+**End every connection**: `docker compose exec -w /var/www/html/prod/api/connectstats worker php mcp_pair.php --revoke-all`. It works with the service on or off. Everyone has to pair again.
+
+**Log**: `${DATA_DIR}/mcp-log/mcp.log`, one file a day. Not under `LOG_DIR`, which is emptied after 15 days.
+
+`python3 scripts/ops/stack.py test mcp-public` rehearses all of this locally.
+
 ## Gotchas
+
+- `docker/caddy/` files are mounted one by one: after a `git pull` that changes them, Caddy keeps the old ones until `docker compose up -d --no-deps --force-recreate caddy`.
 
 - The `php:apache` base image sets `STOPSIGNAL SIGWINCH`; the worker overrides it with `stop_signal: SIGTERM` so its shutdown handler runs.
 - Queue workers survive a `db` restart: they wait for it and reconnect (up to 270 s). A recreated `worker` container starts all its queues at once, whatever the previous one left in the database. See `designs/queue-system.md`.

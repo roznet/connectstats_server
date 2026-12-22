@@ -44,6 +44,15 @@ class Deploy(unittest.TestCase):
         self.assertEqual(deploy.areas(["docker/README.md"]), {"docs"})
         self.assertEqual(deploy.areas(["docker/mysql/Dockerfile", ".htaccess"]), {"mysql", "php"})
 
+    def test_mcp(self):
+        code, docs = ["mcp_server/connectstats_mcp/server.py"], ["mcp_server/README.md", "mcp_server/tests/test_oauth.py"]
+        self.assertEqual(deploy.areas(["mcp_server/create_db_user.sh"]), {"mcp"})
+        self.assertTrue(deploy.mcp_image_changed(code))
+        self.assertFalse(deploy.mcp_image_changed(docs))
+        self.assertEqual(deploy.mcp_plan("", code)[0], "skip")
+        self.assertEqual(deploy.mcp_plan("exited", code)[0], "warn")
+        self.assertEqual(deploy.mcp_plan("running", docs), ("ok", "running", "build and switch it too, nothing changes in it"))
+
     def compare(self, before, after, fresh, after_idx=None, fresh_idx=None, rows=None):
         return deploy.compare_schema(before, after, fresh, after_idx or {}, fresh_idx or {}, rows or {})
 

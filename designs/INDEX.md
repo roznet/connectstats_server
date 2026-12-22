@@ -76,5 +76,5 @@ Plan and evaluation for moving prod to Ubuntu 26.04 LTS + PHP 8.5 + MySQL 8.4.
 → Full doc: health-mcp.md
 
 ### mcp-auth
-**Built on the local stack, not public yet**: signing in to the MCP server at `mcp.connectstats.app` and keeping it secure (`lib/McpPairing.php`, `connectstats/mcp_*.php`, `lib/McpNotices.php`, `lib/McpHistory.php`, `mcp_server/`). App screens, network and deploy still to do. OAuth 2.1 for a fixed list of clients (Claude, later Antigravity), users pair with a code from the ConnectStats app and allow it there, permissions per connection, tokens, tables, hardening.
+**Built, not public yet**: signing in to the MCP server at `mcp.connectstats.app` and keeping it secure (`lib/McpPairing.php`, `connectstats/mcp_*.php`, `lib/McpNotices.php`, `lib/McpHistory.php`, `mcp_server/`). App screens and going live still to do. What makes it public: `docker-compose.mcp-public.yml`, `docker/caddy/mcp.caddy`. OAuth 2.1 for a fixed list of clients (Claude, later Antigravity), users pair with a code from the ConnectStats app and allow it there, permissions per connection, tokens, tables, hardening.
 → Full doc: mcp-auth.md

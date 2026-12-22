@@ -915,3 +915,12 @@ def test_no_secret_in_the_logs(service, caplog):
         if isinstance(secret, str) and len(secret) >= 8 and secret != "activities:read":
             assert secret not in log, name
             assert hash_token(secret) not in log, name
+
+
+def test_requests_per_address(service, monkeypatch):
+    """Everything counts, before any work, and other addresses aren't concerned."""
+    monkeypatch.setattr(OAuthService, "REQUESTS", (3, 60))
+    path = f"{service.address}/.well-known/oauth-authorization-server"
+    assert [httpx2.get(path).status_code for _ in range(3)] == [200] * 3
+    refused = httpx2.get(path)
+    assert refused.status_code == 429 and refused.headers["retry-after"] == "30"

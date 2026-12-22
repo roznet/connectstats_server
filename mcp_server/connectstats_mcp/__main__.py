@@ -8,6 +8,7 @@
 Database (read-only user, see mcp_server/README.md), from the environment:
     CS_MCP_DB_HOST (db)  CS_MCP_DB_PORT (3306)  CS_MCP_DB_USER  CS_MCP_DB_PASSWORD  CS_MCP_DB_NAME
 HTTP:
+    CS_MCP_LOG_DIR        folder of the log files, kept 90 days (audit.py). Empty: only the standard output
     CS_MCP_PUBLIC_URL     base URL clients use (http://localhost:8090). https, except on localhost
   with OAuth (designs/mcp-auth.md), chosen by the presence of its database password:
     CS_MCP_AUTH_DB_PASSWORD   of the MySQL user of the sign-in tables. CS_MCP_AUTH_DB_USER (connectstats_mcp_auth)
@@ -27,6 +28,7 @@ import os
 import sys
 from pathlib import Path
 
+from .audit import start_logging
 from .auth import DevTokenVerifier, new_token, parse_token_config, parse_users, require_local
 from .auth_db import MySQLAuthDatabase
 from .data import ActivityStore
@@ -160,8 +162,8 @@ def serve_http(host: str, port: int) -> None:
     auth_password, token_config = os.environ.get("CS_MCP_AUTH_DB_PASSWORD"), os.environ.get("CS_MCP_TOKENS")
     if auth_password and token_config:
         sys.exit("Refusing to start: CS_MCP_TOKENS never expire and can't be served along with OAuth. Remove one")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
+        start_logging(os.environ.get("CS_MCP_LOG_DIR"))
         if auth_password:
             read = mysql_from_env()
             auth_db = MySQLAuthDatabase(

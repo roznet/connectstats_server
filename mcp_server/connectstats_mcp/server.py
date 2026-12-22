@@ -18,9 +18,10 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from .audit import FAILURE, REFUSED, answered
 from .data import (FIT_SESSION_UNITS, ActivityStore, NotFound, activity_brief, clean_text,
                    fit_session_view, public_summary)
-from .limits import RateLimiter
+from .limits import Busy, Parallel, RateLimiter
 from .oauth_store import SCOPES
 from .stats import matches_sport, training_summary
 
@@ -92,7 +93,9 @@ HISTORY = {"done": None,
            "failed": "ConnectStats couldn't prepare all of this account's older FIT files yet, and will try again within a day. "
                      "FIT details (has_fit_session, fit_session, hr_zones and their counts) may be missing for some activities: "
                      "don't read that as not recorded. Garmin summaries and training totals are complete."}
-CALLS = (120, 60)  # per user and minute
+CALLS, CONNECTION_CALLS = (120, 60), (60, 60)  # per user, and per connection: calls, seconds
+AT_ONCE = (3, 10, 20)  # per user: calls running (of the 8 database connections), waiting, and for how long
+MAX_ANSWER = 500_000  # bytes. More doesn't fit in a conversation anyway
 
 
 class ToolAccess:
@@ -103,7 +106,7 @@ class ToolAccess:
 
     def __init__(self, mcp: MCPServer, caller: Callable[[], Caller]):
         self._mcp, self._caller = mcp, caller
-        self._limiter = RateLimiter()
+        self._limiter, self._parallel = RateLimiter(), Parallel(*AT_ONCE)
         self.scopes: dict[str, str] = {}
 
     def tool(self, scope: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -118,26 +121,37 @@ class ToolAccess:
                 caller = self._caller()
                 who = f"connection {caller.connection_id} user {caller.cs_user_id} {name}"
                 if scope not in caller.scopes:
-                    log.warning("%s: refused, needs %s", who, scope)
+                    log.warning("%s: refused, needs %s", who, scope, extra=REFUSED)
                     raise ToolError(f"This connection doesn't have the permission {scope}")
                 if caller.paused:
                     log.info("%s: paused", who)
                     raise ToolError(PAUSED)
-                if not self._limiter.hit("calls", str(caller.cs_user_id), *CALLS):
-                    log.warning("%s: too many calls", who)
+                # The connection first: one that is over its own limit doesn't use up the others' share
+                if not (self._limiter.hit("connection calls", str(caller.connection_id), *CONNECTION_CALLS)
+                        and self._limiter.hit("calls", str(caller.cs_user_id), *CALLS)):
+                    log.warning("%s: too many calls", who, extra=REFUSED)
                     raise ToolError("Too many calls: wait a minute")
                 start = time.monotonic()
                 try:
-                    result = fn(caller.cs_user_id, *args, **kwargs)
+                    with self._parallel.one(str(caller.cs_user_id)):
+                        result = fn(caller.cs_user_id, *args, **kwargs)
                 except ToolError:
                     raise
+                except Busy:
+                    log.warning("%s: too many calls at once", who, extra=REFUSED)
+                    raise ToolError("Too many calls at once: ask one thing at a time") from None
                 except Exception as e:
                     # Not its message: a database error names the host and the account
-                    log.error("%s: failed, %s", who, type(e).__name__)
+                    log.error("%s: failed, %s", who, type(e).__name__, extra=FAILURE)
                     raise ToolError(FAILED) from None
                 if notice := HISTORY.get(caller.history or "", PREPARING):
                     result = {"history_notice": notice, **result}
-                log.info("%s: %d bytes in %d ms", who, len(json.dumps(result, default=str)), (time.monotonic() - start) * 1000)
+                size = len(json.dumps(result, default=str, ensure_ascii=False).encode())
+                if size > MAX_ANSWER:
+                    log.warning("%s: %d bytes, too large", who, size)
+                    raise ToolError("The answer is too large: ask for a shorter period or fewer activities")
+                log.info("%s: %d bytes in %d ms", who, size, (time.monotonic() - start) * 1000,
+                         extra=answered(caller.connection_id, size))
                 return result
 
             # The user is ours to give: not a parameter of the tool

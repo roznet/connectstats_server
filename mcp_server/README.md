@@ -2,8 +2,8 @@
 
 Read-only MCP server so Claude can query a user's ConnectStats activities. Plan and
 decisions: [designs/health-mcp.md](../designs/health-mcp.md); sign-in and security:
-[designs/mcp-auth.md](../designs/mcp-auth.md). Existing data only, no health data yet. The OAuth
-sign-in runs on the local stack only: nothing is public.
+[designs/mcp-auth.md](../designs/mcp-auth.md). Existing data only, no health data yet. It is public only where
+`docker-compose.mcp-public.yml` is used ([docker/README.md](../docker/README.md), "The public MCP service").
 
 Python, [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x (`MCPServer`),
 PyMySQL. The tools read three tables, `activities`, `fitsession` and `activity_metrics`, through a MySQL user that can
@@ -142,8 +142,8 @@ stdio over SSH, without opening a port. `--no-deps` matters there: without it co
    24`) and `CS_MCP_DB_NAME`. No `CS_MCP_TOKENS`, and no `CS_MCP_AUTH_DB_PASSWORD` before the service is public.
 2. `docker compose config --services` must list the same services as before (`mcp` has a profile),
    and `docker compose up -d --dry-run --no-build` must not recreate any.
-3. `docker compose build mcp`, again after each deploy that changes `mcp_server/`: the deploy only
-   builds `app` and `worker`.
+3. `docker compose build mcp`. Later deploys build it too when it's running or stopped as a public
+   service; for stdio only, build it again by hand after a change in `mcp_server/`.
 4. `create_db_user.sh` as above, once. It restarts nothing.
 5. From your computer:
 
@@ -158,9 +158,11 @@ user can only SELECT from three tables, and each query is stopped by the server 
 sign-in's can change some columns of the `mcp_*` tables, delete nothing and read no activity. At most
 10 connections each.
 
-Left for the public service: its own network. It can still reach the internet and the other
-containers. Cutting that off means changing `db`'s networks, which recreates `db`, so it goes with
-a planned MySQL restart ([mcp-auth](../designs/mcp-auth.md)).
+As a public service it has its own networks: it reaches MySQL and Caddy, not the internet, the server
+or the other containers. Without `docker-compose.mcp-public.yml` it shares the default network.
+
+One user has at most 3 calls running, 10 waiting, 120 a minute (60 per connection), and an answer at
+most 500 kB. One address has 600 requests a minute, 20 at once.
 
 ### Dependencies
 
@@ -172,6 +174,10 @@ cd mcp_server
 for n in requirements requirements-test; do
   uv pip compile --universal --python-version 3.13 --generate-hashes $n.in -o $n.txt; done
 ```
+
+GitHub alerts on a known vulnerability in these packages (a setting of the repository) and Dependabot
+opens a PR with the fix; `.github/dependabot.yml` also proposes newer builds of the image. Run the two
+commands above again on such a PR if its `.txt` files don't match.
 
 The Python image is pinned by digest. To update it: `docker buildx imagetools inspect
 python:3.13-slim`, then change the tag and the digest in the Dockerfile.
@@ -203,6 +209,7 @@ that are missing or unreadable keep their old row, so those activities have the 
 | `connectstats_mcp/oauth_store.py` | Sign-ins, connections and tokens: every rule and lifetime |
 | `connectstats_mcp/auth_db.py` | The sign-in's own MySQL connection |
 | `connectstats_mcp/pages.py`, `limits.py` | Pairing pages; rate limits and the caller's address |
+| `connectstats_mcp/audit.py` | Log files kept 90 days, alerts |
 | `connectstats_mcp/auth.py` | Dev token verifier |
 | `connectstats_mcp/db.py` | MySQL (PyMySQL) and SQLite (tests) adapters |
 | `tests/` | Tools through an in-process MCP client, stats rules, HTTP auth and the OAuth sign-in end to end |
