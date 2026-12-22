@@ -1,0 +1,118 @@
+# MCP Tools: Health, Session Detail, Comparisons
+
+> Plan (2026-12-22), nothing built yet. What the MCP server's next tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
+
+## Intent
+
+An AI coach should be able to check recovery before a hard session, analyse a session in detail, and compare sessions over months. Rules for every tool:
+
+- Facts, not advice: no readiness score of our own.
+- Few tools, compact answers. Units in field names. Local time plus UTC offset.
+- **NULL for a missing value, never 0** or a sensor's "not set" code.
+- Each value is `measured`, `garmin_estimate` or `computed`, stated **once per answer** in a `sources` map by field name, not on every row.
+- Read only, the signed-in user only.
+
+## Tools
+
+| Tool | Scope | Status |
+|---|---|---|
+| `get_data_overview`, `list_activities`, `get_activity`, `get_training_summary` | `activities:read` | Built; changes below |
+| `get_daily_health(start_date, end_date)` | `health:read` | Step 1 |
+| `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Step 2 |
+| `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Step 2 |
+| `get_interval_stats(activity_id, intervals)` | `activities:read` | Step 2 |
+| `find_section_efforts(start_latlng, end_latlng, sport, start_date, end_date)` | `activities:read` | Step 3 |
+
+**Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.
+
+## Step 1: daily health and fixes
+
+### `get_daily_health`
+
+One flat row per date from `health_daily`, at least 90 days per call. A sleep belongs to the date of waking up, as Garmin dates it.
+
+- Sleep: start, end, offset, total, deep, light, REM and awake minutes, naps, score, Garmin's own descriptor
+- Overnight: HRV average, respiration (computed: mean of Garmin's curve), skin temperature deviation, SpO2
+- Day: resting HR, steps, average stress, Body Battery high, low and at wake
+- 7 and 28-day averages of HRV and resting HR (computed), with the number of nights used
+- `day_complete`, and per answer how far the watch's data goes. A recent night that hasn't arrived is `not_synced`, which isn't the same as no data. Sources: start plus duration of the latest `dailies`, and `received_ts`
+
+To build:
+- [ ] Body Battery at wake: new `health_daily` column, the `stressDetails` sample nearest to the end of the sleep. It depends on two types: recompute when either arrives, then `health.php N --rebuild`
+- [ ] **`day_duration_s` over 86400**: a day with a flight west is longer than 24 h, and `HealthSummary::RANGES` turns it into NULL. Allow up to 50 h. The stored records are right: rebuild after the fix
+- [ ] SELECT for the MCP user on the `health_daily` columns, on `health_summaries` without `data`, and on the flag in `health_settings`
+- [ ] Scope `health:read`, with the check of the user's flag. **The service requires every scope in `SCOPES` on every token** (`required_scopes` in `__main__.py`): adding one there locks out existing connections, so require none globally and rely on the check per tool. Existing connections need a new approval to get health
+
+### Fixes to current tools
+
+- [ ] `list_activities`: `hr_source`, sensors, training effect, training load, moving time (from `activity_metrics`)
+- [ ] NULL for "not set": `resting_heart_rate` 0 in the HR zones, altitude -500 m on indoor activities
+- [ ] Device from the FIT file when Garmin's summary says `unknown`
+- [ ] `get_activity`: raw summary and coordinates only on request (`include`)
+- [ ] HR zones, maximum HR and threshold of the activity: already stored per file, and different per sport. Present them as "in force for this activity"
+
+**Moving time** isn't in the files, and Garmin's average speed is distance over *timer* time: pauses are out, standing still isn't. Computed from the records, so it comes with step 2's reader and is stored in `activity_metrics`. One threshold doesn't fit all:
+- Running: timer time.
+- Cycling: 0.5 m/s was within 1 to 4% of Strava on two rides.
+- Hiking and ski touring: vertical movement must count too. At 1 m/s, a steady climb of 100 min counts as 14 min.
+
+## Step 2: inside a session
+
+### Reading FIT files: an internal reader
+
+**Decided 2026-12-22: read the FIT files on demand, don't copy streams into the database.** The files are the source, and a better `fitjson` applies at once to the whole history.
+
+The MCP service is on the internet, and reaches only MySQL and Caddy ([mcp-auth](mcp-auth.md), "Network and container"). It must not get the S3 keys. So:
+
+```
+mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file, where), S3 cache, S3
+      GET file_id + cs_user_id        runs fitjson, answers the JSON
+```
+
+- `fit-reader`: a small service from the app image that serves one route and nothing else. On `mcp-fit` with `mcp`, and on the default network. A new network between these two doesn't recreate `db`.
+- It checks that the file belongs to `cs_user_id`, which the MCP service takes from the token. Read only, its own MySQL user.
+- Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, with records. Limits on time, answer size and parallel parses: it shares the machine with the app.
+- Measured before: S3 read about 80 ms, full `fitjson` p50 34 ms, p99 about 1 s.
+- Stopped or failing: the tools say detail isn't available right now, never that the activity has none.
+
+### `get_activity(include=...)`
+
+- **laps**: start offset, timer and elapsed time, distance, pace or speed, average and maximum HR, power, cadence, ascent, descent, trigger. FIT's `distance` trigger is an auto lap.
+- **splits**: the watch's own segments, such as climb, transition and descent of a ski tour, with vertical speed.
+- **sets**: exercise, reps, weight, duration, rest. FIT gives a category and a number per exercise: add Garmin's name table from the FIT profile, and show `category (number)` for one it doesn't have. Weight 0 on a band exercise means no weight was entered: NULL.
+
+### `get_streams` and `get_interval_stats`
+
+- Columnar arrays with the real time offsets. Coordinates only when asked for. A point limit, and a `truncated` flag.
+- **Averages are weighted by time.** Runs are recorded every second; rides, hikes and tours every 1 to 6 s, more densely when something changes. The plain mean of the points was 3 to 4 bpm off the watch's own average on a ski tour.
+- Gaps: a pause (timer events) isn't filled or averaged over.
+- Intervals by time or distance, always from full resolution: average and maximum HR, pace, power, ascent, vertical m/h, HR drift between halves.
+
+## Step 3: sections
+
+`find_section_efforts`: every pass over a stretch, in the given direction. Reading thousands of files per question is too slow, so it needs an index: the map cells each track crosses, stored per activity, then the reader for the few candidates. Designed after step 2.
+
+## Checked against real data (2026-12-22)
+
+| Asked for | Found |
+|---|---|
+| Health values | 21 nights equal to Garmin Connect's CSV export: score, quality, resting HR, respiration, skin temperature, duration, bed and wake times |
+| HRV 7-day average | The export's "HRV Status" is our 7-day mean rounded down, on all 15 nights with a full window |
+| Time zone change | A return trip (+1 h) gave days of 23 h and 25 h that follow each other exactly, and the right date for each night |
+| Sleep need | Only in Garmin's export, not in the Health API |
+| SpO2 | Empty when overnight Pulse Ox is off |
+| HR source | Right on one ride with a strap and one without, the same day |
+| Laps | Equal to Strava within 1 s and 1 bpm. Ascent and power aren't comparable: Strava recalculates them |
+
+## Acceptance tests
+
+- Every night equal to the Garmin CSV export.
+- Laps and streams equal to Strava for one run: time, distance and HR.
+- A long flight west: one row per date, no night missing or twice.
+- An activity-only connection still works after `health:read` exists, and gets no health.
+
+## References
+
+- Ingestion, `health_daily`, `activity_metrics`: [health-mcp](health-mcp.md), [database-schema](database-schema.md)
+- Permissions, network: [mcp-auth](mcp-auth.md)
+- Issues: #3 (FIT detail), #4 (stats)
