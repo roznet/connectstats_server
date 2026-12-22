@@ -25,9 +25,12 @@ services:
       mcp-web:
     volumes:
       - ${DATA_DIR:?set DATA_DIR}/mcp-log:/var/log/mcp
+    # As the others in docker-compose.prod.yml: what isn't in its own log file (a crash, a refusal to
+    # start) survives a deploy
     logging:
-      driver: json-file
-      options: {max-size: 10m, max-file: "3"}
+      driver: journald
+      options:
+        tag: connectstats-mcp
     environment:
       CS_MCP_PUBLIC_URL: https://${MCP_HOST:?set MCP_HOST}
       CS_MCP_AUTH_DB_PASSWORD: ${CS_MCP_AUTH_DB_PASSWORD:?set CS_MCP_AUTH_DB_PASSWORD}

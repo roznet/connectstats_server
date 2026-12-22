@@ -1,7 +1,15 @@
 # For `stack.py test mcp-public` only: docker-compose.prod.yml's Caddy on this computer, without the
 # host's ports 80 and 443. `.internal` names get a certificate from Caddy itself.
+# Logs in Docker's own files: a Mac has no journal, and a container that wants one doesn't start.
 services:
+  app:
+    logging: !override {driver: json-file}
+  worker:
+    logging: !override {driver: json-file}
+  mcp:
+    logging: !override {driver: json-file}
   caddy:
+    logging: !override {driver: json-file}
     ports: !reset []
     networks:
       default:
