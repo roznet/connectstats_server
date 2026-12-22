@@ -12,6 +12,7 @@
  *      flaky...      503
  *      anything else 202, or 409 for a range already requested
  *  A range over 30 days, or a missing or reversed one, gets a 400.
+ *  So does a health window that starts more than 31 days ago ("before min start time").
  *  The 409 is per type. Each request is appended as one JSON line to $MOCK_BACKFILL_LOG (default
  *  /var/www/tmp/mock_backfill_requests), which also remembers the ranges for the 409.
  */
@@ -49,6 +50,8 @@ if( $_SERVER['REQUEST_METHOD'] !== 'GET' ){
 }else if( ! $userId || substr( $token, -6 ) === '.stale' ){
     $code = 401;
 }else if( $start <= 0 || $end <= $start || $end - $start > 30 * 86400 ){
+    $code = 400;
+}else if( $type !== 'activities' && $start < time() - 31 * 86400 ){
     $code = 400;
 }else if( strpos( $userId, 'nohistory' ) === 0 ){
     $code = 412;

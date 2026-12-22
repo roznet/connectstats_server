@@ -49,8 +49,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 - **No scope is required of every token any more** (`required_scopes` is empty): each tool checks its own, so a connection with activities only keeps working. The service announces both scopes itself, as the SDK announces the required ones. Existing connections need a new approval to get health.
 - `history_notice` is about FIT files, so it isn't added to health answers.
 
-Still to do:
-- [ ] **Health backfill reaches back about a month, no more** (found on 2026-12-22): Garmin answers 400, "before min start time", when a window *starts* earlier than 31 days ago, even if part of it is recent. `start_health()` must stop at that limit, and not count a refused window as requested. History before that only builds up from the day a user turns health on, so averages say how many nights they use
+**History**: a health backfill reaches back a month, no more ([backfill](backfill.md), "Health backfill"). What came before only builds up from the day a user turns health on, so averages say how many nights they use.
 
 ### The other tools
 

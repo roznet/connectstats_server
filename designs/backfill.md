@@ -182,8 +182,12 @@ php health.php <cs_user_id> --backfill=30 --execute   # 30 more days of every ty
 ```
 
 - **Extends further back.** Each run asks for N days before the oldest window already
-  requested for that kind (before now the first time), with `seq` continuing. "How far back"
-  is unclear in Garmin's spec: try 30, then run again.
+  requested for that kind (before now the first time), with `seq` continuing.
+- **A month back, no more.** Garmin answers 400, "before min start time", to a health window that
+  *starts* more than 31 days ago, even if part of it is recent (seen on 2026-12-22; activities
+  go further back). A run stops 30 days ago (`HEALTH_MAX_DAYS`), whatever N is: the day of margin
+  covers the pacing and the retries. Older health data can't be had: history builds up from the
+  day the user turns health on.
 - **Paced as one sequence**: the nine types' windows are `backfill_pace_seconds` apart, not
   nine requests at once (`start()`'s `$first_slot`).
 - **Activity notifications are not silenced**: `backfill_end_for_users()` counts activity
@@ -191,7 +195,8 @@ php health.php <cs_user_id> --backfill=30 --execute   # 30 more days of every ty
 - **A health 412** stops that kind's other windows but doesn't remove
   `HISTORICAL_DATA_EXPORT` from the stored permissions, unless Garmin's message names it: a
   412 there usually means that one type isn't shared.
-- Windows refused for lack of permission (412) are replaced by the next run.
+- **A window that failed or was refused doesn't count as requested.** The next run removes it and
+  asks for the dates still within reach, also when an older window went through.
 - **Turning the flag off deletes the user's health windows**: those not sent yet never are, and a
   backfill after turning it on again starts from that day. Garmin may answer 409 for days already
   requested; not tested yet.
@@ -213,7 +218,8 @@ php health.php <cs_user_id> --backfill=30 --execute   # 30 more days of every ty
   queued tasks, 202/409/412/503 handling and retries against the mock
   (`docker/dev/mock/garmin/backfill.php`, served by `php -S`), the `record_usage` trigger,
   FIT extract at any age, and the old-format table replaced (below).
-- `setup/test_health_db.php`: one window per health type, paced, a second run extends back, a
+- `setup/test_health_db.php`: one window per health type, paced, a second run extends back to
+  the limit, a refused window is asked again, a
   health 412 leaves the historical data permission alone, health backfills don't silence
   activity notifications (the mock answers 412 to health types for `nohealth...` users).
 - `setup/test_notifications_db.php`: an activity started before the backfill end doesn't push,

@@ -287,6 +287,8 @@ class Health {
     /**
      * cs_user_id of the user if their flag is on, 0 if not (or unknown user), false if the
      * database failed. Takes the settings row's lock, held until the push commits.
+     * Pushes of one user queue behind it: one that waits past innodb_lock_wait_timeout gets a 503,
+     * and Garmin sends it again.
      */
     private function enabled_user($userId) {
         if (!is_string($userId) || $userId === '' || strlen($userId) > 128) {
