@@ -18,5 +18,12 @@ $bug_config = array(
     //'email_from' => 'ConnectStats <bugreport@connectstats.app>',
     //'email_reply_to' => '***',
 
+    // OPTIONAL limits on uploads, which anyone can send (defaults shown). Past max_uploads_per_hour
+    // for one address the upload is refused; past the others the report is taken without its file.
+    //'max_uploads_per_hour' => 10,
+    //'max_daily_mb' => 2048,      // files kept from the last 24 hours
+    //'max_total_mb' => 20480,     // all files kept
+    //'min_free_mb' => 5120,       // left free on the disk, which the database may share
+
 );
 ?>

@@ -234,7 +234,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 
 - **PHP finds out by looking, the service doesn't tell it.** The code is typed, and the connection created, in the MCP service, but the pushes and the conversion are PHP's. Giving the service's MySQL user the right to queue a task would let anyone who breaks into the public service run commands in the worker. So Start queues a small task that looks at the pairing every 5 seconds until it's over (at most 5 minutes and a half), then ends. It's a new short task each time, never a worker that waits.
 - **No watcher, no code**: when the queue doesn't take the task, Start fails. A connection the user isn't told about is worse than a second try.
-- The app's login is checked with 403 `login_needed` for OAuth 1.0, not 401: the app signs the user out on a 401. This also goes for a login that has a `server_token` but signs the old way.
+- The app's login is checked with 403 `login_needed` for OAuth 1.0, not 401: the app signs the user out on a 401. This also goes for a login that has a `server_token` but signs the old way. Any other scheme than `Bearer` is a 401: `authenticate_header()` would take it for an OAuth 1.0 signature.
 - Ending things (list, disconnect, logout) works for a user taken off the allow-list. Starting doesn't.
 - **A logout sent late** (no network at the time) says how long ago it was, so that it doesn't end what the user paired after logging in again. For a connection, what counts is when its code was created.
 - Allow from another login, for another user's pairing or for one that doesn't exist gives the same `too_late`.

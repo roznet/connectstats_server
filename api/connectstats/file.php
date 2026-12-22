@@ -63,16 +63,10 @@ if( isset( $_GET['token_id'] ) ){
     if( isset( $paging->cs_user_id ) && $paging->cs_user_id > 0 ){
         $data = $process->query_file( $paging );
         if( $data ){
-            if( isset( $_GET['debug'] ) && $_GET['debug'] == 1 ){
-                printf( 'fit file with %lu bytes'.PHP_EOL, strlen( $data ) );
-            }else{
-                header('Content-Type: application/octet-stream');
-                header(sprintf('Content-Disposition: attachment; filename=%s', $filename ));
-                print( $data );
-                $status = 0;
-            }
-        }else if( isset( $_GET['debug'] ) && $_GET['debug'] == 1 ){
-            printf( 'not data found'.PHP_EOL );
+            header('Content-Type: application/octet-stream');
+            header(sprintf('Content-Disposition: attachment; filename=%s', $filename ));
+            print( $data );
+            $status = 0;
         }
     }
     $process->record_usage( $paging, $status );

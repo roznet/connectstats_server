@@ -109,6 +109,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
             signed = client._oauth_header(f"{client.base_url}/{path}", phone.token, "s")
             old[n] = client.request(method, path, signed, {k: str(v) for k, v in {"token_id": phone.token_id, **form}.items()} if method == "POST" else None)
         check("an OAuth 1.0 login is told to log in again, not signed out", all(is_error(r, 403, "login_needed") for r in old.values()), {n: said(r) for n, r in old.items()})
+        renamed = {}
+        for n, (method, form) in requests.items():
+            path = f"api/connectstats/{n}?token_id={phone.token_id}"
+            signed = {"Authorization": client._oauth_header(f"{client.base_url}/{path}", phone.token, "s")["Authorization"].replace("OAuth ", "Other ", 1)}
+            renamed[n] = client.request(method, path, signed, {k: str(v) for k, v in {"token_id": phone.token_id, **form}.items()} if method == "POST" else None)
+        check("nor does its signature under another name get in", all((r.status, r.body) == (401, b"") for r in renamed.values()), {n: said(r) for n, r in renamed.items()})
         wrong = {n: (phone.post if m == "GET" else phone.get)(n, None, **f) for n, (m, f) in requests.items()}
         check("a change by GET is refused", all(is_error(r, 405, "method_not_allowed") for r in wrong.values())
               and rows(f"SELECT COUNT(*) FROM mcp_pairings WHERE cs_user_id = {MAIN}") == [(0,)], {n: said(r) for n, r in wrong.items()})
