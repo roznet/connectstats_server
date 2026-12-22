@@ -76,5 +76,5 @@ Plan and evaluation for moving prod to Ubuntu 26.04 LTS + PHP 8.5 + MySQL 8.4.
 → Full doc: health-mcp.md
 
 ### mcp-auth
-**Design, not built**: signing in to the MCP server at `mcp.connectstats.app` and keeping it secure. OAuth 2.1 for a fixed list of clients (Claude, Antigravity), Garmin login, permissions per connection, tokens, tables, hardening.
+**Design, not built**: signing in to the MCP server at `mcp.connectstats.app` and keeping it secure. OAuth 2.1 for a fixed list of clients (Claude, later Antigravity), users pair with a code from the ConnectStats app and allow it there, permissions per connection, tokens, tables, hardening.
 → Full doc: mcp-auth.md
