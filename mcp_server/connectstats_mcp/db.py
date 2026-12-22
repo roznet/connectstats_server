@@ -94,8 +94,21 @@ class SQLiteDatabase:
             );
             CREATE TABLE fitsession (file_id INTEGER PRIMARY KEY, cs_user_id INTEGER, json TEXT);
             CREATE TABLE activity_metrics (
-                file_id INTEGER, session_index INTEGER, cs_user_id INTEGER, hr_zones TEXT,
+                file_id INTEGER, session_index INTEGER, cs_user_id INTEGER, start_time INTEGER, device TEXT,
+                hr_source TEXT, sensors TEXT, aerobic_te REAL, anaerobic_te REAL, training_load REAL, hr_zones TEXT,
                 PRIMARY KEY (file_id, session_index)
+            );
+            CREATE TABLE health_settings (cs_user_id INTEGER PRIMARY KEY, enabled INTEGER);
+            CREATE TABLE health_summaries (
+                cs_user_id INTEGER, type TEXT, start_ts INTEGER, calendar_date TEXT, duration_s INTEGER, received_ts INTEGER,
+                PRIMARY KEY (cs_user_id, type, start_ts)
+            );
+            CREATE TABLE health_daily (
+                cs_user_id INTEGER, calendar_date TEXT, sleep_start_ts INTEGER, sleep_end_ts INTEGER, sleep_offset_s INTEGER,
+                sleep_s INTEGER, deep_s INTEGER, light_s INTEGER, rem_s INTEGER, awake_s INTEGER, nap_s INTEGER,
+                sleep_score INTEGER, sleep_qualifier TEXT, hrv_avg INTEGER, sleep_respiration REAL, skin_temp_dev_c REAL,
+                sleep_spo2 REAL, sleep_spo2_min INTEGER, resting_hr INTEGER, steps INTEGER, avg_stress INTEGER,
+                bb_high INTEGER, bb_low INTEGER, bb_wake INTEGER, PRIMARY KEY (cs_user_id, calendar_date)
             );
             """
         )

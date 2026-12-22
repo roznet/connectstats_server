@@ -230,6 +230,50 @@ $d = day( ON, '2026-12-18' );
 check( count( summaries( ON, 'sleeps' ) ) == 2 && $d['sleep_validation'] == 'ENHANCED_FINAL' && $d['sleep_start_ts'] == 1797546000 && $d['deep_s'] == 6000,
        'tentative then final with another start: the day shows the final', $d );
 
+// Body Battery at wake needs the sleep and the stress curve, whichever comes last. The sleep ends at 1797573600
+$curve = function( int $end_value, int $length = 86400 ){
+    return [ 'durationInSeconds' => $length, 'timeOffsetBodyBatteryValues' => [ '0' => 20, '25200' => $end_value ] ];
+};
+check( day( ON, '2026-12-18' )['bb_wake'] === NULL, 'no sample near the end of the sleep: no Body Battery at wake' );
+store( push( 'stressDetails', 'hl-on', $curve( 81 ) ) );
+check( day( ON, '2026-12-18' )['bb_wake'] == 81, 'Body Battery at wake when the curve comes after the sleep', day( ON, '2026-12-18' ) );
+store( push( 'stressDetails', 'hl-other', $curve( 64 ) ) );
+check( day( OTHER, '2026-12-18' )['bb_wake'] === NULL, 'nothing without a sleep' );
+store( push( 'sleeps', 'hl-other' ) );
+check( day( OTHER, '2026-12-18' )['bb_wake'] == 64 && day( OTHER, '2026-12-18' )['bb_high'] == 64, 'and when the sleep comes after the curve', day( OTHER, '2026-12-18' ) );
+store( push( 'hrv', 'hl-on' ) );
+check( day( ON, '2026-12-18' )['bb_wake'] == 81, 'another type leaves it alone' );
+
+// a day longer than 24 h
+store( push( 'dailies', 'hl-other', [ 'startTimeInSeconds' => 1797807600, 'calendarDate' => '2026-12-21', 'durationInSeconds' => 34 * 3600 ] ) );
+check( day( OTHER, '2026-12-21' )['day_duration_s'] == 122400, 'a day of 34 h keeps its duration' );
+
+// The two at the same moment: the curve is stored by another process that hasn't finished. The
+// sleep has to wait for it, or neither push sees the other's record. Its lock is a shared one,
+// so this fails if ours is too.
+$x( sprintf( "DELETE FROM health_summaries WHERE cs_user_id = %d AND type IN ('sleeps', 'stressDetails')", OTHER ) );
+$x( sprintf( "UPDATE health_daily SET bb_wake = NULL WHERE cs_user_id = %d", OTHER ) );
+$writer = <<<'PHP'
+chdir( $argv[1] );
+include_once( '../shared.php' );
+$c = ( new GarminProcess() )->sql->connection;
+$c->begin_transaction();
+$c->query( sprintf( "SELECT cs_user_id FROM health_settings WHERE cs_user_id = %d FOR SHARE", $argv[2] ) );
+$data = $c->real_escape_string( gzencode( $argv[3] ) );
+$c->query( sprintf( "INSERT INTO health_summaries (cs_user_id, type, start_ts, calendar_date, duration_s, data, received_ts) VALUES (%d, 'stressDetails', 1797548400, '2026-12-18', 86400, '%s', 1)", $argv[2], $data ) );
+echo "ready\n";
+usleep( 700000 );
+echo $c->commit() ? "done\n" : "failed\n";
+PHP;
+$record = json_encode( array_merge( [ 'startTimeInSeconds' => 1797548400 ], $curve( 66 ) ) );
+$proc = proc_open( [ PHP_BINARY, '-r', $writer, '--', getcwd(), (string)OTHER, $record ], [ 1 => [ 'pipe', 'w' ], 2 => [ 'file', "$work/server.log", 'a' ] ], $writer_pipes );
+$ready = trim( (string)fgets( $writer_pipes[1] ) );
+$code = store( push( 'sleeps', 'hl-other' ) );
+$end = trim( (string)fgets( $writer_pipes[1] ) );
+proc_close( $proc );
+check( $ready == 'ready' && $end == 'done' && $code == 200 && day( OTHER, '2026-12-18' )['bb_wake'] == 66,
+       'sleep and curve stored at the same moment: the second waits and sees both', [ $ready, $end, $code, day( OTHER, '2026-12-18' )['bb_wake'] ] );
+
 // out of range, codes, records without a date or time
 $bad = push( 'dailies', 'hl-on', [ 'startTimeInSeconds' => 1797634800, 'calendarDate' => '2026-12-19', 'averageStressLevel' => -1, 'restingHeartRateInBeatsPerMinute' => 0, 'steps' => 77777 ] );
 $bad['dailies'][] = [ 'userId' => 'hl-on', 'calendarDate' => '2026-12-19', 'steps' => 99991 ];                 // no time
@@ -291,7 +335,7 @@ $snapshot = function() use ( $q, $columns ){
     return $q( sprintf( 'SELECT %s FROM health_daily WHERE cs_user_id = %d ORDER BY calendar_date', implode( ',', $columns ), ON ) );
 };
 $before = $snapshot();
-$x( sprintf( "UPDATE health_daily SET steps = 1, hrv_avg = NULL WHERE cs_user_id = %d", ON ) );
+$x( sprintf( "UPDATE health_daily SET steps = 1, hrv_avg = NULL, bb_wake = NULL WHERE cs_user_id = %d", ON ) );
 $x( sprintf( "INSERT INTO health_daily (cs_user_id, calendar_date, steps) VALUES (%d, '2020-01-01', 5)", ON ) );
 check( $health->rebuild( ON ) !== false && $snapshot() == $before, 'health_daily rebuilt from health_summaries gives the same rows', [ $before, $snapshot() ] );
 

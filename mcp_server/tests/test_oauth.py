@@ -19,7 +19,7 @@ import pytest
 import uvicorn
 
 from connectstats_mcp.__main__ import main, oauth_app
-from connectstats_mcp.auth import hash_token
+from connectstats_mcp.auth import SCOPES, hash_token
 from connectstats_mcp.auth_db import SQLiteAuthDatabase
 from connectstats_mcp.db import ConnectionSlots
 from connectstats_mcp.limits import RateLimiter, client_address, parse_networks
@@ -238,7 +238,7 @@ def test_metadata(service):
     assert "registration_endpoint" not in m
     r = b.get("/.well-known/oauth-protected-resource/mcp").json()
     assert (r["resource"], [a.rstrip("/") for a in r["authorization_servers"]]) == (service.resource, [service.url])
-    assert r["scopes_supported"] == ["activities:read"]
+    assert r["scopes_supported"] == ["activities:read", "health:read"]
     r = call(service, None)
     assert r.status_code == 401
     assert f'{service.url}/.well-known/oauth-protected-resource/mcp' in r.headers["www-authenticate"]
@@ -293,7 +293,7 @@ def test_a_repeated_parameter_is_refused(service):
     ({"code_challenge_method": None}, "invalid_request"), ({"code_challenge_method": "plain"}, "invalid_request"),
     ({"state": None}, "invalid_request"), ({"state": "x" * 2049}, "invalid_request"),
     ({"response_type": "token"}, "unsupported_response_type"), ({"response_type": None}, "unsupported_response_type"),
-    ({"scope": "health:read"}, "invalid_scope"), ({"scope": "admin"}, "invalid_scope"),
+    ({"scope": "health:write"}, "invalid_scope"), ({"scope": "admin"}, "invalid_scope"),
 ])
 def test_wrong_request_goes_back_as_an_error(service, changes, error):
     s = SignIn(service, **changes)
@@ -309,8 +309,63 @@ def test_wrong_request_goes_back_as_an_error(service, changes, error):
 
 
 def test_more_than_we_have_gives_what_we_have(service):
-    s = SignIn(service, scope="activities:read health:read openid")
+    s = SignIn(service, scope="activities:read health:write openid")
     assert s.connect()["scope"] == "activities:read"
+
+
+def connect_with(service, scopes, asked=" ".join(SCOPES)):
+    """A sign-in of a client that asks for `asked`, allowed for `scopes` in the app."""
+    s = SignIn(service, scope=asked)
+    s.start()
+    assert s.type(service.phone.pair(scopes=scopes)).status_code == 200
+    assert service.phone.allow()
+    return s, s.exchange(s.back()["code"]).json()
+
+
+def test_the_connection_gets_what_was_asked_and_allowed(service):
+    both = " ".join(SCOPES)
+    assert connect_with(service, both)[1]["scope"] == both
+    assert connect_with(service, both, asked=None)[1]["scope"] == both  # no scope asked: what the app allows
+    assert connect_with(service, "activities:read")[1]["scope"] == "activities:read"
+    assert connect_with(service, both, asked="activities:read")[1]["scope"] == "activities:read"
+    assert connect_with(service, "health:read")[1]["scope"] == "health:read"
+
+
+def test_the_code_page_says_when_health_is_asked_for(service):
+    for scope, says in ((" ".join(SCOPES), True), ("activities:read", False)):
+        s = SignIn(service, scope=scope)
+        s.start()
+        assert ("your health data" in s.browser.get("/pair").text) is says
+
+
+def test_the_resource_announces_every_scope(service):
+    r = service.browser().get("/.well-known/oauth-protected-resource/mcp").json()
+    assert (r["resource"], r["scopes_supported"]) == (service.resource, list(SCOPES))
+
+
+def health_call(service, token):
+    return call(service, token, "get_daily_health")
+
+
+def test_activity_only_connections_work_and_get_no_health(service, db):
+    db.execute("INSERT INTO health_settings (cs_user_id, enabled) VALUES (1, 1)")
+    db.execute("INSERT INTO health_daily (cs_user_id, calendar_date, sleep_s, resting_hr) VALUES (1, '2026-12-18', 26400, 49)")
+    s, tokens = connect_with(service, "activities:read")
+    for token in (tokens["access_token"], s.refresh(tokens["refresh_token"]).json()["access_token"]):
+        assert data(call(service, token))["activities"] == 24
+        assert "permission health:read" in refusal(health_call(service, token))
+    assert "2026-12-18" not in call(service, token).text
+
+
+def test_health_needs_the_scope_and_the_users_switch(service, db):
+    tokens = connect_with(service, " ".join(SCOPES))[1]
+    assert "turned off" in refusal(health_call(service, tokens["access_token"]))
+    db.execute("INSERT INTO health_settings (cs_user_id, enabled) VALUES (1, 1), (2, 1)")
+    answer = data(health_call(service, tokens["access_token"]))
+    assert answer["days"] == [] and "history_notice" not in answer  # that one is about FIT files
+    db.execute("UPDATE health_settings SET enabled = 0 WHERE cs_user_id = 1")
+    assert "turned off" in refusal(health_call(service, tokens["access_token"]))
+    assert data(call(service, tokens["access_token"]))["activities"] == 24
 
 
 # --- the browser
@@ -511,7 +566,7 @@ def test_user_not_on_the_list(service):
 def test_nothing_in_common_is_refused(service):
     s = SignIn(service)
     s.start()
-    s.type(service.phone.pair(scopes="health:read"))
+    s.type(service.phone.pair(scopes="health:read"))  # the client only asked for activities
     assert s.back()["error"] == "access_denied"
 
 
@@ -700,15 +755,16 @@ def test_answers_say_when_the_history_isnt_ready(service, state, says):
 
 
 def test_missing_scope(service):
-    tokens = SignIn(service).connect()
-    with service.db.transaction() as tx:
-        tx.change("UPDATE mcp_connections SET scopes = 'health:read'")
-    assert call(service, tokens["access_token"]).status_code == 403
+    tokens = SignIn(service, scope=" ".join(SCOPES)).connect()
+    for scopes in ("health:read", ""):
+        with service.db.transaction() as tx:
+            tx.change("UPDATE mcp_connections SET scopes = %s", [scopes])
+        assert "permission activities:read" in refusal(call(service, tokens["access_token"]))
 
 
 def test_a_tool_checks_its_own_scope(store):
     server = build_server(store)
-    access = ToolAccess(server, lambda: Caller(1, frozenset()))
+    access = ToolAccess(server, lambda: Caller(1, frozenset()), lambda user: False)
 
     @access.tool("activities:read")
     def another(user: int) -> dict:
@@ -721,7 +777,7 @@ def test_a_tool_checks_its_own_scope(store):
 
 def test_a_tool_without_a_scope_stops_the_start(store):
     server = build_server(store)
-    access = ToolAccess(server, lambda: Caller(1, frozenset()))
+    access = ToolAccess(server, lambda: Caller(1, frozenset()), lambda user: False)
     with pytest.raises(ValueError):
         access.tool("everything")
     with pytest.raises(RuntimeError, match="forgotten"):

@@ -561,7 +561,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 16;
+        $schema_version = 17;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',

@@ -27,10 +27,10 @@ from starlette.routing import Route
 
 from . import pages
 from .audit import FAILURE, REFUSED
-from .auth import LOCAL_HOSTS
+from .auth import HEALTH, LOCAL_HOSTS, SCOPES
 from .auth_db import AuthUnavailable
 from .limits import Network, RateLimiter, client_address
-from .oauth_store import SCOPES, AuthStore
+from .oauth_store import AuthStore
 
 log = logging.getLogger("connectstats_mcp.audit")
 
@@ -275,6 +275,10 @@ class OAuthService:
     def _over(self) -> Response:
         return self._forget(page(pages.message_page("This sign-in is over", "Go back to the application and connect again."), 400))
 
+    def _code_page(self, login: dict, secret: str, wrong: bool = False) -> Response:
+        return page(pages.code_page(login["client_name"], urlsplit(login["redirect_uri"]).hostname or "", self.csrf(secret),
+                                    HEALTH in login["scopes"].split(), wrong), 400 if wrong else 200)
+
     async def pair_page(self, request: Request) -> Response:
         if not self.within("polls", self.address(request), self.POLLS):
             return page(pages.message_page("Too many attempts", "Wait a minute, then connect again."), 429)
@@ -285,7 +289,7 @@ class OAuthService:
         if login is None or step == "ended":
             return self._over()
         if step == "open":
-            return page(pages.code_page(login["client_name"], urlsplit(login["redirect_uri"]).hostname or "", self.csrf(secret)))
+            return self._code_page(login, secret)
         if step == "wait":
             return page(pages.waiting_page(login["client_name"]), refresh=3)
         if step == "code" and code:
@@ -324,8 +328,7 @@ class OAuthService:
         if result == "wrong":
             login = await anyio.to_thread.run_sync(self.store.login, secret)
             if login is not None:
-                return page(pages.code_page(login["client_name"], urlsplit(login["redirect_uri"]).hostname or "",
-                                            self.csrf(secret), wrong=True), 400)
+                return self._code_page(login, secret, wrong=True)
         return self._over()
 
     # --- the client

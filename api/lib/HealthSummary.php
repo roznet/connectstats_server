@@ -32,6 +32,7 @@
  *
  * - key(): start_ts and calendar_date of a record, or NULL when it can't be keyed (no date or
  *   time): such a record is skipped.
+ * - derived(): the columns that need the records of two types (DERIVED_COLUMNS).
  * - daily(): the `health_daily` columns of one record's type. NULL means not measured: values
  *   outside RANGES, and Garmin's negative stress codes, become NULL.
  * - Keys are read trimmed: the spec's bodyComps examples have field names starting with a space.
@@ -80,8 +81,8 @@ class HealthSummary {
     ];
 
     /**
-     * Columns of `health_daily` filled by each type. The table is these plus cs_user_id,
-     * calendar_date and ts (DAILY_COLUMNS).
+     * Columns of `health_daily` filled by each type. The table is these plus DERIVED_COLUMNS,
+     * cs_user_id, calendar_date and ts (daily_columns()).
      */
     const TYPE_COLUMNS = [
         'dailies' => [
@@ -150,6 +151,16 @@ class HealthSummary {
         ],
     ];
 
+    /** Columns that need the records of several types: computed again when any of DERIVED_FROM arrives */
+    const DERIVED_COLUMNS = [
+        // Body Battery when the sleep ended
+        'bb_wake' => 'SMALLINT UNSIGNED',
+    ];
+    const DERIVED_FROM = [ 'sleeps', 'stressDetails' ];
+
+    /** Furthest a Body Battery sample may be from the end of the sleep. The curve has one every 3 minutes */
+    const WAKE_TOLERANCE_S = 900;
+
     const DAILY_KEYS = [
         'PRIMARY KEY (`cs_user_id`, `calendar_date`)',
         'INDEX `user_ts` (`cs_user_id`, `ts`)',
@@ -160,7 +171,8 @@ class HealthSummary {
      * "not enough data") becomes NULL.
      */
     const RANGES = [
-        'day_duration_s' => [ 0, 86400 ],
+        // Over 24 h on the day of a flight west: up to 26 h more, from one end of the time zones to the other
+        'day_duration_s' => [ 0, 180000 ],
         'steps' => [ 0, 300000 ],
         'distance_m' => [ 0, 1000000 ],
         'active_kcal' => [ 0, 20000 ],
@@ -190,6 +202,7 @@ class HealthSummary {
         'hrv_5min_high' => [ 1, 300 ],
         'bb_high' => [ 0, 100 ],
         'bb_low' => [ 0, 100 ],
+        'bb_wake' => [ 0, 100 ],
         'vo2max' => [ 10, 100 ],
         'vo2max_cycling' => [ 10, 100 ],
         'fitness_age' => [ 5, 120 ],
@@ -211,6 +224,7 @@ class HealthSummary {
         foreach( self::TYPE_COLUMNS as $defs ){
             $columns = array_merge( $columns, $defs );
         }
+        $columns = array_merge( $columns, self::DERIVED_COLUMNS );
         // changes only when a value does (ON UPDATE fires only on a real change)
         $columns['ts'] = 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP';
         return $columns;
@@ -416,6 +430,37 @@ class HealthSummary {
                 $values = [];
         }
         return self::in_range( array_merge( $columns, array_intersect_key( $values, $columns ) ) );
+    }
+
+    /**
+     * The DERIVED_COLUMNS, from the day's records of DERIVED_FROM (NULL when there is none).
+     *
+     * bb_wake: the Body Battery sample nearest to the end of the sleep. Both records are dated
+     * by the day of waking up. NULL when no sample is near: the curve stops before the end of the
+     * sleep until the watch has sent the rest, and its last value isn't the one at wake.
+     */
+    static function derived( ?array $sleep, ?array $stress ) : array {
+        $rv = array_fill_keys( array_keys( self::DERIVED_COLUMNS ), NULL );
+        if( $sleep === NULL || $stress === NULL ){
+            return $rv;
+        }
+        $end = self::sleep_end( self::normalized( $sleep )['sleepLevelsMap'] ?? NULL );
+        $stress = self::normalized( $stress );
+        $start = self::int( $stress['startTimeInSeconds'] ?? NULL );
+        $samples = $stress['timeOffsetBodyBatteryValues'] ?? NULL;
+        if( $end === NULL || $start === NULL || ! is_array( $samples ) ){
+            return $rv;
+        }
+        $nearest = self::WAKE_TOLERANCE_S + 1;
+        foreach( $samples as $offset => $v ){
+            $distance = is_numeric( $offset ) ? abs( $start + intval( $offset ) - $end ) : $nearest;
+            // codes and impossible values are not samples
+            if( $distance < $nearest && count( self::curve( [ $v ], self::RANGES['bb_wake'] ) ) ){
+                $nearest = $distance;
+                $rv['bb_wake'] = self::int( $v );
+            }
+        }
+        return $rv;
     }
 
     /** NULL for any value outside its column's range */

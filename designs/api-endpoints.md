@@ -108,7 +108,7 @@ Authorization: OAuth oauth_consumer_key="...", oauth_token="...",
 ```
 
 `mcp` says whether the app can offer *Connect Claude*. It's added to the answer, the other fields are unchanged:
-- `"status": "available"`: `scopes` are the permissions this user can choose, in this order (`health:read` will only be there with the user's health flag on, once a health tool exists), `connections` the number of connections that aren't ended.
+- `"status": "available"`: `scopes` are the permissions this user can choose, in this order (`health:read` only with the user's health flag on), `connections` the number of connections that aren't ended.
 - `{"status": "login_needed"}` alone: the user may, but this login is an OAuth 1.0 one. Offer a new login.
 - Absent: not available for this user, or the database failed. Show nothing, or what was last known. A user taken off the allow-list has no field but may still have connections, so **always call `mcp_logout` at logout**, whatever this says.
 

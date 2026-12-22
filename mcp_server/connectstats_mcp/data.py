@@ -7,8 +7,8 @@ Sources, as stored by the PHP server:
   phpFITFileAnalysis (km, km/h, enums as numbers) and carry no marker, except that `sport` is a
   number there. They are never returned: the user's account is converted first, with
   `reprocess_activity_metrics.php --fitsession` (designs/health-mcp.md).
-- `activity_metrics.hr_zones`: time in HR zones, from the file's `time_in_zone` message. Recent
-  watches write it there and not in the session.
+- `activity_metrics`: one row per session of the file. `hr_zones` is the time in HR zones, from the
+  file's `time_in_zone` message: recent watches write it there and not in the session.
 
 Every query is scoped by `cs_user_id`: a user can never read another user's rows.
 """
@@ -16,6 +16,7 @@ Every query is scoped by `cs_user_id`: a user can never read another user's rows
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -50,6 +51,23 @@ PACE_TYPES = ("RUN", "WALK", "HIK")
 # Fields of the Garmin summary never returned: credentials and identifiers of the account.
 PRIVATE_SUMMARY_KEYS = {"userAccessToken", "userId"}
 
+# Where someone was: only returned when asked for. FIT names end in _lat and _long, Garmin's
+# summary has startingLatitudeInDegree
+COORDINATE = re.compile(r"latitude|longitude|_lat$|_long$", re.IGNORECASE)
+
+# What each value of an activity is: measured, Garmin's own estimate, or computed by us
+MEASURED, ESTIMATE, COMPUTED = "measured", "garmin_estimate", "computed"
+ACTIVITY_SOURCES = {name: MEASURED for _, name, _ in SUMMARY_FIELDS} | {
+    "active_kcal": ESTIMATE, "avg_pace": MEASURED,
+    "aerobic_training_effect": ESTIMATE, "anaerobic_training_effect": ESTIMATE, "training_load": ESTIMATE,
+    "hr_source": COMPUTED,
+}
+
+# Values a device writes for "not set". The altitude is FIT's zero: it's stored with an offset of 500 m
+NO_ALTITUDE = -500
+ZERO_IS_NOT_SET = {"avg_heart_rate", "max_heart_rate", "min_heart_rate", "resting_heart_rate", "threshold_heart_rate",
+                   "threshold_power"}
+
 # Units of the FIT session fields, as in the FIT profile (what `fitjson` reports).
 FIT_SESSION_UNITS = {
     "total_distance": "m",
@@ -76,8 +94,6 @@ FIT_SESSION_UNITS = {
     "enhanced_avg_respiration_rate": "breaths/min", "enhanced_max_respiration_rate": "breaths/min",
     "enhanced_min_respiration_rate": "breaths/min",
     "avg_temperature": "°C", "max_temperature": "°C", "min_temperature": "°C",
-    "start_position_lat": "degrees", "start_position_long": "degrees",
-    "end_position_lat": "degrees", "end_position_long": "degrees",
     "total_training_effect": "Garmin aerobic training effect, 0-5",
     "total_anaerobic_training_effect": "Garmin anaerobic training effect, 0-5",
     "training_load_peak": "Garmin training load of the activity",
@@ -153,8 +169,17 @@ def iso_utc(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
-    """The compact form used in lists: Garmin summary values, renamed with their units."""
+def set_or_none(key: str, value: Any) -> Any:
+    """None for a value that means "not set" in a FIT field."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if key in ZERO_IS_NOT_SET and value == 0 or key.endswith("altitude") and value <= NO_ALTITUDE:
+            return None
+    return value
+
+
+def activity_brief(a: Activity, has_fit_session: bool, metrics: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The compact form used in lists: Garmin summary values, renamed with their units, and the
+    main ones of the FIT file (`metrics`: its rows of `activity_metrics`). A value that is missing is left out."""
     s = a.summary
     out: dict[str, Any] = {
         "activity_id": a.activity_id,
@@ -166,13 +191,15 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
         out["name"] = clean_text(str(s["activityName"]))
     for key, name, scale in SUMMARY_FIELDS:
         value = s.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and not (name.endswith("_hr_bpm") and value == 0):
             out[name] = _round(value, scale)
     pace = format_pace(s.get("averagePaceInMinutesPerKilometer"))
     if pace and "distance_km" in out and has_pace(a.activity_type):
         out["avg_pace"] = pace
     if s.get("deviceName") and s["deviceName"] != "unknown":
         out["device"] = clean_text(str(s["deviceName"]))
+    for name, value in metrics_view(a, metrics or []).items():
+        out.setdefault(name, value)  # Garmin's device name is the readable one
     # Garmin also sends manual: true (and device "unknown") for activities a watch recorded. One
     # that came with a file wasn't typed in by hand.
     if s.get("manual") and a.file_id is None:
@@ -183,6 +210,53 @@ def activity_brief(a: Activity, has_fit_session: bool) -> dict[str, Any]:
         out["multisport_parent_id"] = a.parent_activity_id
     out["has_fit_session"] = has_fit_session
     return out
+
+
+def metrics_view(a: Activity, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the FIT file says about an activity, from its rows of `activity_metrics`.
+
+    A multisport file has a row per session and one activity per leg, plus the parent: the
+    session of a leg is the one that starts with it, and the parent has no values of its own."""
+    if not rows:
+        return {}
+    out: dict[str, Any] = {}
+    # Of the file, the same in every row. A product fitjson has no name for is a number: no use
+    device = str(rows[0].get("device") or "")
+    if device and not device.isdigit():
+        out["device"] = clean_text(device)
+    if sensors := sensor_names(rows[0].get("sensors")):
+        out["sensors"] = sensors
+    if len(rows) > 1:
+        rows = [] if a.is_multisport_parent else [r for r in rows if r.get("start_time") is not None
+                                                  and abs(int(r["start_time"]) - a.start_ts) <= SAME_START_S]
+    if len(rows) != 1:
+        return out
+    row = rows[0]
+    if row.get("hr_source"):
+        out["hr_source"] = clean_text(str(row["hr_source"]))
+    for column, name in (("aerobic_te", "aerobic_training_effect"), ("anaerobic_te", "anaerobic_training_effect"),
+                         ("training_load", "training_load")):
+        if row.get(column) is not None:
+            out[name] = float(row[column])
+    return out
+
+
+def sensor_names(raw: str | None) -> list[str]:
+    """`activity_metrics.sensors` ([{type, manufacturer, product}]) as short texts. A sensor paired
+    over both ANT+ and Bluetooth comes twice in the file."""
+    try:
+        sensors = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
+    names = [" ".join(str(s[k]) for k in ("type", "manufacturer", "product") if s.get(k) is not None)
+             for s in sensors if isinstance(s, dict)] if isinstance(sensors, list) else []
+    return [clean_text(n) for n in dict.fromkeys(names) if n]
+
+
+def sources_of(rows: Iterable[dict[str, Any]], sources: dict[str, str]) -> dict[str, str]:
+    """The part of `sources` about fields that are in the answer."""
+    present = {k for row in rows for k in row}
+    return {k: v for k, v in sources.items() if k in present}
 
 
 def clean_text(value: str) -> str:
@@ -218,15 +292,15 @@ def is_fitjson_session(raw: Any) -> bool:
 
 
 def fit_session_view(raw: dict[str, Any]) -> dict[str, Any]:
-    """A `fitjson` session without its bookkeeping fields, with times as ISO UTC. Values
-    are as in the file: a list (time_in_hr_zone...) is one field with several values.
+    """A `fitjson` session without its bookkeeping fields and coordinates, with times as ISO UTC.
+    Values are as in the file, None when not set: a list (time_in_hr_zone...) is one field with several values.
 
     The end is computed, start plus elapsed time: the session's `timestamp` should be the end,
     but some watches write the start there.
     """
     out: dict[str, Any] = {}
     for k, v in raw.items():
-        if k in FIT_SESSION_SKIP or k == "timestamp":
+        if k in FIT_SESSION_SKIP or k == "timestamp" or COORDINATE.search(k):
             continue
         if k == "start_time" and isinstance(v, (int, float)):
             out["start_time_utc"] = iso_utc(int(v))
@@ -234,7 +308,7 @@ def fit_session_view(raw: dict[str, Any]) -> dict[str, Any]:
             if isinstance(elapsed, (int, float)):
                 out["end_time_utc"] = iso_utc(round(v + elapsed))
         else:
-            out[k] = v
+            out[k] = set_or_none(k, v)
     return clean(out)
 
 
@@ -242,11 +316,12 @@ def hr_zones_view(raw: Any) -> dict[str, Any] | None:
     """`activity_metrics.hr_zones` ({calc, bounds, seconds, ...}) as one entry per zone with its
     bpm range. `bounds` are upper limits; the last zone has none when there is one more time than
     bounds. Zones aren't numbered: whether the first is "zone 1" or below it depends on the watch.
+    The settings (maximum, resting and threshold HR) are the watch's for this sport on that day.
     """
     if not isinstance(raw, dict) or not isinstance(raw.get("seconds"), list) or not raw["seconds"]:
         return None
     seconds, bounds = raw["seconds"], raw.get("bounds")
-    out = {k: v for k, v in raw.items() if k not in ("seconds", "bounds") and v is not None}
+    out = {k: set_or_none(k, v) for k, v in raw.items() if k not in ("seconds", "bounds") and v is not None}
     if isinstance(bounds, list) and len(seconds) - len(bounds) in (0, 1):
         zones = []
         for i, s in enumerate(seconds):
@@ -257,6 +332,11 @@ def hr_zones_view(raw: Any) -> dict[str, Any] | None:
     else:  # no way to tell which range each time belongs to: give both as stored
         out["seconds"], out["bounds"] = seconds, bounds
     return clean(out)
+
+
+# A leg of a multisport activity and its session in the file start together. Not more: a transition
+# can be over in half a minute
+SAME_START_S = 5
 
 
 class ActivityStore:
@@ -376,6 +456,19 @@ class ActivityStore:
             return None
         return raw if is_fitjson_session(raw) else None
 
+    def metrics(self, cs_user_id: int, file_ids: Iterable[int | None]) -> dict[int, list[dict[str, Any]]]:
+        """The rows of `activity_metrics` of these files, by file, one per session of the file."""
+        ids = sorted({int(f) for f in file_ids if f is not None})
+        out: dict[int, list[dict[str, Any]]] = {}
+        if ids:
+            marks = ", ".join(["%s"] * len(ids))
+            for row in self.db.query(
+                    "SELECT file_id, session_index, start_time, device, hr_source, sensors, aerobic_te, anaerobic_te, training_load "
+                    f"FROM activity_metrics WHERE file_id IN ({marks}) AND cs_user_id = %s ORDER BY file_id, session_index",
+                    [*ids, cs_user_id]):
+                out.setdefault(int(row["file_id"]), []).append(row)
+        return out
+
     def hr_zones(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:
         """Time in HR zones of the file's first session, the one `fit_session` returns."""
         if file_id is None:
@@ -388,5 +481,21 @@ class ActivityStore:
             return None
 
 
-def public_summary(summary: dict[str, Any]) -> dict[str, Any]:
-    return clean({k: v for k, v in summary.items() if k not in PRIVATE_SUMMARY_KEYS})
+def public_summary(summary: dict[str, Any], location: bool) -> dict[str, Any]:
+    """Garmin's summary as received, without the account's identifiers, nor coordinates unless `location`."""
+    return clean({k: v for k, v in summary.items()
+                  if k not in PRIVATE_SUMMARY_KEYS and (location or not COORDINATE.search(k))})
+
+
+def location_view(summary: dict[str, Any], fit: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Where the activity started and ended, in degrees. None when it wasn't recorded."""
+    def point(source: dict[str, Any], lat: str, lng: str) -> list[float] | None:
+        p = [source.get(lat), source.get(lng)]
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p) and p != [0, 0]
+        return p if ok else None
+
+    fit = fit or {}
+    start = (point(fit, "start_position_lat", "start_position_long")
+             or point(summary, "startingLatitudeInDegree", "startingLongitudeInDegree"))
+    end = point(fit, "end_position_lat", "end_position_long")
+    return {"start_lat_lng_deg": start, "end_lat_lng_deg": end} if start or end else None
