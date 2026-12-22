@@ -343,15 +343,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 
 - Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
 - **Auth and security: [mcp-auth](mcp-auth.md)** (built on the local stack, issue #55). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude (Antigravity later), permissions per connection (`activities:read`, `health:read`). The user pairs with a code shown in the ConnectStats app and allows the connection there: no app, no access. Garmin isn't involved
-- **Tools** (read only):
-  - `list_activities(range, sport)`
-  - `get_activity(id)`: session, laps, splits, zones, sensors
-  - `get_activity_streams(id, fields, resolution)`
-  - `get_strength_sets(id)`
-  - `get_daily_summary(range)`
-  - `get_sleep(range)`
-  - `get_hrv(range)`
-  - `get_trends(metric, range)`
+- **Tools** (read only): [mcp-tools](mcp-tools.md), which replaces the list that was here (2026-12-22)
 - Responses say where each number comes from (Garmin field vs computed) and keep Garmin's sleep descriptors
 
 ### App
@@ -416,7 +408,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 
 **Decisions to settle early**
 - [ ] MCP service: Python in the same compose stack (recommended) or separate
-- [ ] How the MCP service reads FIT files: the S3 cache directly, or a small PHP endpoint
+- [x] How the MCP service reads FIT files: an internal reader service, so it never holds the S3 keys ([mcp-tools](mcp-tools.md), 2026-12-22)
 - [x] Opt-in per user, with a flag in `health_settings` (2026-12-20)
 - [x] `health_daily` columns: in "Health ingestion" (2026-12-20)
 - [ ] Who computes the HRV and resting HR baselines: the server is proposed, see "App"
@@ -442,3 +434,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-22: **Decision: MCP sign-in (issue #5) comes before the health, trends and laps tools**, and users connect by pairing with the ConnectStats app instead of a Garmin login (Garmin's client takes one redirect address). SSH leaves containers behind and needs a new session after each build. [mcp-auth](mcp-auth.md) rewritten.
 - 2026-12-22: MCP sign-in built on the local stack (issue #55): OAuth service in `mcp_server/`, pairing in PHP, access ending with every sign-out. Not deployed.
 - 2026-12-22: Server half of the app's *Connect Claude* built on the local stack (issue #57): endpoints, logout call, pushes, conversion of the history at the first connection. Not deployed.
+- 2026-12-22: Next MCP tools designed and checked against real data ([mcp-tools](mcp-tools.md)). Laps, splits and sets go into `get_activity`; FIT files are read on demand, not copied into the database.
