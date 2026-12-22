@@ -120,7 +120,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (370 tests)
+### `full` — End-to-End Integration (372 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database

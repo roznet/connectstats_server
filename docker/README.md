@@ -61,6 +61,7 @@ On the droplet, from main: `git pull --ff-only && git rev-parse HEAD > REVISION 
 - `app` and `worker` restart on every deploy, because the code is baked into the image (a few seconds).
 - `db` keeps running, because its base image is pinned by digest (`docker/mysql/Dockerfile`). With a floating `mysql:8.4` tag, every build looked the tag up again on Docker Hub, so a new patch release rebuilt the image and the deploy restarted (and upgraded) the database.
 - Garmin pushes that arrive while the database is unreachable get a 503 and are retried by Garmin.
+- A change to `docker/caddy/Caddyfile` needs `docker compose up -d --no-deps --force-recreate caddy` as well (a few seconds without TLS). It's a single-file mount, so `git pull` replaces the file and the running container keeps the old one: a `caddy reload` isn't enough.
 
 If `up -d` reports that it is recreating `db` when you didn't mean to change it, stop and find out why. To update MySQL, bump the pin in a deploy of its own, at a quiet time.
 

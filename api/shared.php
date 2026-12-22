@@ -403,7 +403,7 @@ class Paging {
     /**
      *  For a user's request: the SQL condition restricting rows to that user, as
      *  ` AND <column> = <cs_user_id>`. Empty for the system token, which may read anything.
-     *  A user whose token has no cs_user_id gets `= 0`, which matches nothing.
+     *  Rows are never stored with cs_user_id 0: one without a known user has NULL.
      */
     function owner_condition( $column ){
         if( $this->token_id == Paging::SYSTEM_TOKEN ){
@@ -857,10 +857,7 @@ class GarminProcess {
                     $cs_user_id = $this->sql->insert_id();
                 }
             }else{
-                # If failed, still registeer token/secret as it may be valid later (race condition in creation once in a while)
-                if( !$existing && !$this->sql->insert_or_update( 'tokens', $values ) ){
-                    $this->status->error( sprintf( 'failed to get save data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
-                }
+                # Garmin answered without a userId: nothing is stored, the app has to log in again
                 $this->status->error( "missing userId in response $user" );
                 $this->status->record( $this->sql, $for_record );
                 # If we didn't get a user id from garmin, just die as unauthorized
@@ -871,8 +868,9 @@ class GarminProcess {
             $values['cs_user_id'] = $cs_user_id;
         }else{
             $this->status->error( sprintf( 'failed to get url data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
-            // Garmin can't be reached: a login we have is answered only to who already knows its secret
-            if( $existing && ( (string)$existing['userAccessTokenSecret'] === '' || ! hash_equals( $existing['userAccessTokenSecret'], $userAccessTokenSecret ) ) ){
+            // Garmin can't be reached: a login we have is answered only to who already knows its secret,
+            // and a new one is stored only once Garmin confirmed it
+            if( !$existing || (string)$existing['userAccessTokenSecret'] === '' || ! hash_equals( $existing['userAccessTokenSecret'], $userAccessTokenSecret ) ){
                 $this->status->record( $this->sql, $for_record );
                 header('HTTP/1.1 401 Unauthorized error');
                 die;
@@ -2612,19 +2610,23 @@ class GarminProcess {
                     $token_id = $userInfo['token_id'];
             
                     if( ! isset( $userInfo['cs_user_id'] ) ){
-                        // Check if use exists
+                        // Link the login to its user, created if new
                         $userId = $this->sql->escape( $row['userId'] );
-                        $prev = $this->sql->query_first_row( "SELECT userId FROM users WHERE userId = '$userId'" );
-                        if( ! $prev ){
+                        $prev = $this->sql->query_first_row( "SELECT cs_user_id FROM users WHERE userId = '$userId'" );
+                        if( $prev ){
+                            $cs_user_id = $prev['cs_user_id'];
+                        }else{
                             $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) );
                             $cs_user_id = $this->sql->insert_id();
-                            $this->sql->execute_query( "UPDATE tokens SET cs_user_id = $cs_user_id, userId = '$userId' WHERE token_id = $token_id" );
                         }
+                        $this->sql->execute_query( "UPDATE tokens SET cs_user_id = $cs_user_id, userId = '$userId' WHERE token_id = $token_id" );
                     }else{
                         $cs_user_id = $userInfo['cs_user_id'];
                     }
 
-                    array_push( $to_set, sprintf( 'cs_user_id = %d', $cs_user_id ) );
+                    if( $cs_user_id ){
+                        array_push( $to_set, sprintf( 'cs_user_id = %d', $cs_user_id ) );
+                    }
                 }
             }
 

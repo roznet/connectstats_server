@@ -213,7 +213,9 @@ Claude signs in to the MCP service with its own OAuth 2.1 tokens, after the user
 - **Nonce and timestamp**: part of the signature
 - **Per-user secrets**: Compromise of one user doesn't affect others
 - **A login without a secret is refused**: signed out, or an OAuth 2.0 one
-- **`user_register` changes a login only when Garmin confirms** the token and secret; secrets aren't written to `error_users`
+- **`user_register` changes a login only when Garmin confirms** the token and secret, and stores a new one only then; secrets aren't written to `error_users`
+- **A login without a user is refused**, and a row whose user isn't known has `cs_user_id` NULL, never 0
+- **Access logs hold paths only**: no query strings, headers or webhook keys (`docker/caddy/Caddyfile`, `docker/apache/connectstats.conf`)
 - **User isolation**: user requests are filtered by `cs_user_id`, including `file_id` / `summary_id` lookups (`Paging::owner_condition()`)
 
 ### Recommendations for Enhancement

@@ -233,6 +233,12 @@ class Auth {
             $this->auth_failed('signature verification failed');
         }
 
+        // A login always belongs to a user
+        $owner = $this->sql->query_first_row(sprintf('SELECT cs_user_id FROM tokens WHERE token_id = %d', intval($token_id)));
+        if (!$owner || intval($owner['cs_user_id']) <= 0) {
+            $this->auth_failed('token has no confirmed user');
+        }
+
         return true;
     }
 
