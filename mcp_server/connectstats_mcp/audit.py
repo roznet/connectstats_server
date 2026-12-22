@@ -75,10 +75,11 @@ class FileLog(TimedRotatingFileHandler):
     def __init__(self, folder: str):
         super().__init__(os.path.join(folder, "mcp.log"), when="midnight", utc=True, backupCount=KEEP_DAYS, encoding="utf-8")
         formatter = logging.Formatter(FORMAT)
+        # UTC, and FORMAT starts with the time: check_status.sh compares the start of each line with `date -u`
         formatter.converter = time.gmtime
         self.setFormatter(formatter)
         for old in self.getFilesToDelete():
-            os.remove(old)
+            Path(old).unlink(missing_ok=True)  # another container may be starting too
 
     def getFilesToDelete(self) -> list[str]:
         oldest = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).strftime("mcp.log.%Y-%m-%d")
