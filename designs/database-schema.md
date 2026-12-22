@@ -436,6 +436,7 @@ Connections of AI clients to a user's data (schema v15; design in [mcp-auth](mcp
 | `mcp_logins` | sign-in in a browser | `login_id`, `browser_hash` (cookie), `step` (open, typed, done, failed), `client_id`, `client_name`, `browser`, `redirect_uri`, `oauth_state`, `code_challenge`, `scopes`, `wrong_codes`, `created_at`, `expires_at` |
 | `mcp_connections` | user, client and approval | `connection_id`, `cs_user_id`, `pairing_id`, `client_id`, `client_name`, `browser`, `scopes`, `created_at`, `last_used_at`, `expires_at`, `revoked_at`, `revoked_why` (user, logout, deregistered, refresh_refused, dormant, inactive, admin, code_reused, refresh_reused) |
 | `mcp_tokens` | authorization code, access or refresh token | `token_hash`, `kind`, `connection_id`, `login_id` (codes), `scopes`, `resource`, `created_at`, `expires_at`, `used_at` |
+| `mcp_history` (v16) | user who connected once | `cs_user_id`, `history_state` (running, done, failed), `next_file_id` (files from this one up were tried), `attempts` (of the next file), `started_at`, `updated_at`, `finished_at`. Written by PHP only (`api/lib/McpHistory.php`) |
 
 Keys: unique `code_hash`, `browser_hash`, `pairing_id` (one connection per pairing) and `token_hash`; indexes on `cs_user_id`, `login_id`, `connection_id`, `expires_at` and (`kind`, `expires_at`). `mcp_pair.php --cleanup` (daily) deletes codes, sign-ins and access tokens a day after they expire, and connections with all their tokens 90 days after they ended.
 

@@ -68,7 +68,7 @@ function cleanup(){
     $ids = implode( ',', [ A, B, C, GONE ] );
     $x( "DELETE FROM mcp_tokens WHERE connection_id IN (SELECT connection_id FROM mcp_connections WHERE cs_user_id IN ($ids))" );
     $x( "DELETE FROM mcp_logins WHERE login_id >= 990000000" );
-    foreach( [ 'mcp_connections', 'mcp_pairings', 'tokens', 'users' ] as $table ){
+    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'health_settings', 'users_usage', 'tokens', 'users' ] as $table ){
         $x( "DELETE FROM `$table` WHERE cs_user_id IN ($ids)" );
     }
     $x( "DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-test-%'" );
@@ -133,6 +133,27 @@ check( $mcp->start( A, [] ) === false && $mcp->start( A, [ 'health:read' ] ) ===
        && $mcp->last_error == 'bad_scopes', 'permissions we do not have' );
 check( $one( 'SELECT COUNT(*) FROM mcp_pairings WHERE cs_user_id IN (' . A . ',' . C . ')' ) == 0, 'no code was created by any of these' );
 
+// --- health, once a tool needs it
+
+/** McpPairing when health:read can be asked for */
+class WithHealth extends McpPairing {
+    const SCOPES = [ 'activities:read', 'health:read' ];
+}
+$h = new WithHealth( $sql, [ 'mcp_allowed_users' => [ A, B ] ] );
+$both = [ 'activities:read', 'health:read' ];
+check( $mcp->available_scopes( A ) == SCOPES, 'today: activities only' );
+check( $h->available_scopes( A ) == SCOPES && ! $h->start( A, $both, $t['a1'] ) && $h->last_error == 'bad_scopes', 'health needs the user\'s flag' );
+$x( sprintf( "INSERT INTO health_settings (cs_user_id, userId, enabled) VALUES (%d, 'mcp-test-a', 0), (%d, 'mcp-test-b', 1)", A, B ) );
+check( $h->available_scopes( A ) == SCOPES && ! $h->start( A, $both, $t['a1'] ), 'turned off is not on, and another user\'s does not count' );
+$x( 'UPDATE health_settings SET enabled = 1 WHERE cs_user_id = ' . A );
+$both_code = $h->start( A, $both, $t['a1'] );
+check( $h->available_scopes( A ) == $both && $both_code && $h->state( $both_code['pairing_id'], A, $t['a1'] )['scopes'] == $both, 'on: it can be chosen' );
+$x( 'RENAME TABLE health_settings TO health_settings_gone' );
+$r = [ $h->available_scopes( A ), $h->start( A, $both, $t['a1'] ), $h->last_error ];
+$x( 'RENAME TABLE health_settings_gone TO health_settings' );
+check( $r === [ false, false, 'database' ], 'the flag can not be read: no code', $r );
+$x( 'UPDATE mcp_pairings SET pairing_state = \'refused\' WHERE cs_user_id = ' . A );
+
 // --- the code
 
 fwrite( STDOUT, "The code\n" );
@@ -147,8 +168,12 @@ for( $i = 0; $i < 2000; $i++ ){
 }
 check( count( $codes ) == 2000, 'codes differ' );
 $other = $mcp->start( B, SCOPES, $t['b'] );
+$first_current = $mcp->current( A, $t['a1'] );
 $second = $mcp->start( A, SCOPES, $t['a2'] );
 check( state( $one_code ) == 'refused' && state( $second ) == 'waiting' && state( $other ) == 'waiting', 'a new code cancels the previous one of that user only' );
+
+check( $first_current == $one_code['pairing_id'] && $mcp->current( A, $t['a1'] ) === NULL && $mcp->current( A, $t['a2'] ) == $second['pairing_id']
+       && $mcp->current( B, $t['a2'] ) === NULL, 'the one in progress, for the login that started it' );
 
 // --- allow
 
@@ -183,10 +208,30 @@ $a = connection( A );
 $b = connection( B );
 $list = $mcp->connections( A );
 check( count( $list ) == 1 && $list[0]['connection_id'] == $a && ! array_diff( array_keys( $list[0] ),
-       [ 'connection_id', 'cs_user_id', 'client_name', 'browser', 'scopes', 'created_at', 'last_used_at', 'expires_at' ] ), 'a user lists their own', $list );
+       [ 'connection_id', 'cs_user_id', 'client_name', 'browser', 'scopes', 'created_at', 'last_used_at', 'expires_at', 'paused' ] ), 'a user lists their own', $list );
 check( ! $mcp->revoke( $b, A, 'user' ) && $mcp->last_error == 'not_found' && why( $b ) === NULL, 'and can not end another user\'s' );
 check( $mcp->revoke( $a, A, 'user' ) && why( $a ) == 'user' && count( $mcp->connections( A ) ) == 0 && ! $mcp->revoke( $a, A, 'user' ), 'but their own, once' );
 $a = connection( A );
+$paused = function() use ( $mcp, $a ){ return array_column( $mcp->connections( A ), 'paused', 'connection_id' )[$a]; };
+$r = [ $paused() ];
+$x( sprintf( 'INSERT INTO users_usage (cs_user_id, days, last_ts) VALUES (%d, 1, NOW() - INTERVAL 89 DAY)', A ) );
+$r[] = $paused();
+$x( sprintf( 'UPDATE users_usage SET last_ts = NOW() - INTERVAL 91 DAY WHERE cs_user_id = %d', A ) );
+$r[] = $paused();
+check( $r == [ 1, 0, 1 ], 'paused when the app was never used, or not for 90 days', $r );
+
+// A logout told an hour late: what was paired since stays
+$late = connection( A );
+$from_old_code = connection( A );
+$old_code = $mcp->start( A, SCOPES, $t['a1'] );
+$x( "UPDATE mcp_connections SET created_at = created_at - 7200 WHERE connection_id = $late" );
+$x( "UPDATE mcp_pairings SET created_at = created_at - 3700, pairing_state = 'used' WHERE pairing_id = {$old_code['pairing_id']}" );
+$x( "UPDATE mcp_connections SET created_at = created_at - 3500, pairing_id = {$old_code['pairing_id']} WHERE connection_id = $from_old_code" );
+$new_code = $mcp->start( A, SCOPES, $t['a1'] );
+$ok = $mcp->revoke_users( [ A ], 'logout', 3600 );
+check( $ok && $mcp->revoked == 2 && why( $late ) == 'logout' && why( $from_old_code ) == 'logout', 'a late logout ends what was paired before it, by the code\'s time' );
+check( why( $a ) === NULL && state( $new_code ) == 'waiting' && why( $b ) === NULL, 'and leaves what was paired since' );
+check( $mcp->revoke_users( [ A ], 'logout', 999999999999999999 ) && $mcp->revoked == 0 && why( $a ) === NULL, 'an absurd delay ends nothing, without an error' );
 $waiting = $mcp->start( A, SCOPES, $t['a1'] );
 check( $mcp->revoke_users( [ A ], 'admin' ) && $mcp->revoked == 1 && why( $a ) == 'admin' && state( $waiting ) == 'refused' && why( $b ) === NULL, 'ending a user ends codes in progress too, and only theirs' );
 check( $mcp->revoke_users( [], 'admin' ) && $mcp->revoke_users( [ 0, -1, 'x' ], 'admin' ) && $mcp->revoked == 0 && why( $b ) === NULL, 'no user: nobody\'s' );

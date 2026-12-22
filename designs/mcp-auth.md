@@ -1,6 +1,6 @@
 # MCP Authentication and Security
 
-> The service, its tables and `mcp_pair.php` are built, on the local stack only (issue #55): nothing is public, and the app has no screen yet. What was built and where it departs from this design: "As built" below. Design of issue #5. How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. **Changed 2026-12-22: users connect by pairing with the ConnectStats app, not by a Garmin login.**
+> The service, its tables and `mcp_pair.php` are built (issue #55), and the app's endpoints with their pushes (issue #57), on the local stack only: nothing is public, and the app has no screen yet. What was built and where it departs from this design: "As built" below. Design of issue #5. How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. **Changed 2026-12-22: users connect by pairing with the ConnectStats app, not by a Garmin login.**
 
 The data is health and location data, and the address is public. Rule for every choice here: **closed by default, and the smallest thing that works for the clients we chose**. Anything broader has to be argued for.
 
@@ -94,7 +94,7 @@ The waiting page reloads itself with a `Refresh` header, so it needs no script. 
 
 ### App endpoints (PHP, under `api/connectstats/`)
 
-Start, state of my pairing, allow or refuse, list my connections, disconnect one.
+Start, state of my pairing, allow or refuse, list my connections, disconnect one, log out. Contract, statuses and samples: [api-endpoints](api-endpoints.md), "Connect Claude".
 
 - Authenticated as the app's other calls, `token_id` included, but **only with a `server_token`** (the OAuth 2.0 app login), which the server stores only as a hash. An older login gets an answer that tells the app to offer a new login, which health data needs anyway.
 - Changes are POST only. The code appears only in the answer to Start: never in a URL, a log or an `error_*` table.
@@ -140,7 +140,8 @@ A connection only answers while the app is in use: after **90 days** without a c
 ### Revoked
 
 - When the user disconnects it in the app, logs out of the app, or is deregistered at Garmin; when the account is cleaned up; or by the command above.
-- **One PHP function revokes a user's connections**, called wherever the app's credentials are removed or the account is cleaned up, in the same step: `disconnect_user()` (logout), `GarminOAuth2::remove_user()` (deregistration, and a refresh Garmin refuses for good), `cleanup_inactive_users.php`, `deregister_dormant_users.php`. When building, search for every place that clears `server_token_hash`: a missed one leaves access open. If revoking fails on a deregistration, the webhook answers 503 so that Garmin sends it again.
+- **One PHP function revokes a user's connections**, called wherever the app's credentials are removed or the account is cleaned up, in the same step: `disconnect_user()` (`user_disconnect`, leaving Garmin), `GarminOAuth2::remove_user()` (deregistration, and a refresh Garmin refuses for good), `cleanup_inactive_users.php`, `deregister_dormant_users.php`. When building, search for every place that clears `server_token_hash`: a missed one leaves access open. If revoking fails on a deregistration, the webhook answers 503 so that Garmin sends it again.
+- **The app's logout has its own call**, `mcp_logout`: it ends the connections and nothing else. Not `user_disconnect`, which also deletes the user's consent at Garmin: a user who logs out may come back, and their activities must keep arriving meanwhile ([oauth2-migration](oauth2-migration.md)).
 - Logging out and in to grant a permission therefore means pairing again. Accepted: it takes a minute, and keeping access for someone who logged out would be worse. The app offers *Connect Claude* after the health login, not before.
 - **Every new connection sends a push** to all the user's devices, which opens the list with its Disconnect button. The list shows client, permissions, created and last used.
 
@@ -152,10 +153,11 @@ A connection only answers while the app is in use: after **90 days** without a c
 | `mcp_logins` | Sign-ins in progress: `state`, client, redirect, PKCE, scopes, browser binding, wrong codes, expiry |
 | `mcp_connections` | `cs_user_id`, client, scopes, created, last used, expires, revoked and why |
 | `mcp_tokens` | Hash, kind (code, access, refresh), connection, scopes, resource, expiry, used |
+| `mcp_history` | Per user: are the older FIT files converted (running, done, failed), and how far (issue #57) |
 
 All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily script in the worker's crontab (to run once by hand after the deploy that adds it) deletes pairings and sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
 
-Two MySQL users: the current one only reads the tables the tools need: `activities`, `fitsession` and `activity_metrics` today, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes these four tables, reads `cs_user_id` and `last_ts` in `users_usage`, and nothing else. Each request uses both, one after the other: the second checks the token, the allow-list and the pause, and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. If either fails, the call ends with an error: never an answer that reads like "no data", and never data without the check. Neither sees `tokens` or `garmin_oauth2`.
+Two MySQL users: the current one only reads the tables the tools need: `activities`, `fitsession` and `activity_metrics` today, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes the first four tables, reads `cs_user_id` and `last_ts` in `users_usage` and `cs_user_id` and `history_state` in `mcp_history`, and nothing else. Each request uses both, one after the other: the second checks the token, the allow-list and the pause, and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. If either fails, the call ends with an error: never an answer that reads like "no data", and never data without the check. Neither sees `tokens` or `garmin_oauth2`.
 
 ## Protecting the service
 
@@ -201,7 +203,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - After the code is typed the page answers directly and reloads with `Refresh`; it doesn't redirect, as `form-action 'self'` also applies to where a form's answer redirects.
 - With `Referrer-Policy: no-referrer` browsers send `Origin: null` for our own form. So `Origin` only refuses what is certainly foreign, and the cookie with the CSRF token decides.
 - Signing out and ending MCP access are **one transaction** (`McpPairing::sign_out()`): both or neither. When it fails, a deregistration answers 503 (it was 500, also for a push without an identifier: Garmin sends that one again for nothing, better than losing a deregistration we failed to read) and `user_disconnect` answers 503 with nothing changed.
-- A logout (`user_disconnect`) ends all the user's connections, even when they are still signed in on another device: they asked to leave, and a connection doesn't belong to one login. Pairing again takes a minute.
+- A logout (`mcp_logout`, `user_disconnect`) ends all the user's connections, even when they are still signed in on another device: they asked to leave, and a connection doesn't belong to one login. Pairing again takes a minute.
 - A deregistration naming one OAuth 1.0 token leaves the connections as long as the user has another login. They end when it was the last one, or when we don't know the token. The user's logins are locked while it looks, so that the last two going at once don't each count on the other.
 - A user on `config.php`'s list but not on the service's gets the same page as anyone, then `access_denied`.
 - Lifetimes are in `oauth_store.py` and `McpPairing.php`, limits in `OAuthService`. The limits are in memory, one table each, so filling one doesn't close the others: a restart forgets them.
@@ -209,16 +211,41 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - Each MySQL user has 10 connections and the service uses at most 8: more requests wait up to 10 seconds, then get an error.
 
 **Known limits**
-- **Logging out in the app doesn't end access yet**: the app doesn't call `user_disconnect`, it only clears the phone ([authentication](authentication.md)). The app part (issue #57) must call the server at logout. Until then `mcp_pair.php --revoke-user`, and the 90 days without the app, are what end it.
+- **Logging out ends access only in app versions that call `mcp_logout`** (the app part of issue #57). An older version only clears the phone, but can't have paired either: its user has a connection only through another device or the command line. Then `mcp_pair.php --revoke-user`, the app's list on another device, and the 90 days without the app end it.
 - 100 wrong codes in 10 minutes, from anywhere, stop everyone's pairing for up to 10 minutes. Someone could do that on purpose: it blocks new connections, not those that exist.
 - 200 valid sign-in requests in 10 minutes, from anywhere, do the same.
-- Pairing the same client again doesn't end its earlier connection, as it may be another computer. `mcp_pair.php` says how many there are; the app's list (issue #57) should make old ones easy to end, above all after a refused refresh.
+- Pairing the same client again doesn't end its earlier connection, as it may be another computer. `mcp_pair.php` says how many there are, and the app's list gives created and last used, to find the old ones, above all after a refused refresh.
 - A client that sends its authorization code twice, even as a retry, loses the connection and has to pair again: strict, as designed.
 - The service still shares the default Docker network. The network, Caddy, alerts and deploy are issue #56. **Needed there before it is public**: body and header timeouts and connections per address in Caddy (the service gives up on a slow form after 5 seconds, but 60 idle connections still fill it), parallel calls and answer size per user, and `CS_MCP_TRUSTED_PROXIES` set to Caddy's address alone.
 
 **Settings of the service**: at the top of `docker-compose.mcp.yml`. OAuth is chosen by the presence of `CS_MCP_AUTH_DB_PASSWORD`, and refused together with `CS_MCP_TOKENS`. `CS_MCP_TRUSTED_PROXIES` must hold Caddy's address once it's in front, or every caller shares one address and its limits.
 
-**When it is deployed**: schema v15 only adds four empty tables; `create_db_user.sh` again once they exist; the `mcp_cleanup` line in the deployment's own crontab, after running it once by hand.
+**When it is deployed**: schema v15 only adds four empty tables, v16 a fifth; `create_db_user.sh` again once they exist, **before the service's new version starts** (without the grant on `mcp_history` every call fails); the `mcp_cleanup` line in the deployment's own crontab, after running it once by hand.
+
+## As built: the app's side (issue #57, server half)
+
+| Part | Where |
+|---|---|
+| Endpoints, and what they share | `api/connectstats/mcp_{start,state,answer,connections,disconnect,logout}.php`, `api/lib/McpEndpoint.php` |
+| Is it available: field `mcp` of `validateuser` | `GarminProcess::mcp_for_app()` |
+| Pushes | `api/lib/McpNotices.php`, task `api/notifications/mcp.php`; [notifications](notifications.md), "Connect Claude" |
+| Converting the FIT history of a new user | `api/lib/McpHistory.php`, task `api/connectstats/mcp_history.php` |
+| Saying that it isn't finished | `history_notice` in every tool's answer, `HISTORY` in `server.py` |
+
+- **PHP finds out by looking, the service doesn't tell it.** The code is typed, and the connection created, in the MCP service, but the pushes and the conversion are PHP's. Giving the service's MySQL user the right to queue a task would let anyone who breaks into the public service run commands in the worker. So Start queues a small task that looks at the pairing every 5 seconds until it's over (at most 5 minutes and a half), then ends. It's a new short task each time, never a worker that waits.
+- **No watcher, no code**: when the queue doesn't take the task, Start fails. A connection the user isn't told about is worse than a second try.
+- The app's login is checked with 403 `login_needed` for OAuth 1.0, not 401: the app signs the user out on a 401. This also goes for a login that has a `server_token` but signs the old way.
+- Ending things (list, disconnect, logout) works for a user taken off the allow-list. Starting doesn't.
+- **A logout sent late** (no network at the time) says how long ago it was, so that it doesn't end what the user paired after logging in again. For a connection, what counts is when its code was created.
+- Allow from another login, for another user's pairing or for one that doesn't exist gives the same `too_late`.
+- **The history is converted once per user**, by their first connection: newest files first, in tasks of a minute at most so that Garmin's downloads get their turn, resumed where it stopped. A file that fails five times is skipped and the state is `failed` until `mcp_pair.php --cleanup` (daily) starts again after it. The same cleanup starts a history whose task was lost. Kept when the user disconnects: files imported since are already converted.
+- These endpoints don't write `users_usage`: looking at the list isn't a sync, so a paused connection stays paused.
+
+**Known limits of this part**
+- If MySQL stops while a pairing is in progress, its watcher can be lost, and with it the push about the new connection. The connection is in the app's list, and the daily cleanup still starts the history.
+- With a full queue the push about a typed code can come late. It expires with the code, and the app's screen doesn't depend on it.
+- A device belongs to the last user who registered it. A phone whose user logged out still gets that user's pushes until someone else logs in on it.
+- An outage of the file storage during the conversion counts files as having no data, and it can end as `done` with files missing. `reprocess_activity_metrics.php --user=N --fitsession` shows and repairs that.
 
 ## What the MCP SDK does, and what we add
 
@@ -248,7 +275,7 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
    - **a sign-in started in one Claude account, then opened and paired in a browser signed in to another: it must not connect the first one**
    - the off switch and "revoke everything" tried
 8. [ ] New tools (health, trends, laps) are then built and tested through this connection
-9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes, **and logout calling the server so that access ends**. Released, then our own account paired again from the app
+9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes, **and logout calling `mcp_logout` so that access ends**. The server half is built (issue #57), deploy it first. Released, then our own account paired again from the app
 10. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
    - Antigravity added to the clients, with its warnings and its own review
    - they have the app version of step 9: the command line is never used for anyone else
@@ -256,7 +283,7 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
    - they agree in writing to what is shared, locations included, and that it goes to Google through Antigravity. Activities only at first
    - they know how the sign-in works and that nobody will ever ask them for a code
    - disconnecting them by command tried on our own account, and deleting their connections on request
-   - their account converted (`reprocess_activity_metrics.php --fitsession`)
+   - their account's conversion, started by their first connection, watched until `done` (`mcp_history`)
    - OAuth only: no SSH, no fixed token
 11. [ ] Opening to more users: issue #6, Garmin's answer on AI access included
 

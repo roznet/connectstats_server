@@ -72,7 +72,7 @@ Afterwards the app authenticates with `Authorization: Bearer <server_token>` and
 
 **Endpoint:** `GET|POST /api/connectstats/user_disconnect?token_id=N` (authenticated, OAuth 1.0 or Bearer)
 
-**Not called by the app** (logout clears the phone only; decided 22 Nov). Kept for a possible explicit "disconnect from Garmin" action. Removes the user's consent at Garmin (DELETE user/registration: Bearer for OAuth 2.0 users, which disconnects the whole Garmin user, OAuth 1.0 otherwise) and clears the credentials, so `token_id` stops working. Local credentials are cleared even if Garmin's call fails.
+**Not called by the app** (its logout leaves Garmin alone; decided 22 Nov. `mcp_logout` below is the call for a logout). Kept for a possible explicit "disconnect from Garmin" action. Removes the user's consent at Garmin (DELETE user/registration: Bearer for OAuth 2.0 users, which disconnects the whole Garmin user, OAuth 1.0 otherwise) and clears the credentials, so `token_id` stops working. Local credentials are cleared even if Garmin's call fails.
 
 **Response:** `{"status": 1, "garmin": "oauth2"|"oauth1"|"none", "garmin_http": 204}`. All the user's MCP connections end too, even when they are still signed in on another device. If our database fails: 503 with `"status": 0` and `error`. The login may still work, so the app must ask again and not treat it as logged out.
 
@@ -102,9 +102,15 @@ Authorization: OAuth oauth_consumer_key="...", oauth_token="...",
   "token_id": 456,
   "cs_user_id": 789,
   "userId": "garmin_user_id",
-  "status": "valid"
+  "status": "valid",
+  "mcp": { "status": "available", "scopes": ["activities:read"], "connections": 1 }
 }
 ```
+
+`mcp` says whether the app can offer *Connect Claude*. It's added to the answer, the other fields are unchanged:
+- `"status": "available"`: `scopes` are the permissions this user can choose, in this order (`health:read` will only be there with the user's health flag on, once a health tool exists), `connections` the number of connections that aren't ended.
+- `{"status": "login_needed"}` alone: the user may, but this login is an OAuth 1.0 one. Offer a new login.
+- Absent: not available for this user, or the database failed. Show nothing, or what was last known. A user taken off the allow-list has no field but may still have connections, so **always call `mcp_logout` at logout**, whatever this says.
 
 ---
 
@@ -237,6 +243,76 @@ Retrieves JSON data (weather or FIT session info) for an activity.
   }
 }
 ```
+
+---
+
+### Connect Claude (MCP)
+
+Six endpoints for pairing Claude with the app and managing the connections. Why it works this way: [mcp-auth](mcp-auth.md). Code: `api/lib/McpEndpoint.php` (common part), `McpPairing.php` (rules).
+
+**All of them**
+- `Authorization: Bearer <server_token>` and `token_id`, as a form field for POST and in the query for GET. POST fields are `application/x-www-form-urlencoded`, and their query is ignored.
+- Everything is about the caller's own pairings and connections. Times are epoch seconds, ids are ints.
+- Errors are `{"error": "<value>"}` with this status:
+
+| Status | `error` | Meaning for the app |
+|---|---|---|
+| 400 | `bad_request` | A field is missing or malformed |
+| 400 | `bad_scopes` | `mcp_start`: no permission, or one this user can't choose now. Read `validateuser` again |
+| 401 | (another body) | The login isn't valid any more, as on every endpoint |
+| 403 | `login_needed` | The request is signed with OAuth 1.0: offer a new login. **Not a sign-out**: the login still works elsewhere |
+| 403 | `not_allowed` | `mcp_start`: not available for this user |
+| 404 | `not_found` | Not there, or not the caller's: the answer is the same |
+| 405 | `method_not_allowed` | |
+| 409 | `too_late` | `mcp_answer`: expired, already answered, no code typed yet, or not a pairing of this login |
+| 503 | `database` | Nothing is known and nothing changed: try again (`Retry-After: 60`) |
+
+**`POST /api/connectstats/mcp_start`**: a code to type in the browser. Fields: `scopes`, separated by spaces. Cancels the user's previous code, from any device.
+```json
+{ "pairing_id": 42, "code": "K7QF-2MXR", "expires_in": 180, "address": "https://mcp.connectstats.app/mcp" }
+```
+The code is only ever in this answer. Don't log it.
+
+**`GET /api/connectstats/mcp_state`**: poll it while the screen is open (every 2 s is fine). `pairing_id` is optional: without it, the pairing in progress that this login started, for example when the app opens from the push; `{"state": "none"}` if there is none.
+```json
+{ "pairing_id": 42, "state": "typed", "scopes": ["activities:read"], "expires_in": 113,
+  "client": "Claude", "browser": "Chrome on a Mac", "returns_to": "claude.ai" }
+```
+| `state` | |
+|---|---|
+| `waiting` | Code not typed yet. `client`, `browser` and `returns_to` are null |
+| `typed` | Show what is asking, with Allow and Refuse. 2 minutes to answer |
+| `allowed` | Allowed, the browser hasn't come back yet |
+| `used` | Connected |
+| `refused` | Refused, replaced by a newer code, or ended by a logout |
+| `expired` | Too late |
+
+`client` and `browser` are names from our own lists, never text from the request.
+
+**`POST /api/connectstats/mcp_answer`**: fields `pairing_id` and `allow`, exactly `1` or `0`. Only from the login that started the pairing: another device of the user gets `too_late`.
+```json
+{ "state": "allowed" }
+```
+or `{ "state": "refused" }`. Refusing also works before the code is typed (Cancel in the app).
+
+**`GET /api/connectstats/mcp_connections`**: the user's connections that aren't ended or expired, from any of their devices.
+```json
+{ "connections": [
+  { "connection_id": 7, "client": "Claude", "browser": "Chrome on a Mac", "scopes": ["activities:read"],
+    "created_at": 1797900000, "last_used_at": null, "expires_at": 1813452000, "paused": null } ] }
+```
+`last_used_at` is null until the first use. `paused` is null, or why the connection doesn't answer: `"app_not_used"` (90 days without a sync; the next `search` ends it). Treat another value as paused too.
+
+**`POST /api/connectstats/mcp_disconnect`**: field `connection_id`. Works from any of the user's devices; `not_found` if it was already ended.
+```json
+{ "status": 1 }
+```
+
+**`POST /api/connectstats/mcp_logout`**: call it at every logout, **before** the app forgets its `server_token`. Ends all the user's connections and codes in progress, from all their devices. Touches neither Garmin's access nor any login, this one included (`user_disconnect` does).
+```json
+{ "status": 1, "ended": 1 }
+```
+`ended: 0` means there was nothing to end, and is a success. Without network, or on a 503, keep the token and send it again later with `seconds_ago`: how long ago the user logged out. What was paired after that stays, unless its code was created before. On `login_needed` stop: such a login can't have paired. On 401 stop too: the server has already forgotten this login, and whatever did that ended the connections with it, unless the user has another login.
 
 ---
 
