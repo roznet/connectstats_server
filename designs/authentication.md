@@ -212,6 +212,8 @@ Claude signs in to the MCP service with its own OAuth 2.1 tokens, after the user
 - **HMAC-SHA1 signatures**: Requests cannot be forged without the secret
 - **Nonce and timestamp**: part of the signature
 - **Per-user secrets**: Compromise of one user doesn't affect others
+- **A login without a secret is refused**: signed out, or an OAuth 2.0 one
+- **`user_register` changes a login only when Garmin confirms** the token and secret; secrets aren't written to `error_users`
 - **User isolation**: user requests are filtered by `cs_user_id`, including `file_id` / `summary_id` lookups (`Paging::owner_condition()`)
 
 ### Recommendations for Enhancement
