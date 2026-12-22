@@ -201,6 +201,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - After the code is typed the page answers directly and reloads with `Refresh`; it doesn't redirect, as `form-action 'self'` also applies to where a form's answer redirects.
 - With `Referrer-Policy: no-referrer` browsers send `Origin: null` for our own form. So `Origin` only refuses what is certainly foreign, and the cookie with the CSRF token decides.
 - Signing out and ending MCP access are **one transaction** (`McpPairing::sign_out()`): both or neither. When it fails, a deregistration answers 503 (it was 500, also for a push without an identifier: Garmin sends that one again for nothing, better than losing a deregistration we failed to read) and `user_disconnect` answers 503 with nothing changed.
+- A logout (`user_disconnect`) ends all the user's connections, even when they are still signed in on another device: they asked to leave, and a connection doesn't belong to one login. Pairing again takes a minute.
 - A deregistration naming one OAuth 1.0 token leaves the connections as long as the user has another login. They end when it was the last one, or when we don't know the token. The user's logins are locked while it looks, so that the last two going at once don't each count on the other.
 - A user on `config.php`'s list but not on the service's gets the same page as anyone, then `access_denied`.
 - Lifetimes are in `oauth_store.py` and `McpPairing.php`, limits in `OAuthService`. The limits are in memory, one table each, so filling one doesn't close the others: a restart forgets them.
@@ -239,7 +240,7 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 1. [x] Agree on this design
 2. [x] Build the service, the tables and `mcp_pair.php`, on the local stack. Claude Code and claude.ai only (issue #55)
 3. [x] Tests for every refusal, not only for the sign-in that works: wrong client, redirect, `resource`, PKCE, state, browser; pairing code wrong, expired, used, another user's, typed twice in parallel; Allow from another app login, too late, or without a typed code; authorization code and refresh token reused, also in parallel; expired; revoked; paused; logged out; missing scope; another user's activity; user not on the allow-list; app login with OAuth 1.0; fixed token on the public address. See [testing](testing.md)
-4. [ ] Security review by an agent that didn't write it, then fix
+4. [x] Security review by an agent that didn't write it, then fix (PR #58)
 5. [ ] A planned MySQL restart for the network change (after PR #53, so the queue workers survive it), then DNS and Caddy, with an allow-list of one: our account
 6. [ ] The deploy skill builds and restarts the MCP service with the others: today its image is built by hand
 7. [ ] On our own account, paired from the command line:
