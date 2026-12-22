@@ -297,7 +297,8 @@ class Auth {
             "SELECT userAccessTokenSecret, token_id FROM tokens WHERE userAccessToken = '$escaped_token'"
         );
 
-        if (!isset($row['token_id'])) {
+        // No secret: this login was signed out, or is an OAuth 2.0 one
+        if (!isset($row['token_id']) || (string)$row['userAccessTokenSecret'] === '') {
             return false;
         }
 
@@ -311,7 +312,7 @@ class Auth {
         $reconstructed = str_replace('Authorization: ', '', $reconstructed);
         $reconmaps = $this->interpret_authorization_header($reconstructed);
 
-        return urldecode($reconmaps['oauth_signature']) == urldecode($maps['oauth_signature'])
+        return hash_equals(urldecode($reconmaps['oauth_signature']), urldecode($maps['oauth_signature']))
                && $row['token_id'] == $token_id;
     }
 

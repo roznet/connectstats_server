@@ -829,11 +829,17 @@ class GarminProcess {
                          'userAccessTokenSecret' => $userAccessTokenSecret
         );
 
+        // Kept with an error: who it was about, never the secret
+        $for_record = array( 'userAccessToken' => substr( $userAccessToken, 0, 4 ).'...' );
+
+        // A login we already have only changes once Garmin confirmed the token and secret sent
+        $existing = $this->sql->query_first_row( sprintf( "SELECT userAccessTokenSecret FROM tokens WHERE userAccessToken = '%s'", $this->sql->escape( $userAccessToken ) ) );
+
         # Check the token is valid and we can get a user id from garmin
         $user = $this->get_url_data( $this->api_config['url_user_id'], $userAccessToken, $userAccessTokenSecret );
         if( $user ){
             $userjson = json_decode( $user, true );
-            if( isset( $userjson['userId'] ) ){
+            if( ! empty( $userjson['userId'] ) ){
                 $userId = $userjson['userId'];
                 $values['userId'] = $userId;
                 
@@ -847,11 +853,11 @@ class GarminProcess {
                 }
             }else{
                 # If failed, still registeer token/secret as it may be valid later (race condition in creation once in a while)
-                if( !$this->sql->insert_or_update( 'tokens', $values, array( 'userAccessToken' ) ) ){
+                if( !$existing && !$this->sql->insert_or_update( 'tokens', $values ) ){
                     $this->status->error( sprintf( 'failed to get save data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
                 }
                 $this->status->error( "missing userId in response $user" );
-                $this->status->record( $this->sql, $values  );
+                $this->status->record( $this->sql, $for_record );
                 # If we didn't get a user id from garmin, just die as unauthorized
                 # this will avoid people registering random token
                 header('HTTP/1.1 401 Unauthorized error');
@@ -860,6 +866,12 @@ class GarminProcess {
             $values['cs_user_id'] = $cs_user_id;
         }else{
             $this->status->error( sprintf( 'failed to get url data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
+            // Garmin can't be reached: a login we have is answered only to who already knows its secret
+            if( $existing && ( (string)$existing['userAccessTokenSecret'] === '' || ! hash_equals( $existing['userAccessTokenSecret'], $userAccessTokenSecret ) ) ){
+                $this->status->record( $this->sql, $for_record );
+                header('HTTP/1.1 401 Unauthorized error');
+                die;
+            }
         }
 
         if( !$this->sql->insert_or_update( 'tokens', $values, array( 'userAccessToken' ) ) ){
@@ -872,7 +884,7 @@ class GarminProcess {
         $rv = $this->sql->query_first_row( $query );
 
         if( $this->status->hasError() ) {
-            $this->status->record($this->sql,$values);
+            $this->status->record( $this->sql, $for_record );
         }
         
         return $rv;
