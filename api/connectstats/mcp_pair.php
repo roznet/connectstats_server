@@ -36,7 +36,8 @@
  *   php mcp_pair.php --revoke=<connection_id>  end one connection
  *   php mcp_pair.php --revoke-user=<cs_user_id>
  *   php mcp_pair.php --revoke-all              end everything, for everyone
- *   php mcp_pair.php --cleanup [--dry-run]     daily cleanup of old rows (worker's crontab)
+ *   php mcp_pair.php --cleanup [--dry-run]     daily cleanup of old rows (worker's crontab), and
+ *                                              FIT histories left unfinished are queued again
  *
  * Unlike other scripts there is no --execute: ending access must work the first time.
  * Pairing needs the user in 'mcp_allowed_users' (config.php) and in the service's CS_MCP_ALLOWED_USERS.
@@ -98,8 +99,9 @@ case 'list':
         failed('Reading the connections failed');
     }
     foreach ($rows as $r) {
-        printf("#%d user %d  %s, from %s  %s  created %s, last used %s, ends %s\n", $r['connection_id'], $r['cs_user_id'], $safe($r['client_name']),
-               $safe($r['browser']), $safe($r['scopes']), $when($r['created_at']), $when($r['last_used_at']), $when($r['expires_at']));
+        printf("#%d user %d  %s, from %s  %s  created %s, last used %s, ends %s%s\n", $r['connection_id'], $r['cs_user_id'], $safe($r['client_name']),
+               $safe($r['browser']), $safe($r['scopes']), $when($r['created_at']), $when($r['last_used_at']), $when($r['expires_at']),
+               $r['paused'] ? ', paused: app not used' : '');
     }
     printf("%d live connection(s)\n", count($rows));
     exit(0);
@@ -128,13 +130,22 @@ case 'cleanup':
     foreach ($counts as $table => $n) {
         printf("%s%s: %d old rows\n", $dry_run ? '[dry run] ' : 'deleted ', $table, $n);
     }
+    // Histories whose task was lost: the tools would say "being prepared" for ever
+    $users = $process->mcp_history()->unfinished();
+    if ($users === false) {
+        failed('Reading mcp_history failed');
+    }
+    foreach ($users as $id) {
+        printf("%sFIT history of user %d: %s\n", $dry_run ? '[dry run] ' : '', $id,
+               $dry_run ? 'to queue again' : ($process->mcp_history()->start($id) ? 'queued again' : 'NOT queued'));
+    }
     exit(0);
 }
 
 // --- pair
 
 $cs_user_id = $args[0];
-$pairing = $mcp->start($cs_user_id, McpPairing::SCOPES);
+$pairing = $process->mcp_start($cs_user_id, McpPairing::SCOPES);
 if ($pairing === false) {
     failed("No code for user $cs_user_id");
 }

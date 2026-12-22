@@ -120,6 +120,7 @@ class SQLiteAuthDatabase:
                 expires_at INTEGER, revoked_at INTEGER, revoked_why TEXT);
             CREATE TABLE mcp_tokens (token_hash TEXT PRIMARY KEY, kind TEXT, connection_id INTEGER, login_id INTEGER,
                 scopes TEXT, resource TEXT, created_at INTEGER, expires_at INTEGER, used_at INTEGER);
+            CREATE TABLE mcp_history (cs_user_id INTEGER PRIMARY KEY, history_state TEXT);
             CREATE TABLE users_usage (cs_user_id INTEGER PRIMARY KEY, last_ts INTEGER);
             """)
 

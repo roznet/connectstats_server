@@ -330,8 +330,8 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
   - `metrics_version` (1): bump it when a definition changes, the reprocessing refills older rows
   - [ ] best-effort curve (JSON): column reserved, NULL in version 1. It needs the records, and import parses without them; compute it in the reprocessing or on first MCP access (full `fitjson` is about 2.5x the cost, output p50 196 KB)
 - [x] One-time reprocessing script, `api/connectstats/reprocess_activity_metrics.php` (dry run by default; `--user`, `--all-users`, default users active in the last 180 days; `--limit`, `--sleep-ms`, `--force`, `--fitsession`). Reaches files through `activities` (indexed on `cs_user_id`), then `fitfiles`/`assets` by key, never filtering `fitfiles`/`fitsession` by user. Resumable: files at the current version are skipped, except with `--fitsession` while their `fitsession` is missing or in the old format. Files that give no row don't count in `--limit`. Files shorter than their header says are skipped ([storage](storage.md), "Damaged FIT files"). Never fetches weather
-- [ ] Run it on prod **per user, when they enable MCP**: `--user=N --fitsession --execute`, by hand for our own account and the first tester. Only MCP reads the table, and new files are filled at import for everyone. Not for all active users: about 2.2 M files (estimated from 100 random users), several days, and the S3 read cache (`s3_cache_local`, kept 3 days) would grow to about 200 GB and fill the disk
-- [ ] With the MCP sign-in (#5, [mcp-auth](mcp-auth.md)): queue that run when a user first connects (newest files come first), and have the tools say the history is still being prepared until it ends, so partial data isn't read as complete
+- [x] Run it **per user, when they enable MCP**: by hand for our own account (`--user=N --fitsession --execute`), by the first connection for everyone else (below). Only MCP reads the table, and new files are filled at import for everyone. Not for all active users: about 2.2 M files (estimated from 100 random users), several days, and the S3 read cache (`s3_cache_local`, kept 3 days) would grow to about 200 GB and fill the disk
+- [x] With the MCP sign-in ([mcp-auth](mcp-auth.md), issue #57): a user's first connection queues that run (`api/lib/McpHistory.php`, newest files first, in tasks of a minute), and every tool's answer has a `history_notice` until it ends, so partial data isn't read as complete
 - [ ] Stats tools: `get_trends(metric, period, group_by)`, `get_bands(metric, window)`, `get_best_efforts(metric, sport, range)`
 - [ ] Don't port the app's stats code (tied to its Objective-C/Swift frameworks). Where results should match the app (best-effort definitions, band widths), write the definitions here and reimplement them
 
@@ -397,7 +397,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 8. [ ] MCP auth (issue #5):
    - design and checklist in [mcp-auth](mcp-auth.md); built before the next tools (2026-12-22), so that they are tested through the real connection
    - [x] the service, its tables and the command line pairing, on the local stack (issue #55)
-   - [ ] network, Caddy and deploy (issue #56), then the app (issue #57)
+   - [ ] network, Caddy and deploy (issue #56), then the app (issue #57; its server half is built)
    - test as a claude.ai custom connector on our own account: this is what the fitness agent (on claude.ai) needs
 
 **FIT detail**
@@ -441,3 +441,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-20: First use on real data in Claude Code, compared with Strava for the same run: distance, times, HR and calories equal. Fixed after it: the end time (the session's `timestamp` held the start), time in HR zones (now from `activity_metrics`), `manual` and device `unknown` on recorded activities, pace on rides. Laps are the biggest gap left.
 - 2026-12-22: **Decision: MCP sign-in (issue #5) comes before the health, trends and laps tools**, and users connect by pairing with the ConnectStats app instead of a Garmin login (Garmin's client takes one redirect address). SSH leaves containers behind and needs a new session after each build. [mcp-auth](mcp-auth.md) rewritten.
 - 2026-12-22: MCP sign-in built on the local stack (issue #55): OAuth service in `mcp_server/`, pairing in PHP, access ending with every sign-out. Not deployed.
+- 2026-12-22: Server half of the app's *Connect Claude* built on the local stack (issue #57): endpoints, logout call, pushes, conversion of the history at the first connection. Not deployed.

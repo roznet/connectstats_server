@@ -688,6 +688,17 @@ def test_app_never_used_is_a_pause(service):
     assert "open ConnectStats" in refusal(call(service, tokens["access_token"]))
 
 
+@pytest.mark.parametrize("state,says", [(None, "still preparing"), ("running", "still preparing"), ("failed", "couldn't prepare"), ("done", None)])
+def test_answers_say_when_the_history_isnt_ready(service, state, says):
+    with service.db.transaction() as tx:
+        tx.change("INSERT INTO mcp_history (cs_user_id, history_state) VALUES (2, 'running')")
+        if state:
+            tx.change("INSERT INTO mcp_history (cs_user_id, history_state) VALUES (1, %s)", [state])
+    answer = data(call(service, SignIn(service).connect()["access_token"]))
+    assert "activities" in answer
+    assert says in answer["history_notice"] if says else "history_notice" not in answer
+
+
 def test_missing_scope(service):
     tokens = SignIn(service).connect()
     with service.db.transaction() as tx:

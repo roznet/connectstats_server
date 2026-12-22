@@ -228,7 +228,7 @@ def live(stack: Stack, user: int) -> int:
 
 def _delete(stack: Stack) -> None:
     stack.execute(f"DELETE FROM mcp_tokens WHERE connection_id IN (SELECT connection_id FROM mcp_connections WHERE cs_user_id IN ({IDS}))")
-    for table in ("mcp_connections", "mcp_pairings", "activities", "tokens", "users_usage", "users"):
+    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activities", "tokens", "users_usage", "users"):
         stack.execute(f"DELETE FROM `{table}` WHERE cs_user_id IN ({IDS})")
     stack.execute("DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-stack-%'")
 
@@ -292,6 +292,44 @@ def _test_whole_path(stack: Stack) -> None:
     ended = stack.php("mcp_pair.php", f"--revoke={m[1] if m else 0}")
     stack.check("and ends it: refused at the next call", ended.returncode == 0 and stack.call(tokens["access_token"])[0] == 401
                 and browser.refresh(tokens["refresh_token"]).status == 400, ended.stderr)
+
+
+def _test_from_the_app(stack: Stack, token_ids: dict[int, int]) -> None:
+    """The same with the app's own endpoints, and the queue's worker behind them."""
+    def app(method: str, path: str, **fields) -> tuple[int, dict]:
+        fields = {"token_id": str(token_ids[MAIN]), **{k: str(v) for k, v in fields.items()}}
+        path = f"api/connectstats/{path}" + ("?" + urlencode(fields) if method == "GET" else "")
+        r = stack.app.request(method, path, {"Authorization": f"Bearer {MAIN}"}, fields if method == "POST" else None)
+        return r.status, r.json_data or {}
+
+    def history() -> str | None:
+        return next((s for s, in stack.rows("SELECT history_state FROM mcp_history WHERE cs_user_id = %s", (MAIN,))), None)
+
+    stack.execute("DELETE FROM mcp_history WHERE cs_user_id = %s", (MAIN,))
+    _, start = app("POST", "mcp_start", scopes="activities:read")
+    stack.keep("pairing code", start["code"])
+    browser = Browser(stack)
+    browser.type(start["code"])
+    status, state = app("GET", "mcp_state")
+    stack.check("the app sees what the browser typed", status == 200 and (state["state"], state["client"], state["browser"], state["returns_to"])
+                == ("typed", "Claude Code", "Chrome on a Mac", "localhost"), (status, state))
+    allow = app("POST", "mcp_answer", pairing_id=start["pairing_id"], allow=1)
+    tokens = browser.exchange(browser.back().get("code", "")).json()
+    first = stack.call(tokens["access_token"])
+    stack.check("allowed in the app: the tools answer, and say the history is being prepared", allow == (200, {"state": "allowed"})
+                and first[1] is not None and "still preparing" in first[1].get("history_notice", ""), (allow, first))
+    for _ in range(60):
+        if history() == "done":
+            break
+        time.sleep(1)
+    last = stack.call(tokens["access_token"])
+    stack.check("the queue prepares it, and the notice goes", history() == "done" and last[1] is not None and "history_notice" not in last[1], (history(), last))
+    status, listed = app("GET", "mcp_connections")
+    mine = [c for c in listed.get("connections", []) if c["client"] == "Claude Code"]
+    stack.check("the app lists it as used", status == 200 and len(mine) == 1 and mine[0]["last_used_at"], (status, listed))
+    ended = app("POST", "mcp_logout")
+    stack.check("logout in the app ends it at the next call", ended == (200, {"status": 1, "ended": 1}) and stack.call(tokens["access_token"])[0] == 401
+                and browser.refresh(tokens["refresh_token"]).status == 400, ended)
 
 
 def _test_refusals(stack: Stack) -> None:
@@ -543,12 +581,13 @@ def _test_mysql_users(stack: Stack) -> None:
         return through
 
     tools = refused(os.environ.get("CS_MCP_DB_USER") or "connectstats_mcp", os.environ["CS_MCP_DB_PASSWORD"], [
-        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("mcp_tokens", "mcp_connections", "mcp_logins", "mcp_pairings", "tokens", "garmin_oauth2", "users", "users_usage", "health_daily")),
+        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("mcp_tokens", "mcp_connections", "mcp_logins", "mcp_pairings", "mcp_history", "tokens", "garmin_oauth2", "users", "users_usage", "health_daily")),
         "SELECT userAccessToken FROM activities LIMIT 1", "SELECT userId FROM activities LIMIT 1",
         "UPDATE activities SET json = '' WHERE activity_id = 0", "DELETE FROM activities WHERE activity_id = 0", "CREATE TABLE mcp_x (a INT)"])
     stack.check("the tools' MySQL user can read neither sign-ins nor credentials, and write nothing", not tools, tools)
     auth = refused(os.environ.get("CS_MCP_AUTH_DB_USER") or "connectstats_mcp_auth", os.environ["CS_MCP_AUTH_DB_PASSWORD"], [
         *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("activities", "fitsession", "activity_metrics", "tokens", "garmin_oauth2", "users", "health_daily")),
+        "SELECT attempts FROM mcp_history LIMIT 1", "UPDATE mcp_history SET history_state = 'done' WHERE cs_user_id = 0",
         "SELECT status FROM users_usage LIMIT 1", "UPDATE users_usage SET last_ts = NOW() WHERE cs_user_id = 0",
         "INSERT INTO mcp_pairings (cs_user_id, code_hash, scopes, created_at, expires_at) VALUES (1, 'x', 'x', 1, 1)",
         "UPDATE mcp_pairings SET cs_user_id = 1 WHERE pairing_id = 0", "UPDATE mcp_pairings SET scopes = 'x' WHERE pairing_id = 0",
@@ -597,6 +636,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
         token_ids = _users(stack)
         _test_mysql_users(stack)
         _test_whole_path(stack)
+        _test_from_the_app(stack, token_ids)
         _test_refusals(stack)
         _test_parallel(stack)
         _test_reuse_and_expiry(stack)

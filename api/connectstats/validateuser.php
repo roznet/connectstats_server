@@ -15,6 +15,11 @@ if( isset( $_GET['token_id'] ) ){
         $process->notification_register($rv['cs_user_id'], $_GET);
     }
 
+    if( $rv ){
+        // Whether the app can offer Connect Claude (designs/api-endpoints.md)
+        $rv += $process->mcp_for_app( $token_id );
+    }
+
     print( json_encode( $rv ) );
 }
 

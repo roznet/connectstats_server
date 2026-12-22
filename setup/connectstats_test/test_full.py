@@ -11,7 +11,7 @@ import time
 from .client import ConnectStatsClient, Response
 from .config import Config
 from .runner import TestSuite
-from . import test_queue, test_schema
+from . import test_mcp_app, test_queue, test_schema
 
 
 # __file__ is setup/connectstats_test/test_full.py → up 2 = setup/, up 3 = project root
@@ -516,7 +516,7 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
 
     # From the version before the MCP sign-in (v14): the request that upgrades is a deregistration,
     # which also ends MCP access, on tables that didn't exist when it started
-    mcp_tables = ("mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens")
+    mcp_tables = ("mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens", "mcp_history")
     for table in mcp_tables:
         _db_execute(config, f"DROP TABLE {table}")
     _db_execute(config, "DELETE FROM `schema`")
@@ -525,7 +525,7 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     keys = _db_query(config, "SELECT table_name, COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema = DATABASE() "
                              "AND table_name LIKE 'mcp%' GROUP BY table_name")
     suite.start_test("upgrade from v14 creates the mcp tables with their keys")
-    suite.check(resp.ok and dict(keys) == {"mcp_pairings": 5, "mcp_logins": 3, "mcp_connections": 4, "mcp_tokens": 3},
+    suite.check(resp.ok and dict(keys) == {"mcp_pairings": 5, "mcp_logins": 3, "mcp_connections": 4, "mcp_tokens": 3, "mcp_history": 1},
                 "upgrade from v14 creates the mcp tables with their keys", f"status={resp.status}, keys={keys}")
 
     # Real changes: a new column and a larger column, on a table of its own
@@ -1479,6 +1479,15 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_mcp_db.php")],
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "MCP pairing integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
+    # 13f. Its pushes and the FIT history of a new connection, against a mock APNs
+    suite.start_test("MCP notices and FIT history integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_mcp_notices_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "MCP notices and FIT history integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
+    # 13g. The app's MCP endpoints over HTTP
+    test_mcp_app.run(client, config, suite)
 
     # 14. Run schema checks
     test_schema.run(config, suite)

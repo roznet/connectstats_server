@@ -3,7 +3,7 @@
 # (designs/mcp-auth.md, "Tables"). Neither can read tokens, garmin_oauth2, users or any credential.
 #   connectstats_mcp       the tools: SELECT on the columns they read
 #   connectstats_mcp_auth  the sign-in: the mcp_* tables, column by column, and when the app was
-#                          last used. Only created when CS_MCP_AUTH_DB_PASSWORD is given
+#                          last used and whether the FIT history is ready. Only created when CS_MCP_AUTH_DB_PASSWORD is given
 #
 # Run it in the db container, once the server has created its tables:
 #   docker compose exec -T -e CS_MCP_DB_PASSWORD -e CS_MCP_AUTH_DB_PASSWORD -e CS_MCP_DB_NAME db bash < mcp_server/create_db_user.sh
@@ -52,10 +52,11 @@ if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
     grant "SELECT, INSERT, UPDATE (last_used_at, revoked_at, revoked_why)" mcp_connections "${auth_user}"
     grant "SELECT, INSERT, UPDATE (used_at)" mcp_tokens "${auth_user}"
     grant "SELECT (cs_user_id, last_ts)" users_usage "${auth_user}"
+    grant "SELECT (cs_user_id, history_state)" mcp_history "${auth_user}"
 fi
 
 mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} <<< "${sql}"
 echo "MCP user ${user}: the columns the tools read in ${db}.activities, fitsession and activity_metrics"
 if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
-    echo "MCP user ${auth_user}: the sign-in tables of ${db}, and users_usage (cs_user_id, last_ts)"
+    echo "MCP user ${auth_user}: the sign-in tables of ${db}, users_usage (cs_user_id, last_ts) and mcp_history"
 fi

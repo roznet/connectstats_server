@@ -79,6 +79,9 @@ include_once( 'sql_helper.php');
 include_once( 'S3.php' );
 include_once( 'lib/Auth.php' );
 include_once( 'lib/McpPairing.php' );
+include_once( 'lib/McpHistory.php' );
+include_once( 'lib/McpNotices.php' );
+include_once( 'lib/McpEndpoint.php' );
 include_once( 'lib/GarminOAuth2.php' );
 include_once( 'lib/Apns.php' );
 include_once( 'lib/Backfill.php' );
@@ -564,7 +567,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 15;
+        $schema_version = 16;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -714,6 +717,8 @@ class GarminProcess {
             'mcp_logins' => McpPairing::LOGIN_COLUMNS,
             'mcp_connections' => McpPairing::CONNECTION_COLUMNS,
             'mcp_tokens' => McpPairing::TOKEN_COLUMNS,
+            // FIT history of the users who connected a client (v16, lib/McpHistory.php)
+            'mcp_history' => McpHistory::COLUMNS,
         );
         // Composite keys, set when the table is created
         $keys = array(
@@ -1418,11 +1423,12 @@ class GarminProcess {
      *      - start new queues if non appear running
      *  If no queue configured it will run the command in the background (not recommended)
      *  $queue: from open_queue(), to add several tasks with one connection
+     *  @return bool false if the task couldn't be added to the queue
      */
     function exec( $command, $logfile, $not_before_ts = NULL, $queue = NULL ){
         if( $this->use_queue ){
             $queue = $queue ?? new Queue();
-            $queue->add_task( $command, getcwd(), $not_before_ts );
+            $added = $queue->add_task( $command, getcwd(), $not_before_ts );
             if( $this->verbose ){
                 if( $not_before_ts ){
                     $this->log( 'QUEUE',  'Add task `%s` not before %s', $command, date( 'Y-m-d H:i:s', $not_before_ts ) );
@@ -1452,6 +1458,7 @@ class GarminProcess {
             }else{
                 $this->log( 'ERROR',  'Start queue failed, ../queue/queuectl.ph not found in %s', getcwd() );
             }
+            return (bool)$added;
         }else{
             if( $this->verbose ){
                 $this->log( 'RUN', $command );
@@ -1461,6 +1468,7 @@ class GarminProcess {
             }else{
                 exec( sprintf( '%s > %s 2>&1 &', $command, $logfile ) );
             }
+            return true;
         }
     }
     
@@ -1755,6 +1763,67 @@ class GarminProcess {
             return false;
         }
         return $saved;
+    }
+
+    /**
+     *  Whether a FIT file needs no reprocessing: activity_metrics has it at the current version and,
+     *  $with_fitsession, its fitsession has fitjson's format. phpFITFileAnalysis wrote `sport` as a
+     *  number there, fitjson as a name.
+     */
+    function fit_file_is_current( $file_id, $with_fitsession ){
+        $current = $this->sql->query_first_row( sprintf( 'SELECT MIN(metrics_version) AS v FROM activity_metrics WHERE file_id = %d', $file_id ) );
+        if( ! isset( $current['v'] ) || intval( $current['v'] ) < ActivityMetrics::VERSION ){
+            return false;
+        }
+        if( ! $with_fitsession ){
+            return true;
+        }
+        $row = $this->sql->query_first_row( sprintf( 'SELECT json FROM fitsession WHERE file_id = %d', $file_id ) );
+        $session = $row ? json_decode( $row['json'], true ) : NULL;
+        return is_array( $session ) && ! is_numeric( $session['sport'] ?? NULL );
+    }
+
+    /**
+     *  Fill activity_metrics from a FIT file already stored and, $with_fitsession, rewrite its
+     *  fitsession in fitjson's format. Never fetches weather. For reprocess_activity_metrics.php
+     *  and McpHistory.
+     *  @return array status, rows, sport, message. status: 'parsed', 'no_session', 'no_data',
+     *          'damaged' (shorter than its header says: never parsed), 'unreadable' (fitjson can't
+     *          read it), or 'errors' (the database refused a write)
+     */
+    function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0 ){
+        $rv = array( 'status' => 'no_data', 'rows' => 0, 'sport' => NULL, 'message' => 'no data' );
+        $file = $this->sql->query_first_row( sprintf(
+            'SELECT f.file_id, f.cs_user_id, f.fileType, a.path, a.data FROM fitfiles f JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %d', $file_id ) );
+        if( ! $file || ( isset( $file['fileType'] ) && strtolower( $file['fileType'] ) != 'fit' ) ){
+            return array( 'message' => 'no FIT file' ) + $rv;
+        }
+        // Before the read, so files that turn out unreadable are paced too
+        if( $sleep_ms > 0 ){
+            usleep( $sleep_ms * 1000 );
+        }
+        $data = $this->data_from_asset_row( $file );
+        if( ! $data || strlen( $data ) == 0 ){
+            return $rv;
+        }
+        $missing = self::fit_missing_bytes( $data );
+        if( $missing > 0 ){
+            return array( 'status' => 'damaged', 'message' => sprintf( 'damaged, %d bytes missing', $missing ) ) + $rv;
+        }
+        try {
+            $doc = $this->fit_activity_summary( $data );
+        } catch( \Throwable $e ){
+            return array( 'status' => 'unreadable', 'message' => $e->getMessage() ) + $rv;
+        }
+        $saved = $this->save_activity_metrics( $file_id, $doc, $file['cs_user_id'] );
+        if( $saved === false ){
+            return array( 'status' => 'errors', 'message' => 'database write failed' ) + $rv;
+        }
+        $sessions = $doc['messages']['session'] ?? array();
+        if( $with_fitsession && count( $sessions ) > 0 ){
+            $this->fit_extract( $file_id, array( 'session' => $sessions[0] ), false );
+        }
+        return array( 'status' => $saved == 0 ? 'no_session' : 'parsed', 'rows' => $saved, 'sport' => $sessions[0]['sport'] ?? NULL, 'message' => '' );
     }
 
     /**
@@ -3261,6 +3330,8 @@ class GarminProcess {
     private $backfill = NULL;
     private $health = NULL;
     private $mcp = NULL;
+    private $mcp_history = NULL;
+    private $mcp_notices = NULL;
 
     /** Garmin health data: flag, pushes, deletes (lib/Health.php) */
     function health(){
@@ -3276,6 +3347,61 @@ class GarminProcess {
             $this->mcp = new McpPairing( $this->sql, $this->api_config );
         }
         return $this->mcp;
+    }
+
+    /** Preparing the FIT history of users who connected a client (lib/McpHistory.php) */
+    function mcp_history(){
+        if( $this->mcp_history === NULL ){
+            $this->mcp_history = new McpHistory( $this );
+        }
+        return $this->mcp_history;
+    }
+
+    /** Pushes about pairings and new connections (lib/McpNotices.php) */
+    function mcp_notices(){
+        if( $this->mcp_notices === NULL ){
+            $this->mcp_notices = new McpNotices( $this );
+        }
+        return $this->mcp_notices;
+    }
+
+    /**
+     *  A pairing code, with the task that tells the user about it (McpNotices). Use this rather than
+     *  McpPairing::start(): without the task, a connection would be made without a notice, so there
+     *  is no code then. Same arguments, answer and last_error (on mcp()).
+     */
+    function mcp_start( $cs_user_id, array $scopes, $token_id = NULL ){
+        $pairing = $this->mcp()->start( $cs_user_id, $scopes, $token_id );
+        if( $pairing && ! $this->mcp_notices()->watch( $pairing['pairing_id'] ) ){
+            $this->mcp()->refuse( $pairing['pairing_id'], $cs_user_id, $token_id );
+            $this->mcp()->last_error = 'database';
+            return false;
+        }
+        return $pairing;
+    }
+
+    /**
+     *  Extra field of the validateuser answer, only there for a user who may connect Claude:
+     *  array( 'mcp' => array( 'status' => 'available', 'scopes' => [...], 'connections' => 1 ) ), or
+     *  'status' => 'login_needed' alone for a login without server_token. Left out when the
+     *  database fails: the app then shows what it last knew, or nothing.
+     */
+    function mcp_for_app( $token_id ){
+        $user = $this->user_info_for_token_id( $token_id );
+        $cs_user_id = intval( $user['cs_user_id'] ?? 0 );
+        if( ! $this->mcp()->is_allowed( $cs_user_id ) ){
+            return array();
+        }
+        if( empty( $user['server_token_hash'] ) || McpEndpoint::is_oauth1() ){
+            return array( 'mcp' => array( 'status' => 'login_needed' ) );
+        }
+        $this->ensure_schema();
+        $scopes = $this->mcp()->available_scopes( $cs_user_id );
+        $connections = $this->mcp()->connections( $cs_user_id );
+        if( $scopes === false || $connections === false ){
+            return array();
+        }
+        return array( 'mcp' => array( 'status' => 'available', 'scopes' => $scopes, 'connections' => count( $connections ) ) );
     }
 
     function backfill(){
@@ -3511,6 +3637,8 @@ class GarminProcess {
     }
 
     private $apns = NULL;
+    /** The last push failed because APNs says its token is dead: no use trying again */
+    public $notification_token_is_dead = false;
 
     function apns(){
         if( $this->apns === NULL ){
@@ -3522,14 +3650,16 @@ class GarminProcess {
     /**
      *   Push a message to one device. Records the result in `notifications` and disables
      *   the device when APNs says its token is dead.
+     *   $expiration: when APNs gives up on it (epoch), default notification_expiration_hours.
      *   Return notification_id if APNs accepted it, else false.
      */
-    function notification_push_to_device($device_token, $message, $cs_user_id, $environment = NULL, $collapse_id = NULL)
+    function notification_push_to_device($device_token, $message, $cs_user_id, $environment = NULL, $collapse_id = NULL, $expiration = NULL)
     {
         if( $this->sandbox() && empty( $this->api_config['apn_allow_in_sandbox'] ) ){
             $this->log( 'SANDBOX', 'skipping push notification to %s for user %s', $device_token, $cs_user_id );
             return false;
         }
+        $this->notification_token_is_dead = false;
         $apns = $this->apns();
         $missing = $apns->missing_config();
         if( count( $missing ) > 0 ){
@@ -3537,7 +3667,7 @@ class GarminProcess {
             return false;
         }
         $hours = intval( $this->api_config['notification_expiration_hours'] ?? 24 );
-        $expiration = time() + 3600 * $hours;
+        $expiration = $expiration ?? time() + 3600 * $hours;
 
         if( $this->verbose ){
             $this->log( 'INFO', 'Push to %s (%s): %s', $device_token, $environment ?? 'production', json_encode( $message ) );
@@ -3555,7 +3685,9 @@ class GarminProcess {
         $this->log( 'WARNING', 'Failed to send notification to %s with status %d reason %s %s', $device_token, $status, $result['reason'] ?? '', $result['error'] ?? '' );
         if( Apns::is_dead_token( $status, $result['reason'] ) ){
             $this->log( 'INFO', 'Disabling device %s for user %s (%s)', $device_token, $cs_user_id, $result['reason'] ?? $status );
-            $this->sql->execute_query( sprintf( "UPDATE notifications_devices SET enabled = 0 WHERE device_token = '%s'", $this->sql->escape( $device_token ) ) );
+            $this->notification_token_is_dead = true;
+            // push_type 0 means turned off in the app, with a token that works: not this one any more (McpNotices)
+            $this->sql->execute_query( sprintf( "UPDATE notifications_devices SET enabled = 0, push_type = NULLIF(push_type, 0) WHERE device_token = '%s'", $this->sql->escape( $device_token ) ) );
         }
         return false;
     }

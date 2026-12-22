@@ -2,7 +2,7 @@
 
 ## Overview
 
-The server sends one push per new activity, through Apple Push Notification service (APNs), once the activity can be opened in full: its summary and its FIT file are both in. The push shows the activity type, distance, duration and pace (runs and walks), and also wakes the app in the background so it can download the activity. Code: `api/lib/Apns.php` (APNs client and push text, no database) and the `notification_*` functions of `api/shared.php`.
+The server sends one push per new activity, and two about connecting Claude (below), through Apple Push Notification service (APNs), once the activity can be opened in full: its summary and its FIT file are both in. The push shows the activity type, distance, duration and pace (runs and walks), and also wakes the app in the background so it can download the activity. Code: `api/lib/Apns.php` (APNs client and push text, no database) and the `notification_*` functions of `api/shared.php`.
 
 ```
 Garmin ping: activity summary ──▶ runactivities.php ──▶ process('activities')
@@ -57,13 +57,31 @@ Activities of the same user handled in one run are coalesced into one push ("2 n
 
 Distance, duration and type in the alert text travel through APNs (decided by Brice, 2026-12-07).
 
+## Connect Claude (`api/lib/McpNotices.php`)
+
+Two pushes about pairing ([mcp-auth](mcp-auth.md)), sent by `php api/notifications/mcp.php <pairing_id> <asked> <tries>`, a task that queues its own next look every 5 seconds while the pairing is open:
+
+| `mcp` | When | Title, body | Kept by APNs |
+|---|---|---|---|
+| `asks` | The code was typed, once | "Claude wants to connect", and from which browser | Until the pairing expires (2 min) |
+| `connected` | Every new connection | "Claude is connected", and how to end it | 7 days |
+
+```json
+{ "aps": { "alert": { "title": "...", "body": "..." }, "sound": "default", "thread-id": "mcp" }, "mcp": "asks" }
+```
+
+- **No code and no id in them.** A tap on `asks` opens the Allow screen, which asks `mcp_state` for the pairing in progress; a tap on `connected` opens the list. No `activity_id`, no `badge`, no `content-available`. Older app versions just open.
+- Both have the collapse id `mcp-pairing-N`, so the second replaces the first.
+- **Also sent to devices whose activity notifications are off in the app** (`enabled = 0`, `push_type = 0`): that switch is about new activities, and these warn about access to the user's data. Turned off in iOS's own settings, nothing shows. Not sent to a token APNs refused for good: that sets `enabled = 0` and, to tell the two apart, `push_type` to NULL if it was 0.
+- `asks` isn't repeated. `connected` is tried again after a minute, five times at most, for as long as one device failed: a device that already got it may get it again, replacing itself. Then the task fails, which shows in the queue's status.
+
 ## APNs (`api/lib/Apns.php`)
 
 - Headers, as `name: value` strings: `apns-push-type: alert`, `apns-priority: 10` (`background` / 5 for a push without alert), `apns-topic`, `apns-collapse-id` = activity_id, `apns-expiration` = now + `notification_expiration_hours` (default 24).
 - Provider token: ES256 JWT with a raw R||S signature, base64url (openssl gives DER, converted). Reused for 40 minutes and shared between queue workers through `tmp/apns_token_<keyid>.json`: APNs asks for a refresh between 20 and 60 minutes and answers 429 `TooManyProviderTokenUpdates` when the token changes more often. An `ExpiredProviderToken` answer drops the cached token.
 - One curl handle per process, so pushes in one run share the HTTP/2 connection.
 - Environment per device: `environment = 'sandbox'` (debug builds) uses `apn_url_sandbox` (default `https://api.sandbox.push.apple.com`), anything else `apn_url`. One server serves both.
-- Dead tokens: 410, or 400 with `BadDeviceToken` / `DeviceTokenNotForTopic`, set `enabled = 0` on the device row. The app re-registers its current token on every `validateuser`, which enables it again if it is valid.
+- Dead tokens: 410, or 400 with `BadDeviceToken` / `DeviceTokenNotForTopic`, set `enabled = 0` on the device row (and `push_type` from 0 to NULL, see "Connect Claude"). The app re-registers its current token on every `validateuser`, which enables it again if it is valid.
 - Each attempt is recorded in `notifications` (`status` = HTTP status or 0, `apnid` = the `apns-id` header).
 
 ### Configuration (`config.php`)
@@ -107,6 +125,8 @@ See [database-schema](database-schema.md#notification-tables). `environment` and
 
 - `php setup/test_notifications.php`: unit tests of `api/lib/Apns.php` (signature, token reuse, headers, dead tokens, texts, payload). No database or network; `test.py full` runs it first.
 - `php setup/test_notifications_db.php [-v]`: integration tests of the database rules against a mock APNs (`setup/mock/apns.php`, served by `php -S` on localhost). It covers registration (environment, units), no push on the summary alone, one push per device once the FIT is in (production and sandbox hosts, headers, text, imperial units), no repeat, the coalesced fallback, skipping old activities, multisport legs, transitions and inactive users, 410 disabling a device, a 500 releasing the claim, a 200-activity backfill sending nothing, one JWT across pushes, and the `ready` and delayed `fallback` tasks queued for a new activity. It needs `config.php` on the include path, only touches its own rows (cs_user_id 990001-990003, activity_id 99000000+) and overrides the `apn_*` config in memory, so it never reaches Apple. `test.py full` runs it after the reset.
+
+- `php setup/test_mcp_notices_db.php [-v]`: the Connect Claude pushes, with the same mock: who gets them, texts, expiry, once only, retries, dead tokens, no code. Tasks are recorded instead of queued.
 
 ## Not done
 

@@ -91,6 +91,7 @@ setup/
     test_smoke.py          # Non-destructive API checks
     test_full.py           # Destructive integration test
     test_mcp.py            # MCP sign-in, with the MCP service running
+    test_mcp_app.py        # The app's MCP endpoints, part of full
 ```
 
 No external test framework — lightweight custom runner matching project simplicity. `query.py` remains the standalone CLI tool (unchanged).
@@ -138,13 +139,16 @@ Destructive — resets the database, then:
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Queue**: a task that runs too long is stopped and finished; a delayed task (`not_before_ts`) still runs once due after the workers ran newer tasks
 9b. **Queue outage** (`test_queue.py`): real `queuectl.php` / `runqueue.php` processes in the tests container, apart from the stack's own workers: copies of the queue tables in the main dev database, a temporary config, and a local TCP proxy to MySQL. Closing the proxy is the outage, since the tests container can't restart `db`. Covers workers surviving it, a task that ends during it, queues whose process is gone (`running` / `stop`), and `start` / `kill` leaving alive an unrelated process that has the recorded PID
-9c. **MCP pairing (integration)**: `php setup/test_mcp_db.php`, run from `api/garmin`, own rows only: who gets a code, one live code per user, Allow only from the login that started it, in time and after a typed code, a user's own connections only, `remove_user` and `disconnect_user` ending access or changing nothing, cleanup, no code in the server log
+9c. **MCP pairing (integration)**: `php setup/test_mcp_db.php`, run from `api/garmin`, own rows only: who gets a code, one live code per user, Allow only from the login that started it, in time and after a typed code, a user's own connections only, `remove_user` and `disconnect_user` ending access or changing nothing, cleanup, no code in the server log; permissions a user can choose, the pause, a logout told late
+9d. **MCP notices and history (integration)**: `php setup/test_mcp_notices_db.php` ([notifications](notifications.md), Testing); also the conversion of a user's FIT files: newest first, resumed, a failing file tried again then skipped, never `done` when the list can't be read
+9e. **The app's MCP endpoints** (`test_mcp_app.py`, over HTTP): every endpoint refuses a wrong token, another user's, an OAuth 1.0 login (403, not 401) and the wrong method; pairing from another login or user, too late, twice, refused, an unclear answer; off the allow-list; the list and disconnect are the user's own; logout ends all of it and leaves logins, Garmin access and other users alone; 503 when the database fails
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
-### `mcp`: MCP Sign-in, Both Real Sides (56 tests)
+### `mcp`: MCP Sign-in, Both Real Sides (61 tests)
 
 `python3 scripts/ops/stack.py test mcp` creates the service's two MySQL users, starts the service, runs `test.py mcp` and then checks that the service's log holds no token, code or sign-in address. CI runs it after `full`. `setup/connectstats_test/test_mcp.py` drives `mcp_pair.php` and a browser's requests against the service, on MySQL:
 - the whole path, from the code to a tool's answer, and another user's activity answered like one that doesn't exist;
+- the same from the app's own endpoints, with the queue converting the history behind them: `history_notice` in the tools' answers, then gone; `mcp_logout` ends it;
 - **requests really in parallel** (8 at once, three rounds): a pairing code, the browser's answer, an authorization code and a refresh token are each won once; ending access while the browser comes back, both held at the same row, leaves nothing open;
 - every sign-out ends access at the next call and leaves the other user's: logout, deregistration, dormant users, inactive users, also with no data left; 503 and nothing changed when ending it fails;
 - expiry, reuse, and the pause after 90 days, which the app's next `search` ends and an MCP call doesn't;
