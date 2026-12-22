@@ -49,9 +49,10 @@
  *
  * Health data (designs/health-mcp.md, "Backfill"): one kind per health type (HEALTH_KINDS),
  * started by hand with connectstats/health.php. Each run adds older windows before the oldest
- * one already requested, back to Garmin's limit of a month (HEALTH_MAX_DAYS). Two differences with activities: a health backfill doesn't silence
- * activity notifications (backfill_end_for_users), and its 412 only removes the historical
- * data permission when Garmin's message names it.
+ * one already requested, back to Garmin's limit of a month (HEALTH_MAX_DAYS). Two differences
+ * with activities: a health backfill doesn't silence activity notifications
+ * (backfill_end_for_users), and its 412 only removes the historical data permission when
+ * Garmin's message names it.
  */
 class Backfill {
 
@@ -359,7 +360,7 @@ class Backfill {
         $cs_user_id = intval($cs_user_id);
         $days = max(1, intval($days));
         $kinds = count($kinds) ? array_values(array_filter($kinds, [self::class, 'is_health_kind'])) : array_keys(self::HEALTH_KINDS);
-        $this->process->open_queue();
+        $this->process->open_queue(); // only a check, it throws: start() opens its own
         $now = time();
         $limit = $now - self::HEALTH_MAX_DAYS * 86400;
         $slot = 0;
