@@ -21,6 +21,7 @@ import uvicorn
 from connectstats_mcp.__main__ import main, oauth_app
 from connectstats_mcp.auth import hash_token
 from connectstats_mcp.auth_db import SQLiteAuthDatabase
+from connectstats_mcp.db import ConnectionSlots
 from connectstats_mcp.limits import RateLimiter, client_address, parse_networks
 from connectstats_mcp.oauth import CLIENTS, OAuthService, browser_name, check_public_url
 from connectstats_mcp.oauth_store import AuthStore
@@ -751,14 +752,54 @@ def test_limit_on_wrong_codes_for_everyone(service):
     assert service.phone.state == "waiting"
 
 
-def test_limit_on_token_requests_and_wrong_tokens(service):
+def test_wrong_tokens_dont_block_good_ones_of_the_same_address(service, caplog):
+    token = SignIn(service).connect()["access_token"]
+    for _ in range(OAuthService.BAD_TOKENS[0] + 1):
+        assert call(service, "x").status_code == 401
+    assert "many wrong tokens" in caplog.text
+    assert data(call(service, token))
+
+
+def test_refused_requests_dont_use_up_everyones_sign_ins(service):
+    for _ in range(OAuthService.SIGN_INS[0] - 1):
+        SignIn(service, resource="x").start()
+    assert not service.limits.over("all sign-ins", "all", 1)
+    SignIn(service).start()
+    assert service.limits.over("all sign-ins", "all", 1)
+
+
+@pytest.mark.parametrize("path", ["/pair", "/token"])
+def test_a_body_that_never_ends(service, monkeypatch, path):
+    monkeypatch.setattr("connectstats_mcp.oauth.BODY_TIME", 0.3)
+    s = SignIn(service)
+    s.start()
+    cookie = "; ".join(f"{k}={v}" for k, v in s.browser.cookies.items())
+    with socket.create_connection(("127.0.0.1", service.port), timeout=5) as c:
+        c.sendall(f"POST {path} HTTP/1.1\r\nHost: {urlsplit(service.url).netloc}\r\nCookie: {cookie}\r\n"
+                  "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\nx".encode())
+        assert c.recv(100).startswith(b"HTTP/1.1 400")
+
+
+def test_a_cookie_that_cant_be_ours_never_reaches_the_database(service):
+    service.db.broken = True
+    assert service.browser(Cookie="csmcp_login_dev=x").get("/pair").status_code == 400
+
+
+def test_connections_wait_their_turn():
+    slots = ConnectionSlots(1, 0.05)
+    with slots.one():
+        with pytest.raises(TimeoutError):
+            with slots.one():
+                pass
+    with slots.one():
+        pass
+
+
+def test_limit_on_token_requests(service):
     s = SignIn(service)
     for _ in range(OAuthService.TOKENS[0]):
         s.refresh("x")
     assert s.refresh("x").status_code == 429
-    for _ in range(OAuthService.BAD_TOKENS[0]):
-        assert call(service, "x").status_code == 401
-    assert call(service, "x").status_code == 429
 
 
 def test_limiter_forgets_and_stays_closed_when_full():
@@ -770,6 +811,7 @@ def test_limiter_forgets_and_stays_closed_when_full():
     assert not limiter.over("a", "k", 2) and limiter.hit("a", "k", 2, 10)
     limiter.MAX_KEYS = 2
     assert limiter.hit("a", "second", 2, 10) and not limiter.hit("a", "third", 2, 10)
+    assert limiter.hit("b", "third", 2, 10)  # another limit has its own room
     now[0] = 30.0
     assert limiter.hit("a", "third", 2, 10)
 

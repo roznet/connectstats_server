@@ -772,11 +772,20 @@ class GarminProcess {
                 foreach( $infos as $info){
                     $where = NULL;
                     $userId = NULL;
+                    $users = NULL;
                     if( isset( $info['userAccessToken'] ) ){
                         // OAuth 1.0: that token was disconnected. The user's other tokens stay valid.
                         $token = $this->validate_token( $info['userAccessToken'] );
                         if( $token ){
                             $where = "userAccessToken = '$token'";
+                            // Their MCP connections stay with them, but not without them: they end when this
+                            // was the last login, or when we don't know the token Garmin talks about
+                            $id = isset( $info['userId'] ) ? $this->validate_token( $info['userId'] ) : '';
+                            $users = "SELECT c.cs_user_id FROM (SELECT cs_user_id FROM tokens WHERE $where"
+                                   . ( $id ? " UNION SELECT cs_user_id FROM users WHERE userId = '$id'" : '' ) . ") c"
+                                   . " WHERE NOT EXISTS (SELECT 1 FROM tokens k WHERE k.$where)"
+                                   . " OR NOT EXISTS (SELECT 1 FROM tokens o WHERE o.cs_user_id = c.cs_user_id AND NOT (o.userAccessToken <=> '$token')"
+                                   . " AND (o.userAccessTokenSecret IS NOT NULL OR o.server_token_hash IS NOT NULL))";
                         }
                     }else if( isset( $info['userId'] ) ){
                         // OAuth 2.0: only the userId is sent, so the whole Garmin user is disconnected.
@@ -798,8 +807,8 @@ class GarminProcess {
                         continue;
                     }
                     $query = "UPDATE tokens SET userAccessTokenSecret = NULL WHERE $where";
-                    if( ! $this->sql->execute_query( $query ) ){
-                        $this->status->error( sprintf( 'Sql failed %s (%s)', $query, $this->sql->lasterror ) );
+                    if( ! $this->mcp()->sign_out( array( $query ), $users, 'deregistered' ) ){
+                        $this->status->error( 'Failed to clear the login of a deregistered token' );
                     }
                 }
             }

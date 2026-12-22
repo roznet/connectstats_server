@@ -8,7 +8,26 @@ SELECTs with WHERE and ORDER BY, no MySQL-only functions.
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, Protocol, Sequence
+import threading
+from contextlib import contextmanager
+from typing import Any, Iterator, Protocol, Sequence
+
+
+class ConnectionSlots:
+    """At most 8 connections at once, under the 10 MySQL gives each user: the next ones wait their
+    turn instead of failing, up to 10 seconds."""
+
+    def __init__(self, slots: int = 8, wait: float = 10):
+        self._free, self._wait = threading.BoundedSemaphore(slots), wait
+
+    @contextmanager
+    def one(self) -> Iterator[None]:
+        if not self._free.acquire(timeout=self._wait):
+            raise TimeoutError("no database connection free")
+        try:
+            yield
+        finally:
+            self._free.release()
 
 
 class Database(Protocol):
@@ -27,8 +46,13 @@ class MySQLDatabase:
 
     def __init__(self, host: str, port: int, user: str, password: str, database: str):
         self._args = dict(host=host, port=port, user=user, password=password, database=database)
+        self._slots = ConnectionSlots()
 
     def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        with self._slots.one():
+            return self._query(sql, params)
+
+    def _query(self, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
         import pymysql
         import pymysql.cursors
 

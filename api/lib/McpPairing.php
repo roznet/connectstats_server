@@ -424,7 +424,8 @@ class McpPairing {
         // Pairings first: the MCP service turns an allowed one into a connection while holding its lock
         $n = $this->change("UPDATE mcp_pairings SET pairing_state = 'refused' WHERE pairing_state IN ('waiting', 'typed', 'allowed')$who");
         if ($n === false) {
-            // Not created yet (first request after a deploy): there is nothing to end
+            // Not created yet (first request after a deploy): there is nothing to end. The four tables
+            // are created together, so without this one there is no mcp_connections either
             return $this->errno == self::NO_SUCH_TABLE;
         }
         $n = $this->change("UPDATE mcp_connections SET revoked_at = UNIX_TIMESTAMP(), revoked_why = ? WHERE revoked_at IS NULL$who", 's', $why);

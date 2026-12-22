@@ -15,6 +15,8 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator, Protocol, Sequence
 
+from .db import ConnectionSlots
+
 log = logging.getLogger("connectstats_mcp.audit")
 
 
@@ -57,9 +59,19 @@ class MySQLAuthDatabase:
 
     def __init__(self, host: str, port: int, user: str, password: str, database: str):
         self._args = dict(host=host, port=port, user=user, password=password, database=database)
+        self._slots = ConnectionSlots()
 
     @contextmanager
     def transaction(self) -> Iterator[Transaction]:
+        try:
+            with self._slots.one(), self._transaction() as tx:
+                yield tx
+        except TimeoutError:
+            log.error("auth database: no connection free")
+            raise AuthUnavailable from None
+
+    @contextmanager
+    def _transaction(self) -> Iterator[Transaction]:
         import pymysql
         import pymysql.cursors
 

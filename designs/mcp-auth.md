@@ -43,7 +43,7 @@ The clients identify themselves with a *client ID metadata document* (CIMD): the
 - **The enabled clients are written in our code, with their redirects. Any other `client_id` is refused.** No registration endpoint (dynamic registration is open to anyone, and deprecated in the 2026-07-28 spec), no clients table, and we never fetch a URL a caller gave us (no SSRF).
 - If one of the documents changes, logins fail closed until we update the code. A scheduled check can compare them and warn.
 - Redirects match exactly. The only exception is the port, and only for Claude Code's two loopback addresses (RFC 8252).
-- All are public clients: no secret. PKCE (S256, required) protects the code. Nothing stops another program from using Claude Code's `client_id`, but its code can only go to the computer where the pairing code was typed.
+- All are public clients: no secret. PKCE (S256, required) protects the code. Nothing stops another program from using Claude Code's `client_id`, but its code can only go to the computer where the pairing code was typed. Someone who follows a stranger's link ends on a dead `localhost` address that holds the code: our page says never to give that address to anyone.
 - **Antigravity's sign-in is the easiest to abuse**, so it comes later: its page shows the authorization code, and the user copies it into Antigravity. Someone could start a sign-in on their own computer, send the link to a user, and ask for the code "to finish the setup". PKCE doesn't help, as the attacker started the sign-in. For this client our page and the app both say: only continue if you started this in Antigravity yourself, and never send the code to anyone.
 - Antigravity's *Remote Agents* run at Google, don't use CIMD and need open registration or fixed credentials: not supported.
 - Adding a client is a code change and a review: who gets the data, where it redirects, how its sign-in can be abused.
@@ -201,15 +201,19 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - After the code is typed the page answers directly and reloads with `Refresh`; it doesn't redirect, as `form-action 'self'` also applies to where a form's answer redirects.
 - With `Referrer-Policy: no-referrer` browsers send `Origin: null` for our own form. So `Origin` only refuses what is certainly foreign, and the cookie with the CSRF token decides.
 - Signing out and ending MCP access are **one transaction** (`McpPairing::sign_out()`): both or neither. When it fails, a deregistration answers 503 (it was 500, also for a push without an identifier) and `user_disconnect` answers 503 with nothing changed.
-- A deregistration naming one OAuth 1.0 token leaves the connections: the user's other logins are still there.
+- A deregistration naming one OAuth 1.0 token leaves the connections as long as the user has another login. They end when it was the last one, or when we don't know the token.
 - A user on `config.php`'s list but not on the service's gets the same page as anyone, then `access_denied`.
-- Lifetimes are in `oauth_store.py` and `McpPairing.php`, limits in `OAuthService`. The limits are in memory: a restart forgets them.
+- Lifetimes are in `oauth_store.py` and `McpPairing.php`, limits in `OAuthService`. The limits are in memory, one table each, so filling one doesn't close the others: a restart forgets them.
+- Wrong access tokens are logged, not blocked by address: claude.ai's users share its addresses.
+- Each MySQL user has 10 connections and the service uses at most 8: more requests wait up to 10 seconds, then get an error.
 
 **Known limits**
 - **Logging out in the app doesn't end access yet**: the app doesn't call `user_disconnect`, it only clears the phone ([authentication](authentication.md)). The app part (issue #57) must call the server at logout. Until then `mcp_pair.php --revoke-user`, and the 90 days without the app, are what end it.
 - 100 wrong codes in 10 minutes, from anywhere, stop everyone's pairing for up to 10 minutes. Someone could do that on purpose: it blocks new connections, not those that exist.
+- 200 valid sign-in requests in 10 minutes, from anywhere, do the same.
+- Pairing the same client again doesn't end its earlier connection, as it may be another computer. `mcp_pair.php` says how many there are; the app's list (issue #57) should make old ones easy to end, above all after a refused refresh.
 - A client that sends its authorization code twice, even as a retry, loses the connection and has to pair again: strict, as designed.
-- The service still shares the default Docker network. The network, Caddy, alerts and deploy are issue #56.
+- The service still shares the default Docker network. The network, Caddy, alerts and deploy are issue #56. **Needed there before it is public**: body and header timeouts and connections per address in Caddy (the service gives up on a slow form after 5 seconds, but 60 idle connections still fill it), parallel calls and answer size per user, and `CS_MCP_TRUSTED_PROXIES` set to Caddy's address alone.
 
 **Settings of the service**: at the top of `docker-compose.mcp.yml`. OAuth is chosen by the presence of `CS_MCP_AUTH_DB_PASSWORD`, and refused together with `CS_MCP_TOKENS`. `CS_MCP_TRUSTED_PROXIES` must hold Caddy's address once it's in front, or every caller shares one address and its limits.
 
