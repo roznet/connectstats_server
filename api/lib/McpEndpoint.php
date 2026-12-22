@@ -55,8 +55,6 @@ class McpEndpoint {
 
     /** Ends the request unless it's the right method, from a signed-in app */
     function __construct($method) {
-        // `?verbose=1` would print queries and pushes into the answer
-        unset($_GET['verbose'], $_GET['debug']);
         $this->process = new GarminProcess();
         header('Content-Type: application/json');
         header('Cache-Control: no-store');
@@ -68,6 +66,11 @@ class McpEndpoint {
         $this->token_id = $this->id('token_id');
         if (self::is_oauth1()) {
             $this->refuse('login_needed');
+        }
+        // authenticate_header() takes anything else for an OAuth 1.0 signature
+        if (!self::is_bearer()) {
+            header('HTTP/1.1 401 Unauthorized error');
+            exit;
         }
         // Before the check, which can't tell a wrong token from a database that doesn't answer
         $res = $this->process->sql->connection->query(sprintf('SELECT cs_user_id FROM tokens WHERE token_id = %d', $this->token_id));
@@ -86,6 +89,10 @@ class McpEndpoint {
     /** Signed the OAuth 1.0 way, which a login with a server_token can still do */
     static function is_oauth1() {
         return strncasecmp(apache_request_headers()['Authorization'] ?? '', 'OAuth ', 6) === 0;
+    }
+
+    static function is_bearer() {
+        return strncasecmp(apache_request_headers()['Authorization'] ?? '', 'Bearer ', 7) === 0;
     }
 
     /** A field of the request, '' when missing or not a text */

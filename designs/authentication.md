@@ -176,6 +176,8 @@ $process->authenticate_system_call();
 
 This verifies the request came from a trusted internal source using the same OAuth mechanism but with service credentials.
 
+**No verbose or debug by request:** `?verbose=1` and `?debug=1` do nothing. Queries and traces are printed only by scripts, or with `ROZNET_VERBOSE=1` / `ROZNET_DEBUG=1` in the environment, and a refused request is always a 401.
+
 ## Token Storage
 
 Tokens are stored in the `tokens` table:

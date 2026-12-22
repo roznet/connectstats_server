@@ -34,6 +34,13 @@ include_once( dirname( __DIR__, 1 ) ) . '/api/sql_helper.php';
 include( 'config_bugreport.php' );
 include( 'bugreport.php' );
 
+// Before any output, for the status code
+$bugreport = new BugReport();
+$bugreport->process();
+if( $bugreport->refused ){
+    http_response_code( $bugreport->refused == 'too_many' ? 429 : 503 );
+}
+
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -191,6 +198,25 @@ include( 'bugreport.php' );
 		<?php
 		}
 
+		//----------OUTPUT Upload refused ---------------------------------------//
+		function output_refused(){
+		?>
+		<div class="card warning">
+			<h2>Please try again later</h2>
+			<p>Reports can't be received right now, usually because too many were sent in a short time. Please send yours again in an hour.</p>
+		</div>
+		<?php
+		}
+
+		//----------OUTPUT File not kept ---------------------------------------//
+		function output_file_refused(){
+		?>
+		<div class="card warning">
+			<p>The log files could not be saved, but you can still describe the issue below.</p>
+		</div>
+		<?php
+		}
+
 		//----------OUTPUT Outdated Version ---------------------------------------//
 		function output_outdated_version($bugreport){
 		?>
@@ -236,10 +262,6 @@ include( 'bugreport.php' );
 		}
 		//---------- START OF HTML ---------------------------------------//
 
-		$bugreport = new BugReport();
-
-		$bugreport->process();
-
 		if( $bugreport->updated ){
 			print( '<div class="card success"><h2>Thank you!</h2>' );
 			if( !$bugreport->has_valid_email() ){
@@ -251,11 +273,16 @@ include( 'bugreport.php' );
 			output_bug_description($bugreport);
 			$bugreport->send_email_if_necesssary();
 		}else{
-			if( $bugreport->is_outdated_version() ){
+			if( $bugreport->refused ){
+				output_refused();
+			}elseif( $bugreport->is_outdated_version() ){
 				output_outdated_version($bugreport);
 			}elseif($bugreport->disabled){
 				output_connectstats_disabled($bugreport);
 			}else{
+				if( $bugreport->file_refused ){
+					output_file_refused();
+				}
 				output_connectstats_main();
 				output_form($bugreport);
 			}

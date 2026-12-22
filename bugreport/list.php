@@ -49,7 +49,9 @@ class BugReport {
     function email_url( $row ){
         $sub = sprintf( "Re: %s BugReport [%d]", $row['applicationName'], $row['id'] );
         $body = sprintf( "\nDescription: %s\nEmail: %s\nVersion: %s\nPlatform: %s\nDate: %s\nId: %d\n", $row['description'], $row['email'], $row['version'], implode( ' ', array( $row['systemName'], $row['systemVersion'], $row['platformString'] ) ), $row['updatetime'], $row['id'] );
-        return sprintf( 'mailto:%s?subject=%s&body=%s', $row['email'],rawurlencode($sub),rawurlencode($body) );
+        // Typed by anyone: `x@y.z?bcc=...` would add recipients to the reply. An invalid one is still in the body
+        $to = filter_var( $row['email'], FILTER_VALIDATE_EMAIL ) ? str_replace( '%40', '@', rawurlencode( $row['email'] ) ) : '';
+        return sprintf( 'mailto:%s?subject=%s&body=%s', $to, rawurlencode($sub), rawurlencode($body) );
     }
     function reply_link($row){
         $url = $this->email_url( $row );

@@ -269,7 +269,7 @@ class Auth {
                 $reconstructed = str_replace('Authorization: ', '', $reconstructed);
                 $reconmaps = $this->interpret_authorization_header($reconstructed);
 
-                if (urldecode($reconmaps['oauth_signature']) == urldecode($maps['oauth_signature'])) {
+                if (hash_equals(urldecode($reconmaps['oauth_signature']), urldecode($maps['oauth_signature']))) {
                     $failed = false;
                 }
             }
@@ -460,11 +460,8 @@ class Auth {
      * Handle authentication failure - log and die with 401
      */
     private function auth_failed($reason = '') {
-        if ($this->verbose) {
-            $this->log('ERROR', 'authorization failed: %s', $reason);
-        } else {
-            header('HTTP/1.1 401 Unauthorized error');
-        }
+        header('HTTP/1.1 401 Unauthorized error');
+        $this->log('ERROR', 'authorization failed: %s', $reason);
         die;
     }
 }
