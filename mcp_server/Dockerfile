@@ -19,7 +19,7 @@ COPY mcp_server/connectstats_mcp /app/connectstats_mcp
 
 USER nobody
 EXPOSE 8090
-HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')" || exit 1
 ENTRYPOINT ["python", "-m", "connectstats_mcp"]
 CMD ["http"]
 

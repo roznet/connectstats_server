@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator, Protocol, Sequence
 
+from .audit import FAILURE
 from .db import ConnectionSlots
 
 log = logging.getLogger("connectstats_mcp.audit")
@@ -67,7 +68,7 @@ class MySQLAuthDatabase:
             with self._slots.one(), self._transaction() as tx:
                 yield tx
         except TimeoutError:
-            log.error("auth database: no connection free")
+            log.error("auth database: no connection free", extra=FAILURE)
             raise AuthUnavailable from None
 
     @contextmanager
@@ -85,7 +86,7 @@ class MySQLAuthDatabase:
             conn.commit()
         except pymysql.MySQLError as e:
             # The number only: the text can hold a value (duplicate key) or the account's name
-            log.error("auth database error %s %s", type(e).__name__, e.args[0] if e.args else "")
+            log.error("auth database error %s %s", type(e).__name__, e.args[0] if e.args else "", extra=FAILURE)
             raise AuthUnavailable from None
         finally:
             if conn is not None:

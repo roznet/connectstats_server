@@ -26,6 +26,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from . import pages
+from .audit import FAILURE, REFUSED
 from .auth import LOCAL_HOSTS
 from .auth_db import AuthUnavailable
 from .limits import Network, RateLimiter, client_address
@@ -145,6 +146,8 @@ class OAuthService:
     TOKENS = (60, 60)
     POLLS = (120, 60)
     BAD_TOKENS = (60, 60)
+    # Everything together, before any work. claude.ai's users share its addresses: room for several
+    REQUESTS, AT_ONCE = (600, 60), 20
 
     def __init__(self, store: AuthStore, public_url: str, proxies: tuple[Network, ...] = (),
                  limiter: RateLimiter | None = None):
@@ -171,8 +174,9 @@ class OAuthService:
 
     def within(self, name: str, key: str, limit: tuple[int, int]) -> bool:
         ok = self.limiter.hit(name, key, *limit)
-        if not ok:
-            log.warning("limit reached: %s from %s", name, key)
+        # Once per window: whoever sends thousands must not fill the disk with our own lines
+        if not ok and self.limiter.hit(f"{name}, logged", key, 1, limit[1]):
+            log.warning("limit reached: %s from %s", name, key, extra=REFUSED)
         return ok
 
     # --- metadata
@@ -206,7 +210,7 @@ class OAuthService:
             return too_many
 
         def refuse(why: str) -> Response:
-            log.warning("sign-in refused from %s: %s", address, why)
+            log.warning("sign-in refused from %s: %s", address, why, extra=REFUSED)
             return page(pages.message_page("This can't be connected", "The request didn't come from an application "
                                            "ConnectStats knows. Nothing was shared."), 400)
 
@@ -225,7 +229,7 @@ class OAuthService:
         state = params.get("state", "")
 
         def error(code: str, description: str) -> Response:
-            log.warning("sign-in refused from %s, %s: %s", address, client.name, description)
+            log.warning("sign-in refused from %s, %s: %s", address, client.name, description, extra=REFUSED)
             echo = {"state": state} if STATE.fullmatch(state) else {}
             return self.back(redirect_uri, error=code, error_description=description, **echo)
 
@@ -294,7 +298,7 @@ class OAuthService:
         # CSRF token decide, these only refuse what is certainly from elsewhere
         if (request.headers.get("origin", "null") not in ("null", self.issuer)
                 or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
-            log.warning("pairing code refused from %s: sent by another site", address)
+            log.warning("pairing code refused from %s: sent by another site", address, extra=REFUSED)
             return self._over()
         secret = self.secret(request)
         if not secret:
@@ -302,14 +306,14 @@ class OAuthService:
         # Limits before the body: reading it is what a slow caller would abuse
         if (self.limiter.over("wrong codes", "all", self.ALL_WRONG_CODES[0])
                 or not self.within("codes", address, self.CODES)):
-            log.warning("pairing code not checked, too many: %s", address)
+            log.warning("pairing code not checked, too many: %s", address, extra=REFUSED)
             return page(pages.message_page("Too many attempts", "Wait ten minutes, then connect again."), 429)
         try:
             fields = await form(request)
         except BadRequest:
             return self._over()
         if not hmac.compare_digest(self.csrf(secret), fields.get("csrf", "").encode("ascii", "replace").decode()):
-            log.warning("pairing code refused from %s: no sign-in in this browser", address)
+            log.warning("pairing code refused from %s: no sign-in in this browser", address, extra=REFUSED)
             return self._over()
         result = await anyio.to_thread.run_sync(self.store.type_code, secret, fields.get("code", ""))
         if result == "typed":
@@ -336,10 +340,10 @@ class OAuthService:
             return oauth_error("invalid_request", str(e))
         client = CLIENTS.get(params.get("client_id", ""))
         if client is None:
-            log.warning("token refused from %s: unknown client", address)
+            log.warning("token refused from %s: unknown client", address, extra=REFUSED)
             return oauth_error("invalid_client", "unknown client", 401)
         if params.get("resource") != self.resource:
-            log.warning("token refused from %s: resource missing or not ours", address)
+            log.warning("token refused from %s: resource missing or not ours", address, extra=REFUSED)
             return oauth_error("invalid_target", "resource must be this server's")
 
         grant_type = params.get("grant_type")
@@ -358,7 +362,7 @@ class OAuthService:
             return oauth_error("unsupported_grant_type", "authorization_code or refresh_token")
 
         if isinstance(result, str):
-            log.warning("token refused from %s, %s: %s %s", address, client.name, grant_type, result)
+            log.warning("token refused from %s, %s: %s %s", address, client.name, grant_type, result, extra=REFUSED)
             # The same words for every reason: used, expired, unknown or ended
             return oauth_error(result, "connect again" if result == "invalid_grant" else "more than was allowed")
         return JSONResponse({"access_token": result.access_token, "token_type": "Bearer", "expires_in": result.expires_in,
@@ -388,6 +392,7 @@ class Guard:
 
     def __init__(self, app: Callable[..., Awaitable[None]], service: OAuthService):
         self.app, self.service = app, service
+        self._running: dict[str, int] = {}  # per address. One event loop, so no lock
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -414,7 +419,7 @@ class Guard:
                     # Written down, not blocked: claude.ai's users share its addresses, so one of them with
                     # a dead token would stop the others. Guessing 32 random bytes isn't a risk
                     if service.limiter.over("bad tokens", address, service.BAD_TOKENS[0] - 1):
-                        log.warning("many wrong tokens from %s", address)
+                        log.warning("many wrong tokens from %s", address, extra=REFUSED)
                     service.limiter.hit("bad tokens", address, *service.BAD_TOKENS)
             await send(message)
 
@@ -427,14 +432,25 @@ class Guard:
         if scope["path"] != "/health" and [h.lower() for h in headers.getlist("host")] != [service.host.lower()]:
             await answer(oauth_error("invalid_request", "unknown host", 421))
             return
+        # /health too: only the container itself has the address it comes from
+        if self._running.get(address, 0) >= service.AT_ONCE or not service.within("requests", address, service.REQUESTS):
+            response = oauth_error("temporarily_unavailable", "too many requests", 429)
+            response.headers["Retry-After"] = "30"
+            await answer(response)
+            return
+        self._running[address] = self._running.get(address, 0) + 1
         try:
             await self.app(scope, receive, guarded_send)
         except Exception as e:
             if not isinstance(e, AuthUnavailable):
                 # The type only: a message could hold what was sent
-                log.error("unexpected error %s on %s", type(e).__name__, scope["path"])
+                log.error("unexpected error %s on %r", type(e).__name__, scope["path"], extra=FAILURE)
             if started:
                 raise RuntimeError("answer interrupted") from None
             failed = True
+        finally:
+            self._running[address] -= 1
+            if not self._running[address]:
+                del self._running[address]
         if failed:
             await answer(oauth_error("temporarily_unavailable", "try again later", 503))

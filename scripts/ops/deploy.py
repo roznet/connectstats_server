@@ -138,11 +138,20 @@ def areas(changed: list[str]) -> set[str]:
             out.add("docker")
         elif p.startswith(("api/", "bugreport/")) or p == ".htaccess":
             out.add("php")
+        elif p.startswith("mcp_server/"):
+            out.add("mcp")
         elif p.startswith(("setup/", "scripts/", ".github/")):
             out.add("tests/tools")
         else:
             out.add("other")
     return out
+
+
+def mcp_image_changed(changed: list[str]) -> bool:
+    """Whether the MCP service's image or settings change, so that its container must be a new one."""
+    return any(p in ("mcp_server/Dockerfile", "mcp_server/requirements.txt", "docker-compose.mcp.yml",
+                     "docker-compose.mcp-public.yml", "setup/sample-backfill-activities.json")
+               or p.startswith("mcp_server/connectstats_mcp/") for p in changed)
 
 
 # --- state of the server -----------------------------------------------------------------
@@ -373,6 +382,14 @@ echo @@end"""
     rep.notes += [f"    {st:<8} {msg}" for st, msg in found]
 
 
+def mcp_plan(state: str, changed: list[str]) -> tuple[str, str, str]:
+    if not state:
+        return SKIP, "not on this server", "leave `mcp` out of the build and the switch"
+    if state != "running":
+        return WARN, f"off ({state})", "someone stopped it: build it, but leave it off"
+    return OK, "running", "build and switch it too" + ("" if mcp_image_changed(changed) else ", nothing changes in it")
+
+
 # --- preflight ----------------------------------------------------------------------------
 
 PREFLIGHT = r"""
@@ -381,6 +398,7 @@ echo @@dirty; git status --short
 echo @@disk; df -P / | tail -1
 echo @@app; docker compose exec -T app ps -eo pid,ppid,etimes,args </dev/null
 echo @@worker; docker compose exec -T worker ps -eo pid,ppid,etimes,args </dev/null
+echo @@mcp; docker compose ps -a mcp --format "{{.State}}" </dev/null 2>/dev/null
 echo @@config; docker compose exec -T app php <<'PHP'
 <?php
 include('config.php');
@@ -430,7 +448,7 @@ def cmd_preflight(a) -> Report:
     rep.add("local checkout", OK if same else WARN, here[:7] + (" dirty" if dirty else ""),
             "" if same else "not what deploys: run the tests from a clean checkout of TARGET_SHA")
 
-    code = kinds & {"php", "docker", "mysql", "other"}
+    code = kinds & {"php", "docker", "mysql", "mcp", "other"}
     rep.add("tests", OK if code else SKIP, "stack.py test full" if code else "none needed",
             "run them on TARGET_SHA" if code else "no server code in the range")
     if "mysql" in kinds:
@@ -439,8 +457,15 @@ def cmd_preflight(a) -> Report:
     for p in changed:
         if p.startswith("docker/worker/"):
             rep.add("worker script", WARN, p, "run it by hand after the deploy, cron won't tell you")
-        elif p in ("docker-compose.yml", "docker-compose.prod.yml", "docker/Dockerfile"):
+        elif p in ("docker-compose.yml", "docker-compose.prod.yml", "docker/Dockerfile",
+                   "docker-compose.mcp.yml", "docker-compose.mcp-public.yml"):
             rep.add("docker", WARN, p, "read the diff: which services are recreated?")
+        elif p.startswith("docker/caddy/"):
+            rep.add("caddy", WARN, p, "caddy keeps the old file until it is recreated: a step of its own")
+    rep.add("MCP service", *mcp_plan(s["mcp"], changed))
+    if s["mcp"] and "mcp_server/create_db_user.sh" in changed:
+        rep.add("MCP database users", WARN, "create_db_user.sh changed",
+                "run it after app is up (it creates the tables) and right before the new mcp starts")
     for path in ("api/shared.php", "api/queue.php"):
         old, new = schema_version_at(server, path), schema_version_at(target, path)
         if old != new:
@@ -481,7 +506,7 @@ def cmd_preflight(a) -> Report:
 
     if a.no_rehearsal:
         rep.add("schema rehearsal", SKIP, "", "--no-rehearsal")
-    elif not code:
+    elif not code - {"mcp"}:
         rep.add("schema rehearsal", SKIP, "", "no server code in the range")
     elif conf:
         notes, rep.notes = rep.notes, []
@@ -500,6 +525,8 @@ for s in $(docker compose ps --services); do
   id=$(docker compose ps -q "$s" | head -1)
   echo "$s $(docker inspect -f '{{.Created}} {{.State.Status}}{{if .State.Health}} {{.State.Health.Status}}{{end}}' "$id")"
 done
+echo @@mcp; docker compose ps -a mcp --format "{{.State}}" </dev/null 2>/dev/null
+echo @@mcpurl; docker compose exec -T worker printenv CHECK_MCP_URL </dev/null
 echo @@smoke
 docker compose exec -T worker sh -c 'cd /var/www/html/prod/api/connectstats && php smoke_test.php "$@"' sh --revision=__SHA__ __BASE__ </dev/null 2>&1
 echo "exit=$?"
@@ -539,6 +566,21 @@ def get_json(url: str):
             return {"error": f"HTTP {exc.code}"}
     except (OSError, ValueError) as exc:
         return {"error": str(exc)[:120]}
+
+
+def check_mcp(url: str) -> tuple[str, str, str]:
+    """The public MCP service from here, as a client would: who it says it is, and that it refuses."""
+    issuer = get_json(f"{url}/.well-known/oauth-authorization-server").get("issuer")
+    if issuer != url:
+        return PROBLEM, url, f"the metadata's issuer is {issuer}"
+    try:
+        req = urllib.request.Request(f"{url}/mcp", data=b"{}", headers={"Content-Type": "application/json"})
+        status = urllib.request.urlopen(req, timeout=20).status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except OSError as exc:
+        return PROBLEM, url, str(exc)[:120]
+    return OK if status == 401 else PROBLEM, url, f"{status} without a token" + ("" if status == 401 else ", expected 401")
 
 
 def cmd_verify(a) -> Report:
@@ -596,11 +638,20 @@ def cmd_verify(a) -> Report:
         if svc in ("app", "worker"):
             rep.add(svc, OK if new and up else PROBLEM, state or "?",
                     "recreated" if new else f"created {created[:19]}, before the deploy")
+        elif svc == "mcp":
+            must = mcp_image_changed(git("diff", "--name-only", a.server_sha, a.target_sha).stdout.split())
+            rep.add(svc, OK if up and (new or not must) else PROBLEM, state or "?", "recreated" if new else
+                    "still the old one, and it changed: build and recreate it" if must else "nothing changed in it")
         else:
             rep.add(svc, PROBLEM if not up else WARN if new else OK, state or "?",
                     "was recreated: it must not restart in a routine deploy" if new else "untouched")
     for svc in {"app", "worker", "db"} - seen:
         rep.add(svc, PROBLEM, "not running")
+
+    if s["mcp"] and "mcp" not in seen:
+        rep.add("mcp", WARN, f"off ({s['mcp']})", "right only if it was off before the deploy")
+    elif s["mcp"] and s["mcpurl"]:
+        rep.add("MCP address", *check_mcp(s["mcpurl"]))
 
     smoke_ok = s["smoke"].endswith("exit=0")
     rep.add("smoke test", OK if smoke_ok else PROBLEM, "passed" if smoke_ok else "failed",

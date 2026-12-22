@@ -58,8 +58,9 @@ jobs:
         run: |
           cp .env.sample .env
           # The containers run as 2000:2000
-          mkdir -p data/mysql data/bugs data/state data/log data/assets
+          mkdir -p data/mysql data/bugs data/state data/log data/assets data/mcp-log
           sudo chown -R 2000:2000 data
+          sudo chmod g+w data/mcp-log
       - name: Build and start
         run: docker compose up -d --build --wait --wait-timeout 300
       - name: test.py full
@@ -69,6 +70,9 @@ jobs:
       - name: test.py mcp
         # The MCP service with both its MySQL users, and its log checked for secrets
         run: python3 scripts/ops/stack.py test mcp -v
+      - name: test.py mcp-public
+        # The same service behind Caddy on its own networks, as on a server
+        run: python3 scripts/ops/stack.py test mcp-public
       - name: Container logs
         if: failure()
         run: docker compose logs --tail 200

@@ -1,6 +1,6 @@
 # MCP Authentication and Security
 
-> The service, its tables and `mcp_pair.php` are built (issue #55), and the app's endpoints with their pushes (issue #57), on the local stack only: nothing is public, and the app has no screen yet. What was built and where it departs from this design: "As built" below. Design of issue #5. How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. **Changed 2026-12-22: users connect by pairing with the ConnectStats app, not by a Garmin login.**
+> The service, its tables and `mcp_pair.php` are built (issue #55), the app's endpoints with their pushes (issue #57), and what makes the service public (issue #56, "Public service" below): it goes live where `docker-compose.mcp-public.yml` is used. The app has no screen yet. What was built and where it departs from this design: "As built" below. Design of issue #5. How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. **Changed 2026-12-22: users connect by pairing with the ConnectStats app, not by a Garmin login.**
 
 The data is health and location data, and the address is public. Rule for every choice here: **closed by default, and the smallest thing that works for the clients we chose**. Anything broader has to be argued for.
 
@@ -165,7 +165,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - Caddy has a separate host for it and forwards only the paths it needs. No port published on the host.
 - Its own Docker networks: it reaches `db`, not the internet nor the app. Adding `db` to a network recreates it, so do it with a planned MySQL restart, not in a routine deploy.
 - Done in `docker-compose.mcp.yml`: not root, read-only filesystem, all capabilities dropped, `no-new-privileges`, memory and process limits.
-- Done: base image pinned by digest, Python packages pinned with hashes. To do: vulnerability alerts.
+- Done: base image pinned by digest, Python packages pinned with hashes, vulnerability alerts on the packages. GitHub has none for images: Dependabot proposes newer builds.
 - No filter on addresses: claude.ai calls from Anthropic's published ranges, but Claude Code and Antigravity call from the user's computer. A connection made by claude.ai can be tied to Anthropic's connector ranges (`160.79.104.0/21`, `153.61.216.0/21`), so its token is useless elsewhere. An extra barrier, never the only one.
 
 **Requests**
@@ -216,7 +216,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - 200 valid sign-in requests in 10 minutes, from anywhere, do the same.
 - Pairing the same client again doesn't end its earlier connection, as it may be another computer. `mcp_pair.php` says how many there are, and the app's list gives created and last used, to find the old ones, above all after a refused refresh.
 - A client that sends its authorization code twice, even as a retry, loses the connection and has to pair again: strict, as designed.
-- The service still shares the default Docker network. The network, Caddy, alerts and deploy are issue #56. **Needed there before it is public**: body and header timeouts and connections per address in Caddy (the service gives up on a slow form after 5 seconds, but 60 idle connections still fill it), parallel calls and answer size per user, and `CS_MCP_TRUSTED_PROXIES` set to Caddy's address alone.
+- Without `docker-compose.mcp-public.yml` (local stack, stdio on the server) the service shares the default Docker network.
 
 **Settings of the service**: at the top of `docker-compose.mcp.yml`. OAuth is chosen by the presence of `CS_MCP_AUTH_DB_PASSWORD`, and refused together with `CS_MCP_TOKENS`. `CS_MCP_TRUSTED_PROXIES` must hold Caddy's address once it's in front, or every caller shares one address and its limits.
 
@@ -247,6 +247,39 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - A device belongs to the last user who registered it. A phone whose user logged out still gets that user's pushes until someone else logs in on it.
 - An outage of the file storage during the conversion counts files as having no data, and it can end as `done` with files missing. `reprocess_activity_metrics.php --user=N --fitsession` shows and repairs that.
 
+## Public service (issue #56)
+
+| Part | Where |
+|---|---|
+| On/off, networks, settings | `docker-compose.mcp-public.yml`; going live, off switch: `docker/README.md` |
+| Its host in Caddy | `docker/caddy/mcp.caddy` |
+| Log files, alerts | `mcp_server/connectstats_mcp/audit.py`, read by `docker/worker/check_status.sh` |
+| Limits | `server.py` (tools), `oauth.py` (`OAuthService`, `Guard`), `limits.py` |
+| Rehearsal with real networks and Caddy | `scripts/ops/stack.py test mcp-public` |
+
+- **A compose file of its own**, not a change to the existing ones: otherwise new networks would have appeared on `db` at the next pull, and any plain `up` would have restarted MySQL. It keeps the service's profile, so a plain `up` never starts it and `stop` stays stopped.
+- **Two networks**, both `internal` and with Docker's `isolated` gateway mode: `internal` alone still lets a container reach the server itself (SSH) at the gateway's address. The service does reach Caddy, and so the app's public address through it: no more than anyone on the internet.
+- **Caddy has a fixed address**, the only one in `CS_MCP_TRUSTED_PROXIES`, outside the range Docker gives out. The service has none: a second container (stdio) could not start next to it.
+- **Caddy can't limit connections per address** without a plugin, and adding one means building our own Caddy. Instead it reads the whole body before it takes a place in the service, opens at most 40 connections to it (it has 60), and the service counts requests per address. Caddy's body timeout is per port, so it would also cut the app's slow uploads: left out.
+- **Limits**: per address 600 requests a minute and 20 at once (generous, as claude.ai's users share its addresses); per connection 60 calls a minute; per user 120, 3 running and 10 waiting up to 20 s. Waiting rather than refusing, because Claude asks several things at once. An answer over 500 kB is refused with a hint to ask for less. A query stops after 20 s.
+- **The log is a file on the Volume**, because a container's own log goes away at each deploy. Kept 90 days by age. Each limit is written once per window, so that a flood doesn't fill the disk. If the folder can't be written the service doesn't start.
+- **Off is a 503**, never a 401, which would make clients drop their tokens.
+- Not done: tying a claude.ai connection to Anthropic's addresses. It's possible now that the caller's address is known.
+
+### Alerts
+
+The service writes a line with `ALERT`; the status check fails while there is one from the last 24 hours, and shows it. That reuses the one channel that already reaches us. The delay is the time between two status checks.
+
+| Line | Means | Do |
+|---|---|---|
+| `connection N: ... used twice` | A code or refresh token was stolen, or a client repeated itself. The connection is already ended | Read the lines around it, pair again |
+| `10 wrong pairing codes in an hour` | Someone guesses | Off switch if it goes on |
+| `100 refused requests in an hour` | A scanner, or a client whose identity changed | Read the lines before it |
+| `20 failed requests in an hour` | Database or code problem | Read the lines before it |
+| `connection N: 1000 calls` / `50 MB in a day` | A runaway or stolen connection | `mcp_pair.php --revoke=N` |
+
+The counts are in memory: a restart starts them again.
+
 ## What the MCP SDK does, and what we add
 
 Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (on). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
@@ -268,8 +301,8 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 2. [x] Build the service, the tables and `mcp_pair.php`, on the local stack. Claude Code and claude.ai only (issue #55)
 3. [x] Tests for every refusal, not only for the sign-in that works: wrong client, redirect, `resource`, PKCE, state, browser; pairing code wrong, expired, used, another user's, typed twice in parallel; Allow from another app login, too late, or without a typed code; authorization code and refresh token reused, also in parallel; expired; revoked; paused; logged out; missing scope; another user's activity; user not on the allow-list; app login with OAuth 1.0; fixed token on the public address. See [testing](testing.md)
 4. [x] Security review by an agent that didn't write it, then fix (PR #58)
-5. [ ] A planned MySQL restart for the network change (after PR #53, so the queue workers survive it), then DNS and Caddy, with an allow-list of one: our account
-6. [ ] The deploy skill builds and restarts the MCP service with the others: today its image is built by hand
+5. [ ] A planned MySQL restart for the network change, then DNS and Caddy, with an allow-list of one: our account. Built and rehearsed locally (issue #56), steps in `docker/README.md`
+6. [x] The deploy skill builds and restarts the MCP service with the others
 7. [ ] On our own account, paired from the command line:
    - from claude.ai (web and phone) and Claude Code
    - **a sign-in started in one Claude account, then opened and paired in a browser signed in to another: it must not connect the first one**
