@@ -138,7 +138,8 @@ class McpNotices {
     private function push($cs_user_id, array $message, $collapse_id, $expiration) {
         $process = $this->process;
         if (count($process->apns()->missing_config()) || ($process->sandbox() && empty($process->api_config['apn_allow_in_sandbox']))) {
-            $process->log('INFO', 'push not set up here: %s', json_encode($message));
+            // The event only: the text names the client and the browser, and task logs are kept for days
+            $process->log('INFO', 'push not set up here: %s', $message['mcp']);
             return 0;
         }
         $devices = $process->sql->connection->query(sprintf(

@@ -238,7 +238,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - Ending things (list, disconnect, logout) works for a user taken off the allow-list. Starting doesn't.
 - **A logout sent late** (no network at the time) says how long ago it was, so that it doesn't end what the user paired after logging in again. For a connection, what counts is when its code was created.
 - Allow from another login, for another user's pairing or for one that doesn't exist gives the same `too_late`.
-- **The history is converted once per user**, by their first connection: newest files first, in tasks of a minute at most so that Garmin's downloads get their turn, resumed where it stopped. A file that fails five times is skipped and the state is `failed` until `mcp_pair.php --cleanup` (daily) starts again after it. The same cleanup starts a history whose task was lost. Kept when the user disconnects: files imported since are already converted.
+- **The history is converted once per user**, by their first connection: newest files first, in tasks of a minute at most so that Garmin's downloads get their turn, resumed where it stopped. A file that fails five times is skipped and the state is `failed` until `mcp_pair.php --cleanup` (daily) starts again after it. The same cleanup starts a history whose task was lost, which it takes from a day without progress: if that task was only late, two work on the same user, which costs repeated work and nothing else (converted files are skipped). Kept when the user disconnects: files imported since are already converted.
 - These endpoints don't write `users_usage`: looking at the list isn't a sync, so a paused connection stays paused.
 
 **Known limits of this part**
