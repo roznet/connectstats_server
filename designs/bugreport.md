@@ -27,7 +27,7 @@ Handles the submission side:
 - Loads app status (disabled state, minimum version) from DB
 - `process()` dispatches between `save_bugreport()` (file upload) and `update_bugreport()` (form submit)
 - `status()` returns JSON for the app to check before submitting
-- `send_email_if_necesssary()` emails the report to a configured address via PHP `mail()`
+- `send_email_if_necesssary()` emails the report to a configured address (Resend, or PHP `mail()`), once per report
 
 ### Admin Class: `BugReport` (list.php)
 
@@ -46,6 +46,24 @@ Two-stage process driven by the iOS app:
 2. **Stage 2 - Description form**: Server renders an HTML form with the `id`. User enters description + optional email, submits. Server updates the DB row, then optionally sends an email notification.
 
 The page is shown in the app's web view, so it is styled like the app's iOS settings screens (system font, grouped background, rounded cards, the app's `#3583f3` accent, light and dark mode) with inline CSS and no external assets. Two pieces of its markup are a contract with the app: the app reads the hidden `#commonid` input with JavaScript to link follow-up reports, and the app's test target checks for `<input type="submit" class="buttonbox" value="submit" id="submit_button"/>` verbatim. Restyle through CSS, not by changing those elements.
+
+### Upload limits
+
+Anyone can upload, and the files are on the same disk as the database, so a full disk would stop everything. `save_bugreport()` checks, in `config_bugreport.php` keys with defaults:
+
+| Key | Default | Past it |
+|---|---|---|
+| `max_uploads_per_hour` | 10 per address (an IPv6 /64 counts as one) | 429, nothing stored |
+| `max_daily_mb` | 2048, files of the last 24 hours | Report taken, file not kept |
+| `max_total_mb` | 20480, all files | Same |
+| `min_free_mb` | 5120 free on the disk | Same |
+
+- **A report without its file beats no report**: only the per-address limit refuses. Otherwise the form is shown with a notice, and `filename` says why (`ERROR: not kept, ...`, also in the notification and the PHP log). A file that isn't a zip is treated the same way.
+- The app shows whatever page comes back, whatever the status, so a refusal is a page with a 429 (503 if the lock wasn't free in 20 s).
+- Addresses aren't stored: `gc_bug_uploads` holds a keyed hash, for an hour.
+- `description` and `email` are ignored at upload (the app never sends them there): `clean.php` deletes files of reports without them, so an upload alone can't escape the nightly cleanup.
+- PHP has received the whole file (64 MB at most) in its temporary folder before any of this runs.
+- When the total is full it stays full until old reports are deleted: nothing removes a described report's file.
 
 ### Gatekeeping (checked before showing the form)
 
@@ -73,6 +91,12 @@ The `status.php` endpoint exposes this as JSON: `{"status": 1}` (ok) or `{"statu
 | `filesize` | INT | Zip file size |
 | `updatetime` | DATETIME | When the report was created |
 | `replied` | DATETIME | When admin replied (set by `redirect_reply`) |
+| `update_token` | VARCHAR(64) | In the form's address: only the uploader can fill in the report |
+| `notified` | DATETIME | When the notification was claimed. Set once: sending the form again changes the report but sends no email. Cleared if the email failed |
+
+### `gc_bug_uploads`
+
+`upload_id`, `ts`, `sender` (keyed hash of the address): the uploads of the last hour, for the per-address limit.
 
 ### `gc_app_status`
 
@@ -100,15 +124,14 @@ The admin can also extract `.db` files from the zip into `bug_data_directory/sql
 ## Key Choices
 
 - **Two-stage submission**: The app uploads the file first, then the user fills in text. This keeps the file upload separate from user input and lets the server assign an ID before the form.
-- **Manual ID assignment**: `id = max(id) + 1` rather than auto-increment. The `commonid` field links related reports.
+- **Manual ID assignment**: `id = max(id) + 1` rather than auto-increment, under a MySQL lock (`GET_LOCK('bugreport_upload')`) so that two uploads can't get the same id. It also makes the limits exact, without rewriting an old table. The `commonid` field links related reports.
 - **Separate BugReport classes**: The submission and admin classes are in different files with different responsibilities. They share the same class name but are never loaded together.
 - **CLI-only cleanup**: `clean.php` guards against web access and only runs from command line.
 
 ## Gotchas
 
 - The two `BugReport` classes have the same name — never include both `bugreport.php` and `list.php` in the same request.
-- `list.php:show_one_for_id()` uses `$_GET['id']` directly in a SQL query (line 178) without parameterization. **This is a critical SQL injection vulnerability and should be fixed immediately using prepared statements.**
-- `export.php` also uses `$_GET['id']` in a raw SQL query (line 46). **This is a critical SQL injection vulnerability and should be fixed immediately using prepared statements.**
+- `mailto:` in `list.php`: the address was typed by anyone, so it's validated and encoded (`x@y.z?bcc=...` would add recipients to the reply). An invalid one leaves the recipient empty.
 - File paths in `saved_file_name()` use `strftime`, which is deprecated in PHP 8.1+. Consider migrating to `date()` or `DateTime`.
 - The email notification method is named `send_email_if_necesssary` (typo in the original: should be `send_email_if_necessary`).
 

@@ -443,21 +443,6 @@ class GarminProcess {
         $this->verbose = false;
         $this->status = new StatusCollector();
 
-        if( isset($_GET['verbose']) && $_GET['verbose']==1){
-            $this->set_verbose( true );
-        }
-        if( isset( $_GET['debug']) && $_GET['debug'] == 1){
-            $this->debug = true;
-            $this->sql->debug = true;
-        }
-        if( intval(getenv('ROZNET_VERBOSE'))==1){
-            $this->set_verbose( true );
-        }
-        if( intval(getenv('ROZNET_DEBUG'))==1){
-            $this->debug = true;
-            $this->sql->debug = true;
-        }
-
         include( 'config.php' );
         $this->api_config = $api_config;
 
@@ -468,6 +453,15 @@ class GarminProcess {
         // Garmin OAuth 2.0 credentials (inactive until a user has some)
         $this->oauth2 = new GarminOAuth2($this->sql, $this->api_config);
         $this->auth->set_oauth2($this->oauth2);
+
+        // Queries and traces go to the output: from the environment only, never from a request
+        if( intval(getenv('ROZNET_VERBOSE'))==1){
+            $this->set_verbose( true );
+        }
+        if( intval(getenv('ROZNET_DEBUG'))==1){
+            $this->debug = true;
+            $this->sql->debug = true;
+        }
     }
 
     /**
@@ -3085,9 +3079,10 @@ class GarminProcess {
                 }else{
                     // If multiple, create zip archive
                     if( ! $zip ){
-                        $zipname = sprintf( '%s/%s.zip', $this->maintenance_writable_path( 'tmp' ), $paging->filename_identifier() );
+                        // Its own file: two requests at once must not write the same one
+                        $zipname = tempnam( $this->maintenance_writable_path( 'tmp' ), 'fit' );
                         $zip = new ZipArchive();
-                        $zip->open( $zipname, ZipArchive::CREATE );
+                        $zip->open( $zipname, ZipArchive::OVERWRITE );
                         // Add first one
                         $zip->addFromString( $onename, $rv );
                     }

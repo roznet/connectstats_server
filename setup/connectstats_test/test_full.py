@@ -11,7 +11,7 @@ import time
 from .client import ConnectStatsClient, Response
 from .config import Config
 from .runner import TestSuite
-from . import test_mcp_app, test_queue, test_schema
+from . import test_bugreport, test_mcp_app, test_queue, test_schema
 
 
 # __file__ is setup/connectstats_test/test_full.py → up 2 = setup/, up 3 = project root
@@ -373,6 +373,19 @@ def _test_file_access(client: ConnectStatsClient, config: Config, suite: TestSui
     data = resp.json_data or {}
     suite.check(resp.ok and data.get("fitsession") == [] and data.get("weather") == [],
                 "other user reads no fitsession or weather by file_id", f"status={resp.status} body={resp.body[:100]!r}")
+
+    # Several files: a zip, made in its own temporary file
+    suite.start_test("several files come as a zip")
+    resp = client.get(f"api/connectstats/file?token_id={owner_id}&start=0&limit=50", token_id=owner_id)
+    suite.check(resp.ok and (resp.body[:4] == b"PK\x03\x04" or resp.body[8:12] == b".FIT"), "several files come as a zip",
+                f"status={resp.status} bytes={len(resp.body)} {resp.body[:12]!r}")
+
+    suite.start_test("verbose and debug in a request do nothing")
+    plain = client.get(f"api/connectstats/validateuser?token_id={owner_id}", token_id=owner_id)
+    loud = client.get(f"api/connectstats/validateuser?token_id={owner_id}&verbose=1&debug=1", token_id=owner_id)
+    refused = client.request("GET", f"api/connectstats/validateuser?token_id={owner_id}&verbose=1&debug=1")
+    suite.check(loud.ok and loud.body == plain.body and (refused.status, refused.body) == (401, b""),
+                "verbose and debug in a request do nothing", f"{loud.status} {loud.body[:100]!r}, {refused.status} {refused.body[:100]!r}")
 
     # callbackURL from the webhook body is only fetched from allowed origins
     suite.start_test("callbackURL allowlist and webhook key (php)")
@@ -1507,6 +1520,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 8c. A user can't read another user's files by file_id or summary_id
     _test_file_access(client, config, suite)
+    test_bugreport.run(client, config, suite)
 
     # 9. Deregistration by token and by userId
     _test_deregistration(client, config, suite)

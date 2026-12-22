@@ -92,6 +92,7 @@ setup/
     test_full.py           # Destructive integration test
     test_mcp.py            # MCP sign-in, with the MCP service running
     test_mcp_app.py        # The app's MCP endpoints, part of full
+    test_bugreport.py      # Bug report uploads and their limits, part of full
 ```
 
 No external test framework — lightweight custom runner matching project simplicity. `query.py` remains the standalone CLI tool (unchanged).
@@ -142,6 +143,7 @@ Destructive — resets the database, then:
 9c. **MCP pairing (integration)**: `php setup/test_mcp_db.php`, run from `api/garmin`, own rows only: who gets a code, one live code per user, Allow only from the login that started it, in time and after a typed code, a user's own connections only, `remove_user` and `disconnect_user` ending access or changing nothing, cleanup, no code in the server log; permissions a user can choose, the pause, a logout told late
 9d. **MCP notices and history (integration)**: `php setup/test_mcp_notices_db.php` ([notifications](notifications.md), Testing); also the conversion of a user's FIT files: newest first, resumed, a failing file tried again then skipped, never `done` when the list can't be read
 9e. **The app's MCP endpoints** (`test_mcp_app.py`, over HTTP): every endpoint refuses a wrong token, another user's, an OAuth 1.0 login (403, not 401) and the wrong method; pairing from another login or user, too late, twice, refused, an unclear answer; off the allow-list; the list and disconnect are the user's own; logout ends all of it and leaves logins, Garmin access and other users alone; 503 when the database fails
+9f. **Bug report uploads** (`test_bugreport.py`): what is kept, the form's token, one notification per report, the limit per address (`X-Forwarded-For`, believed from the Docker network), the day's and total space (sizes written in the table). Not covered: the free disk floor, the email itself
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
 ### `mcp`: MCP Sign-in, Both Real Sides (61 tests)

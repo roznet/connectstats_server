@@ -75,6 +75,15 @@ class BugReport
         $this->update_token = NULL;
 
         $this->error = NULL;
+        // Why the upload wasn't taken at all, or why its file wasn't kept: said on the page
+        $this->refused = NULL;
+        $this->file_refused = NULL;
+
+        // Anyone can upload, and the files share a disk with the database
+        $this->max_uploads_per_hour = intval($bug_config['max_uploads_per_hour'] ?? 10);
+        $this->max_daily_mb = intval($bug_config['max_daily_mb'] ?? 2048);
+        $this->max_total_mb = intval($bug_config['max_total_mb'] ?? 20480);
+        $this->min_free_mb = intval($bug_config['min_free_mb'] ?? 5120);
 
         $this->fields = array(
             'id' => 'INT',
@@ -202,7 +211,85 @@ class BugReport
         return $full_file_path;
     }
     
+    /** Who uploads, for the limit: a keyed hash, so that no address is stored. An IPv6 caller is its /64 */
+    function sender()
+    {
+        $address = (string)@inet_pton($_SERVER['REMOTE_ADDR'] ?? '');
+        if (strlen($address) == 16) {
+            $address = substr($address, 0, 8);
+        }
+        return hash_hmac('sha256', $address, 'bugreport' . $this->sql->db_password);
+    }
+
+    /** Counts this upload. False when its sender had enough of them in the last hour */
+    function within_upload_limit()
+    {
+        if (!$this->sql->table_exists('gc_bug_uploads')) {
+            $this->sql->create_or_alter('gc_bug_uploads', array(
+                'upload_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
+                'ts' => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                'sender' => 'CHAR(64)',
+            ));
+        }
+        $this->sql->execute_query('DELETE FROM gc_bug_uploads WHERE ts < NOW() - INTERVAL 1 HOUR');
+        $sender = $this->sender();
+        $row = $this->sql->query_first_row(sprintf("SELECT COUNT(*) AS n FROM gc_bug_uploads WHERE sender = '%s'", $sender));
+        if (intval($row['n'] ?? 0) >= $this->max_uploads_per_hour) {
+            return false;
+        }
+        $this->sql->execute_query(sprintf("INSERT INTO gc_bug_uploads (sender) VALUES ('%s')", $sender));
+        return true;
+    }
+
+    /** Why this file can't be kept, NULL when it can. The report itself is taken either way */
+    function why_not_keep($path, $size)
+    {
+        $zip = new ZipArchive();
+        if ($zip->open($path, ZipArchive::RDONLY) !== true) {
+            return 'not a zip file';
+        }
+        $zip->close();
+
+        $mb = 1024 * 1024;
+        $since = $this->sql->value_to_sqldatetime($this->update_time - 24 * 3600);
+        $used = $this->sql->query_first_row(sprintf("SELECT SUM(filesize) AS total, SUM(IF(updatetime > '%s', filesize, 0)) AS daily FROM gc_bugreports WHERE filesize IS NOT NULL", $since));
+        if (!$used) {
+            return 'space used unknown';
+        }
+        if ($used['daily'] + $size > $this->max_daily_mb * $mb) {
+            return 'too many files in 24 hours';
+        }
+        if ($used['total'] + $size > $this->max_total_mb * $mb) {
+            return 'space for bug reports is full';
+        }
+        $free = disk_free_space($this->bug_data_directory);
+        if ($free === false || $free - $size < $this->min_free_mb * $mb) {
+            return 'disk almost full';
+        }
+        return NULL;
+    }
+
     function save_bugreport()
+    {
+        // One upload at a time: the id is the highest plus one, and the limits are counted
+        $lock = $this->sql->query_first_row("SELECT GET_LOCK('bugreport_upload', 20) AS ok");
+        if (intval($lock['ok'] ?? 0) != 1) {
+            $this->refused = 'busy';
+            return;
+        }
+        try {
+            if ($this->within_upload_limit()) {
+                $this->save_upload();
+            } else {
+                error_log('bugreport: upload refused, too many from one address');
+                $this->refused = 'too_many';
+            }
+        } finally {
+            $this->sql->query_first_row("SELECT RELEASE_LOCK('bugreport_upload')");
+        }
+    }
+
+    private function save_upload()
     {
         if (is_dir($this->bug_data_directory) && isset($_FILES['file'])) {
             
@@ -211,17 +298,27 @@ class BugReport
             $this->sql->ensure_field('gc_bugreports', 'applicationName', 'VARCHAR(256)');
             $this->sql->ensure_field('gc_bugreports', 'filesize', 'INT');
             $this->sql->ensure_field('gc_bugreports', 'update_token', 'VARCHAR(64)');
+            // The column list was read before: without this a column just added is left out of the row
+            $this->sql->init_tableInfo(true);
 
             $this->update_time = time();
             
             $file = $_FILES['file'];
             $error = $file['error'];
             $this->new_id = $this->sql->max_value('gc_bugreports', 'id') + 1;
+            $kept = false;
 
             if ($error == UPLOAD_ERR_OK) {
+                $this->file_refused = $this->why_not_keep($file['tmp_name'], intval($file['size']));
+            }
+            if ($this->file_refused) {
+                error_log(sprintf('bugreport: file of report %d not kept: %s', $this->new_id, $this->file_refused));
+                $saved_file_name = sprintf('ERROR: not kept, %s', $this->file_refused);
+            } else if ($error == UPLOAD_ERR_OK) {
                 $tmp_name = $file["tmp_name"];
                 $saved_file_name = $this->saved_file_name( sprintf("bugreport_%s_%d.zip", strftime("%Y%m%d", $this->update_time), $this->new_id) );
                 $v = move_uploaded_file($tmp_name, $this->saved_file_full_path( $saved_file_name ));
+                $kept = $v;
                 if (!$v) {
                     $saved_file_name = sprintf('ERROR: Failed to save %s to %s', $tmp_name, $saved_file_name);
                 }
@@ -232,10 +329,11 @@ class BugReport
             $this->update_token = bin2hex(random_bytes(16));
             $row = array('id' => $this->new_id, 'update_token' => $this->update_token);
             // Only what the app describes comes from the request: id, filename, filesize and
-            // updatetime are the server's
-            foreach (array('platformString', 'applicationName', 'systemName', 'systemVersion', 'description', 'version', 'email', 'commonid') as $field) {
+            // updatetime are the server's. The description and email come with the form: clean.php
+            // deletes the files of reports without them, so an upload alone must not set them
+            foreach (array('platformString', 'applicationName', 'systemName', 'systemVersion', 'version', 'commonid') as $field) {
                 if (isset($_POST[$field]) && is_string($_POST[$field])) {
-                    $row[$field] = substr($_POST[$field], 0, $field == 'description' ? 65535 : 256);
+                    $row[$field] = substr($_POST[$field], 0, 256);
                 }
             }
             if (isset($row['commonid'])) {
@@ -247,7 +345,7 @@ class BugReport
             if ($saved_file_name) {
                 $row['filename'] = $saved_file_name;
             }
-            if ($error == UPLOAD_ERR_OK) {
+            if ($kept) {
                 $row['filesize'] = intval($file['size']);
             }
             $row['updatetime'] = $this->sql->value_to_sqldatetime($this->update_time);
@@ -328,10 +426,18 @@ class BugReport
         return sprintf('https://%s%s/list?id=%d', $_SERVER['HTTP_HOST'], $dir, intval($id));
     }
 
+    /** True once per report: the form can be sent again and again, the email can't */
+    function claim_notification()
+    {
+        $this->sql->ensure_field('gc_bugreports', 'notified', 'DATETIME');
+        return $this->sql->execute_query(sprintf('UPDATE gc_bugreports SET notified = NOW() WHERE id = %d AND notified IS NULL', $this->new_id))
+            && $this->sql->connection->affected_rows > 0;
+    }
+
     function send_email_if_necesssary()
     {
         // Report/email control
-        if ($this->updated) {
+        if ($this->updated && $this->claim_notification()) {
             try {
                 $row = $this->sql->query_first_row(sprintf("SELECT * FROM gc_bugreports WHERE id = %d", intval($this->new_id)));
                 $this->update_time =  strtotime( $row['updatetime'] );
@@ -363,9 +469,11 @@ class BugReport
                                 }
                             }
                         }
+                    } else {
+                        $msg .= sprintf("File: %s" . PHP_EOL, $row['filename']);
                     }
                 } else {
-                    $msg .= sprintf("File Failed to save %s" . PHP_EOL, $row['filename']);
+                    $msg .= 'File: none' . PHP_EOL;
                 }
                 $subject = $this->application . " BugReport";
                 $reply_to = NULL;
@@ -377,6 +485,8 @@ class BugReport
                 $msg .= sprintf('Bug report: %s', $this->list_url($this->new_id));
                 if ($this->email_bug_to) {
                     if (!$this->send_email($this->email_bug_to, $subject, $msg, $reply_to)) {
+                        // Not sent: sending the form again may
+                        $this->sql->execute_query(sprintf('UPDATE gc_bugreports SET notified = NULL WHERE id = %d', $this->new_id));
                         print('<div class="card warning"><p>Failed to email! Please go to the <a href="https://ro-z.net">web site</a> or twitter <a href="https://twitter.com/connectstats">@connectstats</a> to report.</p></div>' . PHP_EOL);
                     } else {
                         print('<p class="status-note">Email sent!</p>');
