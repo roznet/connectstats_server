@@ -34,7 +34,9 @@ $process = new GarminProcess();
 $process->authenticate_garmin_webhook();
 
 if( ! $process->deregister_user() ){
-    header('HTTP/1.1 500 Internal Server Error');
+    // Not done, or not completely: Garmin sends it again
+    http_response_code( 503 );
+    header( 'Retry-After: 60' );
 }
 
 ?>

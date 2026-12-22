@@ -193,11 +193,13 @@ function garmin_delete($process, $url, $token, $secret) {
 }
 
 /**
- * Secret set to NULL on every row with this token value, as the deregistration webhook does
+ * Secret set to NULL on every row with this token value, as the deregistration webhook does,
+ * and the MCP connections of their users ended with it, or neither
  */
 function clear_secret($process, $token) {
     $escaped = $process->sql->escape($token);
-    return $process->sql->execute_query("UPDATE tokens SET userAccessTokenSecret = NULL WHERE userAccessToken = '$escaped'");
+    return $process->mcp()->sign_out(["UPDATE tokens SET userAccessTokenSecret = NULL WHERE userAccessToken = '$escaped'"],
+                                     "SELECT cs_user_id FROM tokens WHERE userAccessToken = '$escaped'", 'dormant');
 }
 
 $done = 0;

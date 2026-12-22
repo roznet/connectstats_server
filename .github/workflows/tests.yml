@@ -66,6 +66,9 @@ jobs:
         run: docker compose run --rm tests full -v
       - name: test.py all
         run: docker compose run --rm tests all
+      - name: test.py mcp
+        # The MCP service with both its MySQL users, and its log checked for secrets
+        run: python3 scripts/ops/stack.py test mcp -v
       - name: Container logs
         if: failure()
         run: docker compose logs --tail 200

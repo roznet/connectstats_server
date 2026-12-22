@@ -1,6 +1,6 @@
 # MCP Authentication and Security
 
-> Design, not built (issue #5). How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. **Changed 2026-12-22: users connect by pairing with the ConnectStats app, not by a Garmin login.** The rest is the proposal to review before coding.
+> The service, its tables and `mcp_pair.php` are built, on the local stack only (issue #55): nothing is public, and the app has no screen yet. What was built and where it departs from this design: "As built" below. Design of issue #5. How Claude signs in to the [MCP server](health-mcp.md) at `https://mcp.connectstats.app/mcp`, what each connection may read, and what protects it. Agreed 2026-12-20: the address, no app level in the path, permissions per connection from day one, tables added only when this is built. **Changed 2026-12-22: users connect by pairing with the ConnectStats app, not by a Garmin login.**
 
 The data is health and location data, and the address is public. Rule for every choice here: **closed by default, and the smallest thing that works for the clients we chose**. Anything broader has to be argued for.
 
@@ -182,26 +182,59 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 - Alert on a reused refresh token or code, many refusals or wrong pairing codes, or unusual volume from one connection.
 - One switch turns the public service off without touching the app, plus a command that revokes everything. Try both before launch.
 
+## As built (issue #55)
+
+| Part | Where |
+|---|---|
+| Pairing codes, Allow, list, ending access, daily cleanup; the tables' definition | `api/lib/McpPairing.php` (`GarminProcess::mcp()`) |
+| Command line | `api/connectstats/mcp_pair.php` |
+| Sign-ins, connections, tokens: the rules | `mcp_server/connectstats_mcp/oauth_store.py` |
+| Routes, clients, bearer check, `Guard` around everything | `oauth.py`; pages in `pages.py`, limits in `limits.py` |
+| The sign-in's own MySQL user | `auth_db.py`, `create_db_user.sh` |
+| Scope of each tool | `ToolAccess` in `server.py` |
+
+**Choices made while building**
+- **Our own `/authorize` and `/token` routes**, not the SDK's: its handlers can't refuse a missing `resource`, answer with a page, send `iss`, accept any loopback port or announce public clients. The SDK still checks the bearer token of every call, its resource and its scope, and serves the protected resource metadata.
+- **Only `activities:read` can be asked for, granted or announced.** `health:read` is added with the first health tool, together with its check of the user's flag. Until then a client asking for both gets `activities:read`, and one asking only for `health:read` gets `invalid_scope`.
+- `state` is required. `resource` is required in the token requests too, refresh included.
+- **Two allow-lists**: `mcp_allowed_users` in `config.php` (who gets a code) and `CS_MCP_ALLOWED_USERS` of the service (checked at every step and call). Both empty by default, which means nobody. Taking a user off the service's list needs its restart; `--revoke-user` doesn't.
+- After the code is typed the page answers directly and reloads with `Refresh`; it doesn't redirect, as `form-action 'self'` also applies to where a form's answer redirects.
+- With `Referrer-Policy: no-referrer` browsers send `Origin: null` for our own form. So `Origin` only refuses what is certainly foreign, and the cookie with the CSRF token decides.
+- Signing out and ending MCP access are **one transaction** (`McpPairing::sign_out()`): both or neither. When it fails, a deregistration answers 503 (it was 500, also for a push without an identifier) and `user_disconnect` answers 503 with nothing changed.
+- A deregistration naming one OAuth 1.0 token leaves the connections: the user's other logins are still there.
+- A user on `config.php`'s list but not on the service's gets the same page as anyone, then `access_denied`.
+- Lifetimes are in `oauth_store.py` and `McpPairing.php`, limits in `OAuthService`. The limits are in memory: a restart forgets them.
+
+**Known limits**
+- **Logging out in the app doesn't end access yet**: the app doesn't call `user_disconnect`, it only clears the phone ([authentication](authentication.md)). The app part (issue #57) must call the server at logout. Until then `mcp_pair.php --revoke-user`, and the 90 days without the app, are what end it.
+- 100 wrong codes in 10 minutes, from anywhere, stop everyone's pairing for up to 10 minutes. Someone could do that on purpose: it blocks new connections, not those that exist.
+- A client that sends its authorization code twice, even as a retry, loses the connection and has to pair again: strict, as designed.
+- The service still shares the default Docker network. The network, Caddy, alerts and deploy are issue #56.
+
+**Settings of the service**: at the top of `docker-compose.mcp.yml`. OAuth is chosen by the presence of `CS_MCP_AUTH_DB_PASSWORD`, and refused together with `CS_MCP_TOKENS`. `CS_MCP_TRUSTED_PROXIES` must hold Caddy's address once it's in front, or every caller shares one address and its limits.
+
+**When it is deployed**: schema v15 only adds four empty tables; `create_db_user.sh` again once they exist; the `mcp_cleanup` line in the deployment's own crontab, after running it once by hand.
+
 ## What the MCP SDK does, and what we add
 
 Read in `mcp` 2.3.0. It provides `/authorize`, `/token` and the metadata routes, requires PKCE, checks scopes and expiry, and can check that a token is for our `resource` (on). It carries the user (`subject`) from code to token, so the tools in PR #8 don't change.
 
 Left to us:
-- [ ] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. The clients need the first two to use their published identity: serve our own metadata
-- [ ] `iss` in the redirects
-- [ ] Any port for the loopback redirects (the SDK compares exactly)
-- [x] `http` refuses to start with `CS_MCP_TOKENS` unless its public URL is `localhost`, with a test (still the only way to sign in over HTTP)
+- [x] The metadata announces neither CIMD (`client_id_metadata_document_supported`), nor public clients (`none`), nor `iss`. The clients need the first two to use their published identity: serve our own metadata
+- [x] `iss` in the redirects
+- [x] Any port for the loopback redirects (the SDK compares exactly)
+- [x] `http` refuses to start with `CS_MCP_TOKENS` unless its public URL is `localhost`, with a test
 - [x] `validate_token_resource=True` in `__main__.py` and `tests/test_http.py`, with a test that a token for another address is refused
-- [ ] Refusing a request whose `resource` is missing or not ours
-- [ ] Pairing pages, storage, single use, rotation, reuse detection, rate limits
+- [x] Refusing a request whose `resource` is missing or not ours
+- [x] Pairing pages, storage, single use, rotation, reuse detection, rate limits
 
 The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `designs/mcp-oauth.md`) solves rotation, reuse and consent for the FlyFun connectors. It's tied to their users and database: take its rules and test cases, not the package.
 
 ## Order
 
-1. [ ] Agree on this design
-2. [ ] Build the service, the tables and `mcp_pair.php`, on the local stack. Claude Code and claude.ai only
-3. [ ] Tests for every refusal, not only for the sign-in that works: wrong client, redirect, `resource`, PKCE, state, browser; pairing code wrong, expired, used, another user's, typed twice in parallel; Allow from another app login, too late, or without a typed code; authorization code and refresh token reused, also in parallel; expired; revoked; paused; logged out; missing scope; another user's activity; user not on the allow-list; app login with OAuth 1.0; fixed token on the public address
+1. [x] Agree on this design
+2. [x] Build the service, the tables and `mcp_pair.php`, on the local stack. Claude Code and claude.ai only (issue #55)
+3. [x] Tests for every refusal, not only for the sign-in that works: wrong client, redirect, `resource`, PKCE, state, browser; pairing code wrong, expired, used, another user's, typed twice in parallel; Allow from another app login, too late, or without a typed code; authorization code and refresh token reused, also in parallel; expired; revoked; paused; logged out; missing scope; another user's activity; user not on the allow-list; app login with OAuth 1.0; fixed token on the public address. See [testing](testing.md)
 4. [ ] Security review by an agent that didn't write it, then fix
 5. [ ] A planned MySQL restart for the network change (after PR #53, so the queue workers survive it), then DNS and Caddy, with an allow-list of one: our account
 6. [ ] The deploy skill builds and restarts the MCP service with the others: today its image is built by hand
@@ -210,7 +243,7 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
    - **a sign-in started in one Claude account, then opened and paired in a browser signed in to another: it must not connect the first one**
    - the off switch and "revoke everything" tried
 8. [ ] New tools (health, trends, laps) are then built and tested through this connection
-9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes. Released, then our own account paired again from the app
+9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes, **and logout calling the server so that access ends**. Released, then our own account paired again from the app
 10. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
    - Antigravity added to the clients, with its warnings and its own review
    - they have the app version of step 9: the command line is never used for anyone else

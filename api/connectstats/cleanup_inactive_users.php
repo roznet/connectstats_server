@@ -42,6 +42,7 @@
  *   --verbose           Show detailed progress
  *
  * This script will:
+ *   0. End the MCP connections of every user who hasn't used the app in N days, with data or not
  *   1. Find users who haven't used the app in N days and still have data
  *   2. Delete their FIT files from S3 and their assets rows
  *   3. Delete their activities, weather, fitfiles, fitsession, activity_metrics records,
@@ -244,6 +245,16 @@ if (!$skip_inactive) {
           AND " . GarminProcess::smoke_exclusion_sql('u.userId') . "
     ");
     log_msg("Found " . count($inactive_users) . " inactive users");
+
+    // Before the list is reduced: a user already cleaned up must lose access too. If it fails,
+    // stop: their data must not go while the access stays.
+    if (!$dry_run) {
+        if (!$process->mcp()->revoke_users(array_column($inactive_users, 'cs_user_id'), 'inactive')) {
+            log_msg("ERROR: ending the MCP connections failed, stopping");
+            exit(1);
+        }
+        log_msg("Ended " . $process->mcp()->revoked . " MCP connections");
+    }
 
     // Most inactive users were already cleaned in a previous run. fitfiles, weather
     // and fitsession have no cs_user_id index, so every batch is a full table scan:
