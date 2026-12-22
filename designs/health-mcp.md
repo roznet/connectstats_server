@@ -207,7 +207,7 @@ Granting the permission **is** a logout and a login, and a logout makes Garmin s
 
 - Logout, deregistration and a rejected refresh token leave the health rows alone.
 - A daily cleanup marks `disconnected_ts` for users with no `garmin_oauth2` row, clears it when they're back, and after 30 days disconnected deletes their health data and turns the flag off.
-- `cleanup_inactive_users.php` also deletes health rows of inactive users and turns the flag off. Once MCP is in use, MCP calls must count as use of the app for this.
+- `cleanup_inactive_users.php` also deletes health rows of inactive users and turns the flag off. MCP calls don't count as use of the app: a connection pauses after 90 days without the app, well before this cleanup ([mcp-auth](mcp-auth.md))
 
 #### Tables
 
@@ -342,7 +342,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 ### MCP server
 
 - Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
-- **Auth and security: [mcp-auth](mcp-auth.md)** (design). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude and Antigravity, Garmin login to learn who the user is, permissions per connection (`activities:read`, `health:read`). Garmin tokens are never passed to a client, and a new Garmin login's tokens are saved, not dropped. If Garmin's login doesn't fit, the fallback is a pairing code shown in the app
+- **Auth and security: [mcp-auth](mcp-auth.md)** (design). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude (Antigravity later), permissions per connection (`activities:read`, `health:read`). The user pairs with a code shown in the ConnectStats app and allows the connection there: no app, no access. Garmin isn't involved
 - **Tools** (read only):
   - `list_activities(range, sport)`
   - `get_activity(id)`: session, laps, splits, zones, sensors
@@ -395,7 +395,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
    - [ ] next: `activity_metrics` for lists, trends and comparisons; `fitsession` only for one activity's full detail
    - [ ] on the droplet for our own account (issue #2)
 8. [ ] MCP auth (issue #5):
-   - design and checklist in [mcp-auth](mcp-auth.md); built after the SSH test on our own account (issue #2)
+   - design and checklist in [mcp-auth](mcp-auth.md); built before the next tools (2026-12-22), so that they are tested through the real connection
    - test as a claude.ai custom connector on our own account: this is what the fitness agent (on claude.ai) needs
 
 **FIT detail**
@@ -437,3 +437,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-20: **Decision: stored files are reprocessed per user, when they enable MCP**, not for all active users ("Stats over time").
 - 2026-12-20: MCP service hardened before its first use on real data: image and packages pinned, locked-down container that never starts by itself, texts cleaned, dev tokens on localhost only.
 - 2026-12-20: First use on real data in Claude Code, compared with Strava for the same run: distance, times, HR and calories equal. Fixed after it: the end time (the session's `timestamp` held the start), time in HR zones (now from `activity_metrics`), `manual` and device `unknown` on recorded activities, pace on rides. Laps are the biggest gap left.
+- 2026-12-22: **Decision: MCP sign-in (issue #5) comes before the health, trends and laps tools**, and users connect by pairing with the ConnectStats app instead of a Garmin login (Garmin's client takes one redirect address). SSH leaves containers behind and needs a new session after each build. [mcp-auth](mcp-auth.md) rewritten.
