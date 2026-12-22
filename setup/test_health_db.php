@@ -377,18 +377,22 @@ check( in_array( OFF, $r['orphans'] ) && day( OFF, '2026-12-18' ) === NULL, 'row
 fwrite( STDOUT, "Backfill\n" );
 $health->enable( ON );
 $kinds = array_keys( Backfill::HEALTH_KINDS );
-$started = $backfill->start_health( ON, 'hl-on', 30 );
+$started = $backfill->start_health( ON, 'hl-on', 20 );
 $rows = $q( sprintf( 'SELECT * FROM backfills WHERE cs_user_id = %d ORDER BY backfill_id', ON ) );
 check( count( $rows ) == 9 && array_column( $rows, 'kind' ) == $kinds && count( array_unique( array_column( $rows, 'start_ts' ) ) ) == 1
-       && intval( $rows[0]['end_ts'] ) - intval( $rows[0]['start_ts'] ) == 30 * 86400, 'one window per type for 30 days', $rows );
+       && intval( $rows[0]['end_ts'] ) - intval( $rows[0]['start_ts'] ) == 20 * 86400, 'one window per type for 20 days', $rows );
 $tasks = $queue->sql->query_as_array( sprintf( "SELECT task_command, not_before_ts FROM tasks WHERE task_id > %d AND task_command LIKE '%%runbackfill.php%%' ORDER BY task_id", $first_task ) );
 $times = array_map( function( $t ){ return $t['not_before_ts'] ? strtotime( $t['not_before_ts'] ) : 0; }, $tasks );
 check( count( $tasks ) == 9 && $times[0] == 0 && $times[1] >= $now + PACE && $times[8] >= $now + 8 * PACE, 'one task each, the types paced one after the other', $tasks );
 
 $started = $backfill->start_health( ON, 'hl-on', 30 );
 $rows = $q( sprintf( "SELECT * FROM backfills WHERE cs_user_id = %d AND kind = 'h_sleeps' ORDER BY seq", ON ) );
-check( count( $rows ) == 2 && $rows[1]['seq'] == 1 && $rows[1]['end_ts'] == $rows[0]['start_ts'] && intval( $rows[1]['start_ts'] ) == intval( $rows[0]['start_ts'] ) - 30 * 86400,
-       'a second run extends further back', $rows );
+$reach = time() - intval( $rows[1]['start_ts'] ?? 0 ) - 30 * 86400;
+check( count( $rows ) == 2 && $rows[1]['seq'] == 1 && $rows[1]['end_ts'] == $rows[0]['start_ts'] && $reach >= 0 && $reach < 60,
+       'a second run extends further back, to 30 days ago and no more', $rows );
+$started = $backfill->start_health( ON, 'hl-on', 30 );
+check( array_unique( array_column( $started, 2 ) ) == [ 0 ] && count( $q( sprintf( 'SELECT backfill_id FROM backfills WHERE cs_user_id = %d', ON ) ) ) == 18,
+       'a third run has nothing left to ask', $started );
 
 $statuses = array_map( function( $r ) use ( $backfill ){ return $backfill->run( $r['backfill_id'] ); },
                        $q( sprintf( "SELECT backfill_id FROM backfills WHERE cs_user_id = %d AND seq = 0 ORDER BY backfill_id", ON ) ) );
@@ -413,6 +417,25 @@ $health->enable( ON );
 $backfill->start_health( ON, 'hl-on', 30, [ 'h_sleeps' ] );
 $row = $q( sprintf( "SELECT * FROM backfills WHERE cs_user_id = %d AND kind = 'h_sleeps'", ON ) );
 check( count( $row ) == 1 && $row[0]['seq'] == 0 && intval( $row[0]['end_ts'] ) >= $now, 'a backfill after enabling again starts from now', $row );
+
+// a refused window doesn't count as requested
+$sleeps = function() use ( $q ){ return $q( sprintf( "SELECT * FROM backfills WHERE cs_user_id = %d AND kind = 'h_sleeps' ORDER BY start_ts DESC", ON ) ); };
+$x( sprintf( "UPDATE backfills SET start_ts = %d, end_ts = %d WHERE backfill_id = %d", $now - 60 * 86400, $now - 30 * 86400, $row[0]['backfill_id'] ) );
+check( $backfill->run( $row[0]['backfill_id'] ) == 'failed' && $sleeps()[0]['http_status'] == 400, 'a window that starts too long ago: 400, failed', $sleeps() );
+$backfill->start_health( ON, 'hl-on', 90, [ 'h_sleeps' ] );
+$row = $sleeps();
+check( count( $row ) == 1 && $row[0]['status'] == 'queued' && intval( $row[0]['end_ts'] ) >= $now && intval( $row[0]['end_ts'] ) - intval( $row[0]['start_ts'] ) == 30 * 86400,
+       'the next run asks again, 90 days cut to 30', $row );
+check( $backfill->run( $row[0]['backfill_id'] ) == 'requested', 'and Garmin accepts it' );
+
+// newest window failed, an older one went through: only the failed one is asked again
+$middle = $now - 10 * 86400;
+$x( sprintf( "UPDATE backfills SET end_ts = %d WHERE backfill_id = %d", $middle, $row[0]['backfill_id'] ) );
+$x( sprintf( "INSERT INTO backfills (cs_user_id, userId, kind, seq, start_ts, end_ts, status) VALUES (%d, 'hl-on', 'h_sleeps', 1, %d, %d, 'failed')", ON, $middle, $now ) );
+$backfill->start_health( ON, 'hl-on', 30, [ 'h_sleeps' ] );
+$row = $sleeps();
+check( count( $row ) == 2 && $row[0]['status'] == 'queued' && $row[0]['start_ts'] == $middle && $row[0]['end_ts'] == $now && $row[1]['status'] == 'requested',
+       'a failed window newer than one that went through is asked again', $row );
 
 // --- cleanup
 

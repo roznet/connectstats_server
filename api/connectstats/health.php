@@ -33,7 +33,8 @@
  *   php health.php <cs_user_id> --enable            turn the flag on (source 'admin')
  *   php health.php <cs_user_id> --disable           turn it off and DELETE the user's health data
  *   php health.php <cs_user_id> --backfill=N        ask Garmin for N more days of every health type,
- *                                                   before what was already requested
+ *                                                   before what was already requested. Garmin's
+ *                                                   limit: 30 days back from today
  *   php health.php <cs_user_id> --rebuild           recompute health_daily from health_summaries
  *   php health.php --cleanup [--days=30]            daily cleanup: disconnected users, then delete
  *                                                   after --days, and rows of users whose flag is off
@@ -134,7 +135,7 @@ if (!$execute) {
         'enable' => 'turn the flag on',
         'disable' => 'turn the flag off and delete all the health data above',
         'rebuild' => 'recompute health_daily from health_summaries',
-        'backfill' => sprintf('ask Garmin for %d more days of each health type', $options['backfill'] ?? 0),
+        'backfill' => sprintf('ask Garmin for %d more days of each health type, at most %d days back from today', $options['backfill'] ?? 0, Backfill::HEALTH_MAX_DAYS),
     ];
     printf("Would %s. Nothing changed: run with --execute\n", $what[$action]);
     exit(0);
@@ -172,7 +173,11 @@ switch ($action) {
         }
         try {
             foreach ($process->backfill()->start_health($cs_user_id, $user['userId'], max(1, $options['backfill'])) as $kind => list($from, $to, $n)) {
-                printf("  %-12s %s to %s: %d windows queued\n", $kind, date('Y-m-d', $from), date('Y-m-d', $to), $n);
+                if ($from == $to) {
+                    printf("  %-12s nothing left to ask: Garmin goes back %d days at most\n", $kind, Backfill::HEALTH_MAX_DAYS);
+                } else {
+                    printf("  %-12s %s to %s: %d windows queued\n", $kind, date('Y-m-d', $from), date('Y-m-d', $to), $n);
+                }
             }
         } catch (RuntimeException $e) {
             // Types already queued stay queued: shown below

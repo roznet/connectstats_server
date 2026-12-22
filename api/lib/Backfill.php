@@ -49,7 +49,7 @@
  *
  * Health data (designs/health-mcp.md, "Backfill"): one kind per health type (HEALTH_KINDS),
  * started by hand with connectstats/health.php. Each run adds older windows before the oldest
- * one already requested. Two differences with activities: a health backfill doesn't silence
+ * one already requested, back to Garmin's limit of a month (HEALTH_MAX_DAYS). Two differences with activities: a health backfill doesn't silence
  * activity notifications (backfill_end_for_users), and its 412 only removes the historical
  * data permission when Garmin's message names it.
  */
@@ -75,6 +75,13 @@ class Backfill {
         'h_bodycomp' => 'bodyComps',
         'h_bloodpress' => 'bloodPressures',
     ];
+
+    /**
+     * How far back a health window may start. Garmin answers 400, "before min start time", when
+     * it starts more than 31 days ago, even if part of it is recent (seen on 2026-12-22). A day
+     * less, as the windows are sent one by one and may be retried.
+     */
+    const HEALTH_MAX_DAYS = 30;
 
     const KIND_INITIAL = 'initial';
 
@@ -340,31 +347,62 @@ class Backfill {
 
     /**
      * Health backfill of one user: for each type, $days more before the oldest window already
-     * requested (before now the first time), so a second run extends further back. Windows
-     * refused for lack of permission are replaced. All types are paced as one sequence.
+     * requested (before now the first time), never further back than HEALTH_MAX_DAYS. Windows
+     * that failed or were refused don't count as requested: they are removed, and the dates
+     * still within reach are asked again. All types are paced as one sequence.
      *
      * @param array $kinds health kinds (default all)
-     * @return array kind => [from_ts, to_ts, windows queued]
-     * @throws RuntimeException if the queue can't be reached
+     * @return array kind => [from_ts, to_ts, windows queued], from = to when nothing is left to ask
+     * @throws RuntimeException if the queue can't be reached: checked before anything changes
      */
     function start_health($cs_user_id, $userId, $days, array $kinds = []) {
         $cs_user_id = intval($cs_user_id);
         $days = max(1, intval($days));
         $kinds = count($kinds) ? array_values(array_filter($kinds, [self::class, 'is_health_kind'])) : array_keys(self::HEALTH_KINDS);
+        $this->process->open_queue();
         $now = time();
+        $limit = $now - self::HEALTH_MAX_DAYS * 86400;
         $slot = 0;
         $rv = [];
         foreach ($kinds as $kind) {
-            $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",
-                                              $cs_user_id, $this->sql->escape($kind), self::NO_PERMISSION));
-            $row = $this->sql->query_first_row(sprintf("SELECT MIN(start_ts) AS oldest, MAX(seq) AS seq FROM backfills WHERE cs_user_id = %d AND kind = '%s'",
-                                                       $cs_user_id, $this->sql->escape($kind)));
-            $to = isset($row['oldest']) ? intval($row['oldest']) : $now;
-            $first_seq = isset($row['seq']) ? intval($row['seq']) + 1 : 0;
-            $from = $to - $days * 86400;
-            $n = $this->start($cs_user_id, $userId, $kind, $from, $to, $first_seq, $slot);
-            $slot += $n;
-            $rv[$kind] = [$from, $to, $n];
+            $where = sprintf("cs_user_id = %d AND kind = '%s'", $cs_user_id, $this->sql->escape($kind));
+            $last = $this->sql->query_first_row("SELECT MAX(end_ts) AS end_ts FROM backfills WHERE $where");
+            $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE %s AND status IN ('%s', '%s')", $where, self::NO_PERMISSION, self::FAILED));
+            $asked = $this->sql->query_as_array("SELECT start_ts, end_ts, seq FROM backfills WHERE $where ORDER BY start_ts DESC") ?: [];
+
+            $to = count($asked) ? intval($last['end_ts']) : $now;
+            $oldest = count($asked) ? min(array_map('intval', array_column($asked, 'start_ts'))) : $now;
+            $seq = count($asked) ? max(array_map('intval', array_column($asked, 'seq'))) + 1 : 0;
+            $n = 0;
+            $ranges = self::missing_ranges(max($limit, $oldest - $days * 86400), $to, $asked);
+            foreach ($ranges as list($start, $end)) {
+                $queued = $this->start($cs_user_id, $userId, $kind, $start, $end, $seq, $slot);
+                $seq += $queued;
+                $slot += $queued;
+                $n += $queued;
+            }
+            $rv[$kind] = count($ranges) ? [end($ranges)[0], $ranges[0][1], $n] : [$limit, $limit, 0];
+        }
+        return $rv;
+    }
+
+    /**
+     * The parts of [from, to] that no window covers, newest first.
+     * @param array $windows rows with start_ts and end_ts, newest first
+     * @return array of [start_ts, end_ts]
+     */
+    static function missing_ranges($from_ts, $to_ts, array $windows) {
+        $rv = [];
+        $end = intval($to_ts);
+        foreach ($windows as $w) {
+            $start = max($from_ts, intval($w['end_ts']));
+            if ($start < $end) {
+                $rv[] = [$start, $end];
+            }
+            $end = min($end, intval($w['start_ts']));
+        }
+        if ($from_ts < $end) {
+            $rv[] = [$from_ts, $end];
         }
         return $rv;
     }
