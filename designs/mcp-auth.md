@@ -65,7 +65,7 @@ On one phone that's two switches between apps; a push brings the user back for s
 2. **`GET /authorize`** (browser → MCP service). Check client, redirect, `resource` (must be ours), PKCE and scopes. A bad client or redirect gets an error page, never a redirect. Store the sign-in for 10 minutes, tied to this browser by a `__Host-` cookie (Secure, HttpOnly, SameSite=Lax). The page names the client and where it redirects, and asks for the code.
 3. **Code typed**. One conditional `UPDATE` ties the pairing to this sign-in, and the code is dead from then on. Wrong, expired and used codes get the same answer.
 4. **The app asks.** It polls while its screen is open, and a push is sent for the case where it isn't. It shows the client's name from our list, and the browser and system reduced to a known name ("Chrome on a Mac", else "unknown browser"): never text taken from the request.
-5. **Allow** (app → PHP), within 2 minutes, only from the app login that started the pairing. Refuse sends `access_denied` to the client.
+5. **Allow** (app → PHP), within 2 minutes of the code being typed, only from the app login that started the pairing. Refuse sends `access_denied` to the client.
 6. The waiting page sees the answer and, with the cookie of step 2, gets a one-time authorization code for the client, with `iss` (RFC 9207). The client exchanges it for an access token and a refresh token.
 
 The waiting page reloads itself with a `Refresh` header, so it needs no script. There is no "remember me": every new connection goes through the app.
@@ -133,14 +133,14 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 
 A connection only answers while the app is in use: after **90 days** without a call from the app (`users_usage.last_ts`), every tool answers "open ConnectStats on your phone to continue". The next sync ends the pause, without pairing again.
 
-- What is measured is the app contacting the server. A background sync after an activity counts too, so this means "installed, signed in and syncing", not "opened".
+- What is measured is the app asking for data: `search`, `file` and `json` write `users_usage` (at most once a day), `validateuser` doesn't. A background sync after an activity counts too, so this means "installed, signed in and syncing", not "opened".
 - **MCP calls never write `users_usage`**, or a connection would keep itself alive. As 90 days is shorter than the inactive limit (`active_user_days`, 180), nobody can be using MCP while their data is cleaned up as inactive.
 - A paused connection can still refresh its tokens, and its other limits keep running.
 
 ### Revoked
 
 - When the user disconnects it in the app, logs out of the app, or is deregistered at Garmin; when the account is cleaned up; or by the command above.
-- Logout, deregistration and cleanup are PHP, which revokes in the same step as it removes the credentials (`disconnect_user()`, `GarminOAuth2::remove_user()`, `cleanup_inactive_users.php`). If that fails on a deregistration, the webhook answers 503 so that Garmin sends it again.
+- **One PHP function revokes a user's connections**, called wherever the app's credentials are removed or the account is cleaned up, in the same step: `disconnect_user()` (logout), `GarminOAuth2::remove_user()` (deregistration, and a refresh Garmin refuses for good), `cleanup_inactive_users.php`, `deregister_dormant_users.php`. When building, search for every place that clears `server_token_hash`: a missed one leaves access open. If revoking fails on a deregistration, the webhook answers 503 so that Garmin sends it again.
 - Logging out and in to grant a permission therefore means pairing again. Accepted: it takes a minute, and keeping access for someone who logged out would be worse. The app offers *Connect Claude* after the health login, not before.
 - **Every new connection sends a push** to all the user's devices, which opens the list with its Disconnect button. The list shows client, permissions, created and last used.
 
@@ -155,7 +155,7 @@ A connection only answers while the app is in use: after **90 days** without a c
 
 All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily script in the worker's crontab (to run once by hand after the deploy that adds it) deletes pairings and sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
 
-Two MySQL users: the current one only reads the tables the tools need: `activities`, `fitsession` and `activity_metrics` today, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes these four tables, reads `cs_user_id` and `last_ts` in `users_usage`, and nothing else. Each request uses both, one after the other: the second checks the token, the allow-list and the pause, and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. Neither sees `tokens` or `garmin_oauth2`.
+Two MySQL users: the current one only reads the tables the tools need: `activities`, `fitsession` and `activity_metrics` today, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes these four tables, reads `cs_user_id` and `last_ts` in `users_usage`, and nothing else. Each request uses both, one after the other: the second checks the token, the allow-list and the pause, and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. If either fails, the call ends with an error: never an answer that reads like "no data", and never data without the check. Neither sees `tokens` or `garmin_oauth2`.
 
 ## Protecting the service
 
