@@ -156,6 +156,10 @@ Destructive — resets the database, then:
 
 It writes only its own users (990301-990304), but runs `cleanup_inactive_users.php` and `deregister_dormant_users.php` on the whole database, so it refuses to run without the `dev` table. Each of its browsers has its own address through `X-Forwarded-For`, which the local stack trusts (`CS_MCP_TRUSTED_PROXIES` in `.env.sample`).
 
+### `mcp-public`: the MCP Service as on a Server
+
+`python3 scripts/ops/stack.py test mcp-public` (`scripts/ops/test_mcp_public.py`) adds `docker-compose.mcp-public.yml` and Caddy to this worktree's running stack, as going live does, then puts it back. It checks what the service's container can open a connection to, the paths and sizes Caddy lets through, that a claimed `X-Forwarded-For` isn't believed, that no sign-in query is in any log (Caddy's errors included), the status check with and without an alert, the off switch, and a whole sign-in over HTTPS up to a tool's answer. Not covered: Let's Encrypt, the server's firewall. CI runs it after `mcp`.
+
 ## MCP service tests
 
 `mcp_server/tests` (pytest) need no database: SQLite fixtures built from `sample-backfill-activities.json`, the tools called through an in-process MCP client, the HTTP transport with dev tokens end to end, and the OAuth service over HTTP (`test_oauth.py`: every refusal of the design, pages, limits, start-up, logs) on a SQLite copy of the `mcp_*` tables with a clock it can move. `docker compose run --rm mcp-tests` with `docker-compose.mcp.yml`, or `pytest` in a venv; CI runs them (`mcp` job); see `mcp_server/README.md`.

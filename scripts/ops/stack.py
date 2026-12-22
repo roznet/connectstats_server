@@ -4,6 +4,7 @@
     stack.py up              create .env if needed, build, start, wait until healthy
     stack.py test [MODE]     up, then setup/test.py MODE (default: full; DESTRUCTIVE, local DB)
     stack.py test mcp        up, with the MCP service and its MySQL users, then setup/test.py mcp
+    stack.py test mcp-public up, then the MCP service behind Caddy on its own networks, as on a server
     stack.py down            remove this worktree's containers, volumes, images and data/
 
 docker-compose.yml fixes the project name to `connectstats`: a plain `docker compose up` in
@@ -79,7 +80,7 @@ def ensure_env() -> dict[str, str]:
               "take over the main checkout's stack. Move .env away and run again.", file=sys.stderr)
         raise SystemExit(2)
     # Docker would create missing bind-mount sources as root
-    for d in ("mysql", "bugs", "state", "log", "assets"):
+    for d in ("mysql", "bugs", "state", "log", "assets", "mcp-log"):
         (REPO / "data" / d).mkdir(parents=True, exist_ok=True)
     return env
 
@@ -153,7 +154,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("up")
     t = sub.add_parser("test")
-    t.add_argument("mode", nargs="?", default="full", choices=["full", "all", "schema", "smoke", "mcp"])
+    t.add_argument("mode", nargs="?", default="full", choices=["full", "all", "schema", "smoke", "mcp", "mcp-public"])
     t.add_argument("-v", "--verbose", action="store_true")
     sub.add_parser("down")
     a = ap.parse_args()
@@ -162,8 +163,11 @@ def main() -> int:
     rc = up()
     if rc or a.cmd == "up":
         return rc
-    if a.mode == "mcp" and (rc := up_mcp()):
+    if a.mode in ("mcp", "mcp-public") and (rc := up_mcp()):
         return rc
+    if a.mode == "mcp-public":
+        from test_mcp_public import Public
+        return Public(read_env(ENV.read_text()).get("COMPOSE_PROJECT_NAME", "connectstats")).run()
     rc = compose("run", "--rm", "--build", "tests", a.mode, *(["-v"] if a.verbose else []))
     return rc or (check_mcp_log() if a.mode == "mcp" else 0)
 

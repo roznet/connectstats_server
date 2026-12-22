@@ -3,6 +3,9 @@
 # "connectstats.app, new.connectstats.app" after. Caddy obtains and renews the
 # certificates itself (an ACME contact email is optional; add a global `email` if wanted).
 
+# Other hosts, each switched on by its own compose file (docker-compose.mcp-public.yml). None: nothing.
+import /etc/caddy/sites/*.caddy
+
 {$SITE_ADDRESSES} {
 	encode gzip
 
