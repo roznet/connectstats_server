@@ -779,13 +779,14 @@ class GarminProcess {
                         if( $token ){
                             $where = "userAccessToken = '$token'";
                             // Their MCP connections stay with them, but not without them: they end when this
-                            // was the last login, or when we don't know the token Garmin talks about
+                            // was the last login, or when we don't know the token Garmin talks about. FOR UPDATE:
+                            // another deregistration of the same user waits, and then sees what this one did
                             $id = isset( $info['userId'] ) ? $this->validate_token( $info['userId'] ) : '';
                             $users = "SELECT c.cs_user_id FROM (SELECT cs_user_id FROM tokens WHERE $where"
                                    . ( $id ? " UNION SELECT cs_user_id FROM users WHERE userId = '$id'" : '' ) . ") c"
                                    . " WHERE NOT EXISTS (SELECT 1 FROM tokens k WHERE k.$where)"
                                    . " OR NOT EXISTS (SELECT 1 FROM tokens o WHERE o.cs_user_id = c.cs_user_id AND NOT (o.userAccessToken <=> '$token')"
-                                   . " AND (o.userAccessTokenSecret IS NOT NULL OR o.server_token_hash IS NOT NULL))";
+                                   . " AND (o.userAccessTokenSecret IS NOT NULL OR o.server_token_hash IS NOT NULL) FOR UPDATE)";
                         }
                     }else if( isset( $info['userId'] ) ){
                         // OAuth 2.0: only the userId is sent, so the whole Garmin user is disconnected.

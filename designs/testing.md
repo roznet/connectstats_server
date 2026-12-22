@@ -141,7 +141,7 @@ Destructive — resets the database, then:
 9c. **MCP pairing (integration)**: `php setup/test_mcp_db.php`, run from `api/garmin`, own rows only: who gets a code, one live code per user, Allow only from the login that started it, in time and after a typed code, a user's own connections only, `remove_user` and `disconnect_user` ending access or changing nothing, cleanup, no code in the server log
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
-### `mcp`: MCP Sign-in, Both Real Sides (55 tests)
+### `mcp`: MCP Sign-in, Both Real Sides (56 tests)
 
 `python3 scripts/ops/stack.py test mcp` creates the service's two MySQL users, starts the service, runs `test.py mcp` and then checks that the service's log holds no token, code or sign-in address. CI runs it after `full`. `setup/connectstats_test/test_mcp.py` drives `mcp_pair.php` and a browser's requests against the service, on MySQL:
 - the whole path, from the code to a tool's answer, and another user's activity answered like one that doesn't exist;
