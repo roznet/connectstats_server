@@ -206,21 +206,19 @@ class GarminOAuth2 {
     /**
      * The Garmin user is gone (deregistered, or refresh rejected for good): remove the
      * Garmin credentials, and the app credentials of every row of that user so the app
-     * gets a 401 and asks for a new login.
+     * gets a 401 and asks for a new login. Their MCP connections end with them.
+     *
+     * @param string $why recorded with the connections ('deregistered', 'logout')
+     * @return bool false: nothing was removed, so the same call can be tried again
      */
-    function remove_user($userId) {
-        $ok = true;
-        foreach (['DELETE FROM garmin_oauth2 WHERE userId = ?',
-                  'UPDATE tokens SET userAccessTokenSecret = NULL, server_token_hash = NULL WHERE userId = ?'] as $query) {
-            $stmt = $this->sql->connection->prepare($query);
-            if (!$stmt) {
-                return false;
-            }
-            $stmt->bind_param('s', $userId);
-            $ok = $stmt->execute() && $ok;
-            $stmt->close();
-        }
-        return $ok;
+    function remove_user($userId, $why = 'deregistered') {
+        $id = $this->sql->escape($userId);
+        $mcp = new McpPairing($this->sql, $this->api_config);
+        // tokens first: the lock order of McpPairing
+        return $mcp->sign_out(["UPDATE tokens SET userAccessTokenSecret = NULL, server_token_hash = NULL WHERE userId = '$id'",
+                               "DELETE FROM garmin_oauth2 WHERE userId = '$id'"],
+                              "SELECT cs_user_id FROM tokens WHERE userId = '$id' UNION SELECT cs_user_id FROM users WHERE userId = '$id'",
+                              $why);
     }
 
     // =========================================================================
@@ -290,8 +288,9 @@ class GarminOAuth2 {
 
             if ($status == 400 || $status == 401) {
                 // invalid_grant & co: the refresh token is dead, the user has to log in again
-                $this->remove_user($userId);
-                $this->record_failure($userId, 'refresh rejected, credentials removed: ' . $this->last_error);
+                // If removing fails, everything stays and the next refresh, also rejected, tries again
+                $removed = $this->remove_user($userId);
+                $this->record_failure($userId, ($removed ? 'refresh rejected, credentials removed: ' : 'refresh rejected, removing the credentials failed: ') . $this->last_error);
                 return null;
             }
             // Network, 5xx, 429: try again later, and keep using the current token while it lasts

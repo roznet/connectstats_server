@@ -52,7 +52,8 @@ class ConnectStatsClient:
     def __init__(self, config: Config, base_url: str):
         self.config = config
         self.base_url = base_url.rstrip("/")
-        self._pool = urllib3.PoolManager()
+        # A 503 is an answer to check, not to wait for: urllib3 would obey its Retry-After
+        self._pool = urllib3.PoolManager(retries=urllib3.Retry(3, respect_retry_after_header=False))
         self._tokens: dict[int, tuple[str, str]] = {}
 
     def _load_token(self, token_id: int) -> tuple[str, str]:

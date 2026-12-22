@@ -41,6 +41,11 @@ services:
       - ${CONFIG_DIR}:/etc/connectstats:ro
       - ${LOG_DIR}:/var/www/log
       - ${DATA_DIR}/assets:/var/www/data/assets
+    # For `test.py mcp`, the same as the MCP service's (docker-compose.mcp.yml)
+    environment:
+      CS_MCP_PUBLIC_URL: ${CS_MCP_PUBLIC_URL:-http://localhost:${MCP_PORT:-8090}}
+      CS_MCP_DB_PASSWORD: ${CS_MCP_DB_PASSWORD:-}
+      CS_MCP_AUTH_DB_PASSWORD: ${CS_MCP_AUTH_DB_PASSWORD:-}
     working_dir: /var/www/html/prod/setup
     entrypoint: ["python3", "test.py", "--config", "/etc/connectstats/config.php", "--base-url", "http://app/prod"]
     command: ["all"]

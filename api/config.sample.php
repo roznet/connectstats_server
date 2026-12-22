@@ -132,6 +132,12 @@ $api_config = array(
     //'health_permission' => 'HEALTH_EXPORT',
     // Garmin's health backfill endpoint, the type's name is appended (default below)
     //'url_oauth2_backfill_health' => 'https://apis.garmin.com/wellness-api/rest/backfill/',
+
+    // Who may connect Claude to their data through the MCP service (designs/mcp-auth.md): a list
+    // of cs_user_id, as numbers. Default: nobody. The MCP service has its own copy, which it
+    // checks at every call: CS_MCP_ALLOWED_USERS (docker-compose.mcp.yml)
+    //'mcp_allowed_users' => array( ),
+
     // OPTIONAL a date to ignore any activities before that date in any processing
     //'ignore_activities_date_threshold' => 1575158293,
 

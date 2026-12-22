@@ -1,14 +1,12 @@
-"""Who is asking: the ConnectStats user (`cs_user_id`) behind a request.
+"""Fixed dev tokens: the ConnectStats user (`cs_user_id`) behind a request, on this computer only.
 
-Proof of concept: a fixed list of dev tokens, each mapped to one `cs_user_id`. Only the
+A list of tokens, each mapped to one `cs_user_id`. Only the
 SHA-256 of each token is configured (like `tokens.server_token_hash` for the app), so the
 config never holds a usable token. Make one with `python -m connectstats_mcp token <cs_user_id>`.
 
     CS_MCP_TOKENS="<sha256 hex>:<cs_user_id>,<sha256 hex>:<cs_user_id>"
 
-This is the "fixed dev token for Claude Code" step of designs/health-mcp.md. claude.ai
-connectors need OAuth 2.1 with our own authorization server (a later step), which will
-replace this verifier and issue short-lived, read-only tokens. Garmin tokens and the app's
+Everything else signs in with OAuth (oauth.py, designs/mcp-auth.md). Garmin tokens and the app's
 server_token are never accepted here: an MCP token is its own credential, and revoking it
 doesn't log the app out.
 """
@@ -49,6 +47,14 @@ def parse_token_config(value: str | None) -> dict[str, int]:
             raise ValueError("CS_MCP_TOKENS entries must be '<sha256 hex>:<cs_user_id>'")
         out[digest] = int(user)
     return out
+
+
+def parse_users(value: str | None) -> frozenset[int]:
+    """`CS_MCP_ALLOWED_USERS`: cs_user_id, comma-separated. Empty: nobody. A typo raises."""
+    entries = [e.strip() for e in (value or "").split(",") if e.strip()]
+    if any(not (e.isascii() and e.isdigit()) or int(e) == 0 for e in entries):
+        raise ValueError("CS_MCP_ALLOWED_USERS must be cs_user_id numbers, comma-separated")
+    return frozenset(int(e) for e in entries)
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}

@@ -78,6 +78,7 @@ include_once( 'queue.php');
 include_once( 'sql_helper.php');
 include_once( 'S3.php' );
 include_once( 'lib/Auth.php' );
+include_once( 'lib/McpPairing.php' );
 include_once( 'lib/GarminOAuth2.php' );
 include_once( 'lib/Apns.php' );
 include_once( 'lib/Backfill.php' );
@@ -530,6 +531,7 @@ class GarminProcess {
                 'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics',
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
                 'health_settings', 'health_summaries', 'health_daily',
+                'mcp_pairings', 'mcp_logins', 'mcp_connections', 'mcp_tokens',
                 // dynamic tables
                 'notifications', 'notifications_devices', 'notifications_activities',
                 'users_active', 'backfills',
@@ -562,7 +564,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 14;
+        $schema_version = 15;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -707,6 +709,11 @@ class GarminProcess {
             'health_settings' => Health::SETTINGS_COLUMNS,
             'health_summaries' => HealthSummary::SUMMARY_COLUMNS,
             'health_daily' => HealthSummary::daily_columns(),
+            // Sign-in to the MCP service (v15, lib/McpPairing.php, mcp_server/)
+            'mcp_pairings' => McpPairing::PAIRING_COLUMNS,
+            'mcp_logins' => McpPairing::LOGIN_COLUMNS,
+            'mcp_connections' => McpPairing::CONNECTION_COLUMNS,
+            'mcp_tokens' => McpPairing::TOKEN_COLUMNS,
         );
         // Composite keys, set when the table is created
         $keys = array(
@@ -714,6 +721,10 @@ class GarminProcess {
             'health_settings' => Health::SETTINGS_KEYS,
             'health_summaries' => HealthSummary::SUMMARY_KEYS,
             'health_daily' => HealthSummary::DAILY_KEYS,
+            'mcp_pairings' => McpPairing::PAIRING_KEYS,
+            'mcp_logins' => McpPairing::LOGIN_KEYS,
+            'mcp_connections' => McpPairing::CONNECTION_KEYS,
+            'mcp_tokens' => McpPairing::TOKEN_KEYS,
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -779,7 +790,8 @@ class GarminProcess {
                         continue;
                     }
                     if( $userId ){
-                        // Also the Garmin OAuth 2.0 credentials and the app's server tokens
+                        // Also the Garmin OAuth 2.0 credentials, the app's server tokens and the MCP
+                        // connections: all or nothing, so that Garmin's retry does it again
                         if( ! $this->oauth2->remove_user( $userId ) ){
                             $this->status->error( sprintf( 'Failed to remove credentials for userId %s', $userId ) );
                         }
@@ -955,7 +967,10 @@ class GarminProcess {
      *
      *  Local credentials are cleared even if Garmin's call fails: the user asked to leave.
      *
-     *  @return array response for the app
+     *  The user's MCP connections end first, and again with each login removed. If that fails
+     *  nothing else is done, so the app can ask again: its login is what lets it.
+     *
+     *  @return array response for the app; with 'error' when our database failed (user_disconnect: 503)
      */
     function disconnect_user( $token_id ){
         $this->ensure_schema();
@@ -963,22 +978,37 @@ class GarminProcess {
 
         $user = $this->user_info_for_token_id( $token_id );
         $userId = $user['userId'] ?? NULL;
+        $cs_user_id = intval( $user['cs_user_id'] ?? 0 );
+        if( ! $user || ! $this->mcp()->revoke_users( array( $cs_user_id ), 'logout' ) ){
+            $this->status->error( 'disconnect: could not end the MCP connections, nothing changed' );
+            $this->status->record( $this->sql, array( 'token_id' => intval( $token_id ) ) );
+            return array( 'status' => 0, 'garmin' => 'none', 'garmin_http' => 0, 'error' => 'try again' );
+        }
         $method = 'none';
         $http = 0;
+        $removed = true;
         if( $userId && $this->oauth2->has_credentials( $userId ) ){
             $method = 'oauth2';
             list( $http, $body ) = $this->oauth2->delete_registration( $userId );
-            $this->oauth2->remove_user( $userId );
+            $removed = $this->oauth2->remove_user( $userId, 'logout' );
         }else if( ! empty( $user['userAccessToken'] ) && ! empty( $user['userAccessTokenSecret'] ) && isset( $this->api_config['url_user_registration'] ) ){
             $method = 'oauth1';
             $url = $this->api_config['url_user_registration'];
             $header = $this->auth->authorization_header( $url, $user['userAccessToken'], $user['userAccessTokenSecret'], NULL, NULL, 'DELETE' );
             list( $http, $body ) = $this->oauth2->http( 'DELETE', $url, array( $header ) );
-            $this->sql->execute_query( sprintf( "UPDATE tokens SET userAccessTokenSecret = NULL, server_token_hash = NULL WHERE userAccessToken = '%s'",
-                                                $this->sql->escape( $user['userAccessToken'] ) ) );
+            $token = $this->sql->escape( $user['userAccessToken'] );
+            $removed = $this->mcp()->sign_out( array( "UPDATE tokens SET userAccessTokenSecret = NULL, server_token_hash = NULL WHERE userAccessToken = '$token'" ),
+                                               "SELECT cs_user_id FROM tokens WHERE userAccessToken = '$token'", 'logout' );
         }
         // Whatever happened above, this row can't be used any more
-        $this->sql->execute_query( sprintf( 'UPDATE tokens SET userAccessTokenSecret = NULL, server_token_hash = NULL WHERE token_id = %d', intval( $token_id ) ) );
+        $where = sprintf( 'token_id = %d', intval( $token_id ) );
+        $removed = $this->mcp()->sign_out( array( "UPDATE tokens SET userAccessTokenSecret = NULL, server_token_hash = NULL WHERE $where" ),
+                                           "SELECT cs_user_id FROM tokens WHERE $where", 'logout' ) && $removed;
+        if( ! $removed ){
+            $this->status->error( 'disconnect: could not remove the credentials' );
+            $this->status->record( $this->sql, array( 'token_id' => intval( $token_id ), 'userId' => $userId ) );
+            return array( 'status' => 0, 'garmin' => $method, 'garmin_http' => $http, 'error' => 'try again' );
+        }
 
         $ok = $method == 'none' || ( $http >= 200 && $http < 300 );
         if( ! $ok ){
@@ -3220,6 +3250,7 @@ class GarminProcess {
 
     private $backfill = NULL;
     private $health = NULL;
+    private $mcp = NULL;
 
     /** Garmin health data: flag, pushes, deletes (lib/Health.php) */
     function health(){
@@ -3227,6 +3258,14 @@ class GarminProcess {
             $this->health = new Health( $this );
         }
         return $this->health;
+    }
+
+    /** Pairing with the MCP service, its connections, and ending them (lib/McpPairing.php) */
+    function mcp(){
+        if( $this->mcp === NULL ){
+            $this->mcp = new McpPairing( $this->sql, $this->api_config );
+        }
+        return $this->mcp;
     }
 
     function backfill(){

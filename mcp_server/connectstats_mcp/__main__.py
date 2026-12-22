@@ -2,14 +2,19 @@
 
     python -m connectstats_mcp stdio --cs-user-id 42     # Claude Code, local process, one user
     python -m connectstats_mcp stdio --demo              # sample data, no database
-    python -m connectstats_mcp http                      # Streamable HTTP on :8090, Bearer dev tokens
+    python -m connectstats_mcp http                      # Streamable HTTP on :8090, OAuth or dev tokens
     python -m connectstats_mcp token 42                  # new dev token for cs_user_id 42
 
 Database (read-only user, see mcp_server/README.md), from the environment:
     CS_MCP_DB_HOST (db)  CS_MCP_DB_PORT (3306)  CS_MCP_DB_USER  CS_MCP_DB_PASSWORD  CS_MCP_DB_NAME
 HTTP:
+    CS_MCP_PUBLIC_URL     base URL clients use (http://localhost:8090). https, except on localhost
+  with OAuth (designs/mcp-auth.md), chosen by the presence of its database password:
+    CS_MCP_AUTH_DB_PASSWORD   of the MySQL user of the sign-in tables. CS_MCP_AUTH_DB_USER (connectstats_mcp_auth)
+    CS_MCP_ALLOWED_USERS      cs_user_id that may connect, comma-separated. Empty: nobody
+    CS_MCP_TRUSTED_PROXIES    addresses or networks whose X-Forwarded-For is believed. Empty: none
+  or with fixed dev tokens, on localhost only, never both:
     CS_MCP_TOKENS         '<sha256>:<cs_user_id>,...' (from the `token` command)
-    CS_MCP_PUBLIC_URL     base URL clients use (http://localhost:8090), localhost only
     CS_MCP_ALLOWED_HOSTS  Host headers accepted (localhost:*,127.0.0.1:*), localhost only
 """
 
@@ -17,18 +22,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 
-from .auth import DevTokenVerifier, new_token, parse_token_config, require_local
+from .auth import DevTokenVerifier, new_token, parse_token_config, parse_users, require_local
+from .auth_db import MySQLAuthDatabase
 from .data import ActivityStore
 from .db import Database, MySQLDatabase, SQLiteDatabase
+from .limits import RateLimiter, parse_networks
+from .oauth_store import SCOPES, AuthStore
 from .server import build_server
 
 # The server's integration-test sample (setup/), or a copy in the Docker image
 SAMPLE = Path(os.environ.get("CS_MCP_DEMO_FILE")
               or Path(__file__).resolve().parents[2] / "setup" / "sample-backfill-activities.json")
+
+
+MAX_BODY = 256 * 1024  # a tool call is a few hundred bytes
 
 
 def mysql_from_env() -> MySQLDatabase:
@@ -68,7 +80,7 @@ def main(argv: list[str] | None = None) -> None:
     p_stdio = sub.add_parser("stdio", help="serve one user over stdio (Claude Code)")
     p_stdio.add_argument("--cs-user-id", type=int, default=int(os.environ.get("CS_MCP_CS_USER_ID", "0")) or None)
     p_stdio.add_argument("--demo", action="store_true", help="sample activities in memory, no database")
-    p_http = sub.add_parser("http", help="serve over Streamable HTTP with Bearer dev tokens")
+    p_http = sub.add_parser("http", help="serve over Streamable HTTP, with OAuth or dev tokens")
     p_http.add_argument("--host", default=os.environ.get("CS_MCP_HOST", "0.0.0.0"))
     p_http.add_argument("--port", type=int, default=int(os.environ.get("CS_MCP_PORT", "8090")))
     p_token = sub.add_parser("token", help="create a dev token for a cs_user_id")
@@ -92,37 +104,90 @@ def main(argv: list[str] | None = None) -> None:
         build_server(ActivityStore(db), current_user=lambda: user).run("stdio")
         return
 
+    serve_http(args.host, args.port)
+
+
+def oauth_app(activities: ActivityStore, auth: AuthStore, public_url: str, trusted_proxies: str | None = None,
+              limiter: RateLimiter | None = None):
+    """The public service: the MCP endpoint, the sign-in, and the guard around both."""
     from mcp.server.auth.settings import AuthSettings
     from mcp.server.transport_security import TransportSecuritySettings
-    from starlette.requests import Request
-    from starlette.responses import JSONResponse
 
-    tokens = parse_token_config(os.environ.get("CS_MCP_TOKENS"))
-    if not tokens:
-        sys.exit("CS_MCP_TOKENS is empty: create a token with `python -m connectstats_mcp token <cs_user_id>`")
-    public_url = os.environ.get("CS_MCP_PUBLIC_URL", f"http://localhost:{args.port}").rstrip("/")
-    hosts = [h.strip() for h in os.environ.get("CS_MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*").split(",") if h.strip()]
-    try:
-        require_local(public_url, hosts)
-    except ValueError as e:
-        sys.exit(f"Refusing to start: {e}")
+    from .oauth import Guard, OAuthService, OAuthTokenVerifier
+
+    service = OAuthService(auth, public_url, parse_networks(trusted_proxies), limiter)
     server = build_server(
-        ActivityStore(mysql_from_env()),
-        token_verifier=DevTokenVerifier(tokens, f"{public_url}/mcp"),
-        auth=AuthSettings(issuer_url=public_url, resource_server_url=f"{public_url}/mcp",
-                          required_scopes=["activities:read"], validate_token_resource=True),
-    )
+        activities, token_verifier=OAuthTokenVerifier(auth),
+        auth=AuthSettings(issuer_url=service.issuer, resource_server_url=service.resource,
+                          required_scopes=list(SCOPES), validate_token_resource=True))
+    app = server.streamable_http_app(
+        stateless_http=True, json_response=True, host="0.0.0.0", max_request_body_size=MAX_BODY,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=[service.host],
+                                                     allowed_origins=[]))
+    app.router.routes.extend(service.routes())
+    app.router.routes.append(health_route())
+    return Guard(app, service)
 
-    @server.custom_route("/health", methods=["GET"])
-    async def health(_: Request) -> JSONResponse:
+
+def health_route():
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    async def health(_: object) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
-    import anyio
-    anyio.run(lambda: server.run_streamable_http_async(
-        host=args.host, port=args.port, stateless_http=True, json_response=True,
+    return Route("/health", health, methods=["GET"])
+
+
+def dev_token_app(activities: ActivityStore, tokens: dict[str, int], public_url: str, hosts: list[str]):
+    from mcp.server.auth.settings import AuthSettings
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    server = build_server(
+        activities, token_verifier=DevTokenVerifier(tokens, f"{public_url}/mcp"),
+        auth=AuthSettings(issuer_url=public_url, resource_server_url=f"{public_url}/mcp",
+                          required_scopes=["activities:read"], validate_token_resource=True))
+    app = server.streamable_http_app(
+        stateless_http=True, json_response=True, host="0.0.0.0", max_request_body_size=MAX_BODY,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts,
-                                                     allowed_origins=[]),
-    ))
+                                                     allowed_origins=[]))
+    app.router.routes.append(health_route())
+    return app
+
+
+def serve_http(host: str, port: int) -> None:
+    public_url = os.environ.get("CS_MCP_PUBLIC_URL") or f"http://localhost:{port}"
+    auth_password, token_config = os.environ.get("CS_MCP_AUTH_DB_PASSWORD"), os.environ.get("CS_MCP_TOKENS")
+    if auth_password and token_config:
+        sys.exit("Refusing to start: CS_MCP_TOKENS never expire and can't be served along with OAuth. Remove one")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        if auth_password:
+            read = mysql_from_env()
+            auth_db = MySQLAuthDatabase(
+                host=os.environ.get("CS_MCP_DB_HOST", "db"), port=int(os.environ.get("CS_MCP_DB_PORT", "3306")),
+                user=os.environ.get("CS_MCP_AUTH_DB_USER") or "connectstats_mcp_auth", password=auth_password,
+                database=os.environ["CS_MCP_DB_NAME"])
+            users = parse_users(os.environ.get("CS_MCP_ALLOWED_USERS"))
+            app = oauth_app(ActivityStore(read), AuthStore(auth_db, users, f"{public_url}/mcp"), public_url,
+                            os.environ.get("CS_MCP_TRUSTED_PROXIES"))
+            logging.getLogger("connectstats_mcp.audit").info("OAuth at %s for %d user(s)", public_url, len(users))
+        elif token_config:
+            hosts = [h.strip() for h in (os.environ.get("CS_MCP_ALLOWED_HOSTS") or "localhost:*,127.0.0.1:*").split(",") if h.strip()]
+            require_local(public_url, hosts)
+            app = dev_token_app(ActivityStore(mysql_from_env()), parse_token_config(token_config), public_url.rstrip("/"), hosts)
+        else:
+            sys.exit("No way to sign in: set CS_MCP_AUTH_DB_PASSWORD (OAuth), or CS_MCP_TOKENS (localhost only, "
+                     "`python -m connectstats_mcp token <cs_user_id>`)")
+    except ValueError as e:
+        sys.exit(f"Refusing to start: {e}")
+
+    import uvicorn
+
+    # No access log: it would write the query of /authorize and, on the client's side, codes.
+    # proxy_headers off: uvicorn would believe X-Forwarded-For by its own rules (limits.py has ours).
+    uvicorn.run(app, host=host, port=port, access_log=False, proxy_headers=False, server_header=False,
+                limit_concurrency=60, timeout_keep_alive=15, log_config=None)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ Start with `designs/INDEX.md`. It maps the modules to their design docs.
 |---|---|
 | `api/` | The server: `shared.php` (core library, schema), `queue.php` + `queue/` (background jobs), `garmin/` (webhooks), `connectstats/` (app API), `notifications/`, `status/` |
 | `bugreport/` | In-app bug report upload and admin review |
-| `mcp_server/` | Read-only MCP service (Python) so Claude can query activities; `mcp_server/README.md` |
+| `mcp_server/` | Read-only MCP service (Python) so Claude can query activities, with its OAuth sign-in; `mcp_server/README.md` |
 | `docker/` | Images, Caddy/Apache/PHP/MySQL config, worker cron scripts, dev mocks; `docker/README.md` covers running and deploying |
 | `setup/` | `test.py` + `connectstats_test/` (Python test suite), `query.py` (CLI client), maintenance scripts |
 | `scripts/ops/` | `stack.py` (a Docker stack per worktree), `deploy.py` (preflight, verify, mark-prod) |

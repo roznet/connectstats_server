@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
+import json
+import logging
+import time
 from collections import Counter
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import MCPServer
@@ -13,7 +20,11 @@ from pydantic import Field
 
 from .data import (FIT_SESSION_UNITS, ActivityStore, NotFound, activity_brief, clean_text,
                    fit_session_view, public_summary)
+from .limits import RateLimiter
+from .oauth_store import SCOPES
 from .stats import matches_sport, training_summary
+
+log = logging.getLogger("connectstats_mcp.audit")
 
 INSTRUCTIONS = """\
 ConnectStats: the user's own Garmin activities as stored by the ConnectStats server.
@@ -48,22 +59,103 @@ def parse_date(value: str | None, name: str) -> date | None:
         raise ToolError(f"{name} must be a date as YYYY-MM-DD, got {value!r}")
 
 
-def user_from_token() -> int:
+@dataclass(frozen=True)
+class Caller:
+    """Who is asking, and what they may read. Only from the token, never from a parameter."""
+
+    cs_user_id: int
+    scopes: frozenset[str]
+    paused: bool = False
+    connection_id: int | None = None
+
+
+def caller_from_token() -> Caller:
     token = get_access_token()
     if token is None or not token.subject:
         raise ToolError("Not signed in")
-    return int(token.subject)
+    claims = token.claims or {}
+    return Caller(int(token.subject), frozenset(token.scopes), bool(claims.get("paused")), claims.get("connection_id"))
 
 
-def build_server(store: ActivityStore, current_user: Callable[[], int] = user_from_token,
-                 **server_kwargs: Any) -> MCPServer:
-    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.1.0", **server_kwargs)
+PAUSED = ("This connection is paused, as the ConnectStats app hasn't been used for 90 days. "
+          "Ask the user to open ConnectStats on their phone to continue.")
+FAILED = "ConnectStats can't read its data right now. This says nothing about what the account has: try again later."
+CALLS = (120, 60)  # per user and minute
 
-    @mcp.tool()
-    def get_data_overview() -> dict[str, Any]:
+
+class ToolAccess:
+    """Registers the tools with the scope each one needs, and checks it at every call.
+
+    A tool can't be added without a scope: it's an argument here, and `check_complete()` stops the
+    start-up if one was registered some other way."""
+
+    def __init__(self, mcp: MCPServer, caller: Callable[[], Caller]):
+        self._mcp, self._caller = mcp, caller
+        self._limiter = RateLimiter()
+        self.scopes: dict[str, str] = {}
+
+    def tool(self, scope: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        if scope not in SCOPES:
+            raise ValueError(f"unknown scope {scope!r}")
+
+        def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+            name = fn.__name__
+
+            @functools.wraps(fn)
+            def checked(*args: Any, **kwargs: Any) -> Any:
+                caller = self._caller()
+                who = f"connection {caller.connection_id} user {caller.cs_user_id} {name}"
+                if scope not in caller.scopes:
+                    log.warning("%s: refused, needs %s", who, scope)
+                    raise ToolError(f"This connection doesn't have the permission {scope}")
+                if caller.paused:
+                    log.info("%s: paused", who)
+                    raise ToolError(PAUSED)
+                if not self._limiter.hit("calls", str(caller.cs_user_id), *CALLS):
+                    log.warning("%s: too many calls", who)
+                    raise ToolError("Too many calls: wait a minute")
+                start = time.monotonic()
+                try:
+                    result = fn(caller.cs_user_id, *args, **kwargs)
+                except ToolError:
+                    raise
+                except Exception as e:
+                    # Not its message: a database error names the host and the account
+                    log.error("%s: failed, %s", who, type(e).__name__)
+                    raise ToolError(FAILED) from None
+                log.info("%s: %d bytes in %d ms", who, len(json.dumps(result, default=str)), (time.monotonic() - start) * 1000)
+                return result
+
+            # The user is ours to give: not a parameter of the tool
+            signature = inspect.signature(fn, eval_str=True)
+            first, *rest = signature.parameters.values()
+            if first.name != "user":
+                raise TypeError(f"{name}: the first parameter must be `user`")
+            checked.__signature__ = signature.replace(parameters=rest)  # type: ignore[attr-defined]
+            checked.__annotations__ = {p.name: p.annotation for p in rest} | {"return": signature.return_annotation}
+            del checked.__wrapped__  # type: ignore[attr-defined]
+            self._mcp.tool()(checked)
+            self.scopes[name] = scope
+            return checked
+
+        return register
+
+    def check_complete(self, registered: Iterable[str]) -> None:
+        missing = set(registered) - set(self.scopes)
+        if missing:
+            raise RuntimeError(f"tools without a scope: {', '.join(sorted(missing))}")
+
+
+def build_server(store: ActivityStore, current_user: Callable[[], int] | None = None, **server_kwargs: Any) -> MCPServer:
+    """`current_user`: one fixed user with every scope (stdio). By default, whoever the token says."""
+    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.2.0", **server_kwargs)
+    access = ToolAccess(mcp, caller_from_token if current_user is None
+                        else lambda: Caller(current_user(), frozenset(SCOPES)))
+
+    @access.tool("activities:read")
+    def get_data_overview(user: int) -> dict[str, Any]:
         """What data this account has: date range, number of activities by type, and how many
         have FIT session detail. Call first to know what to ask for."""
-        user = current_user()
         acts = store.activities(user)
         fit_ids = store.fit_session_file_ids(user)
         with_fit = [a for a in acts if a.file_id is not None and a.file_id in fit_ids]
@@ -77,8 +169,9 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
             "health_data": "not available yet",
         }
 
-    @mcp.tool()
+    @access.tool("activities:read")
     def list_activities(
+        user: int,
         start_date: Annotated[str | None, Field(description="First local date, YYYY-MM-DD (inclusive)")] = None,
         end_date: Annotated[str | None, Field(description="Last local date, YYYY-MM-DD (inclusive)")] = None,
         sport: Annotated[str | None, Field(description="Garmin activity type, matched as a substring: "
@@ -88,7 +181,6 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
     ) -> dict[str, Any]:
         """List activities, newest first, with their Garmin summary (distance, time, pace,
         HR, elevation, calories, device). Use activity_id with get_activity for detail."""
-        user = current_user()
         start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
         acts = [a for a in store.activities_between(user, start, end) if matches_sport(a.activity_type, sport)]
         page = acts[offset:offset + limit]
@@ -101,12 +193,11 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
             "source": "Garmin activity summaries",
         }
 
-    @mcp.tool()
-    def get_activity(activity_id: int) -> dict[str, Any]:
+    @access.tool("activities:read")
+    def get_activity(user: int, activity_id: int) -> dict[str, Any]:
         """One activity in detail: the full Garmin summary as received, the FIT session
         (training effect and load, power, TSS, running dynamics...) and time in HR zones when
         available, and the legs of a multisport activity."""
-        user = current_user()
         try:
             a = store.activity(user, activity_id)
         except NotFound as e:
@@ -131,8 +222,9 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
             out["legs"] = [activity_brief(leg, leg.file_id in fit_ids) for leg in legs]
         return out
 
-    @mcp.tool()
+    @access.tool("activities:read")
     def get_training_summary(
+        user: int,
         period: Annotated[str, Field(description="week (ISO weeks, Monday start), month or year")] = "week",
         start_date: Annotated[str | None, Field(description="YYYY-MM-DD. Default: 12 weeks or 12 months back")] = None,
         end_date: Annotated[str | None, Field(description="YYYY-MM-DD. Default: today")] = None,
@@ -142,7 +234,6 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
         """Totals per week, month or year: count, time, distance, elevation gain, calories,
         average speed/pace and time-weighted HR. Computed by ConnectStats from the Garmin
         summaries; periods with no activity are listed with count 0."""
-        user = current_user()
         if period not in DEFAULT_RANGE_DAYS:
             raise ToolError("period must be week, month or year")
         end = parse_date(end_date, "end_date") or date.today()
@@ -156,4 +247,5 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] = user_fr
         except ValueError as e:
             raise ToolError(str(e))
 
+    access.check_complete(t.name for t in mcp._tool_manager.list_tools())
     return mcp

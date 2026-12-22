@@ -404,7 +404,7 @@ def _test_deregistration(client: ConnectStatsClient, config: Config, suite: Test
     suite.start_test("deregistration without identifier is an error")
     resp = client.post_json("api/garmin/deregistration", {"deregistrations": [{"other": "value"}]})
     live = live_tokens()
-    suite.check(resp.status == 500 and live == {"dereg-b2", "dereg-c1"},
+    suite.check(resp.status == 503 and live == {"dereg-b2", "dereg-c1"},
                 "deregistration without identifier is an error", f"status={resp.status}, live={live}")
 
     suite.start_test("deregistration ignores SQL in userId")
@@ -513,6 +513,20 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"),
                                              ("user_start", "cs_user_id"), ("user_start", "start_time")],
                 "upgrade from v12 creates activity_metrics with its keys", f"got {keys}")
+
+    # From the version before the MCP sign-in (v14): the request that upgrades is a deregistration,
+    # which also ends MCP access, on tables that didn't exist when it started
+    mcp_tables = ("mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens")
+    for table in mcp_tables:
+        _db_execute(config, f"DROP TABLE {table}")
+    _db_execute(config, "DELETE FROM `schema`")
+    _db_execute(config, "INSERT INTO `schema` (version) VALUES (14)")
+    resp = client.post_json("api/garmin/deregistration", {"deregistrations": [{"userId": "after-schema-upgrade"}]})
+    keys = _db_query(config, "SELECT table_name, COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                             "AND table_name LIKE 'mcp%' GROUP BY table_name")
+    suite.start_test("upgrade from v14 creates the mcp tables with their keys")
+    suite.check(resp.ok and dict(keys) == {"mcp_pairings": 5, "mcp_logins": 3, "mcp_connections": 4, "mcp_tokens": 3},
+                "upgrade from v14 creates the mcp tables with their keys", f"status={resp.status}, keys={keys}")
 
     # Real changes: a new column and a larger column, on a table of its own
     script = (
@@ -1458,6 +1472,13 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13d. Queue workers: database outage, queues whose process is gone, PIDs of other processes
     test_queue.run(config, suite)
+
+    # 13e. MCP sign-in, the PHP side: pairing rules, access ending with every sign-out (own rows
+    # only). Late, as its tokens move AUTO_INCREMENT and the tests above expect token 1
+    suite.start_test("MCP pairing integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_mcp_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "MCP pairing integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
     # 14. Run schema checks
     test_schema.run(config, suite)

@@ -74,7 +74,7 @@ Afterwards the app authenticates with `Authorization: Bearer <server_token>` and
 
 **Not called by the app** (logout clears the phone only; decided 22 Nov). Kept for a possible explicit "disconnect from Garmin" action. Removes the user's consent at Garmin (DELETE user/registration: Bearer for OAuth 2.0 users, which disconnects the whole Garmin user, OAuth 1.0 otherwise) and clears the credentials, so `token_id` stops working. Local credentials are cleared even if Garmin's call fails.
 
-**Response:** `{"status": 1, "garmin": "oauth2"|"oauth1"|"none", "garmin_http": 204}`
+**Response:** `{"status": 1, "garmin": "oauth2"|"oauth1"|"none", "garmin_http": 204}`. The user's MCP connections end too. If our database fails: 503 with `"status": 0` and `error`, the login may still work, ask again.
 
 ---
 
@@ -327,8 +327,8 @@ Called when a user revokes app access.
 
 **Processing:**
 - With `userAccessToken`: marks that token as deregistered
-- With only `userId`: marks all that user's tokens as deregistered
-- Neither: returns 500 and records the error
+- With only `userId`: marks all that user's tokens as deregistered and ends their MCP connections, or changes nothing
+- Neither, or a database failure: returns 503 and records the error, so that Garmin sends it again
 - Does NOT delete user data
 
 ---
