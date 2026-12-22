@@ -115,4 +115,4 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 - Ingestion, `health_daily`, `activity_metrics`: [health-mcp](health-mcp.md), [database-schema](database-schema.md)
 - Permissions, network: [mcp-auth](mcp-auth.md)
-- Issues: #3 (FIT detail), #4 (stats)
+- Issues: #64 (step 1), #65 (step 2), #4 (stats). Step 3 gets one once designed
