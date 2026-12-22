@@ -34,11 +34,12 @@ def _page(title: str, body: str) -> str:
             f"<style>{STYLE}</style></head><body><main><h1>{escape(title)}</h1>{body}</main></body></html>\n")
 
 
-def code_page(client: str, returns_to: str, csrf: str, wrong: bool = False) -> str:
+def code_page(client: str, returns_to: str, csrf: str, health: bool, wrong: bool = False) -> str:
     error = '<p class="error" role="alert">That code doesn\'t work. Check it, or create a new one.</p>' if wrong else ""
+    asks_health = ", and your health data if you chose that in the app" if health else ""
     return _page(
         f"Connect {client} to ConnectStats",
-        f"<p>{escape(client)} asks to read your ConnectStats activities. When you're done, this page returns to "
+        f"<p>{escape(client)} asks to read your ConnectStats activities{asks_health}. When you're done, this page returns to "
         f"<strong>{escape(returns_to)}</strong>.</p>{error}"
         f'<form method="post" action="/pair"><input type="hidden" name="csrf" value="{escape(csrf)}">'
         '<label for="code">Code from ConnectStats</label>'

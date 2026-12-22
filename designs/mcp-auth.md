@@ -157,7 +157,7 @@ A connection only answers while the app is in use: after **90 days** without a c
 
 All new, so no existing table changes. `ensure_schema()` doesn't manage indexes on existing tables: create the keys with the tables (unique hash, `cs_user_id`, expiry). A daily script in the worker's crontab (to run once by hand after the deploy that adds it) deletes pairings and sign-ins a day after they expire, access tokens a day after they expire, and used codes and refresh tokens only with their connection, as reuse detection needs them. Ended connections are kept 90 days, to investigate an incident.
 
-Two MySQL users: the current one only reads the tables the tools need: `activities`, `fitsession` and `activity_metrics` today, `health_*` and the flag in `health_settings` when their tools come. A second one reads and writes the first four tables, reads `cs_user_id` and `last_ts` in `users_usage` and `cs_user_id` and `history_state` in `mcp_history`, and nothing else. Each request uses both, one after the other: the second checks the token, the allow-list and the pause, and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. If either fails, the call ends with an error: never an answer that reads like "no data", and never data without the check. Neither sees `tokens` or `garmin_oauth2`.
+Two MySQL users: the first only reads the columns the tools need, in `activities`, `fitsession`, `activity_metrics`, `health_daily`, `health_summaries` (never Garmin's record, `data`) and the flag in `health_settings`. A second one reads and writes the first four tables, reads `cs_user_id` and `last_ts` in `users_usage` and `cs_user_id` and `history_state` in `mcp_history`, and nothing else. Each request uses both, one after the other: the second checks the token, the allow-list and the pause, and gives the `cs_user_id` and scopes, then the first runs the tool's queries. Two separate database objects in the code, and the tools only get the first. If either fails, the call ends with an error: never an answer that reads like "no data", and never data without the check. Neither sees `tokens` or `garmin_oauth2`.
 
 ## Protecting the service
 
@@ -197,7 +197,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 
 **Choices made while building**
 - **Our own `/authorize` and `/token` routes**, not the SDK's: its handlers can't refuse a missing `resource`, answer with a page, send `iss`, accept any loopback port or announce public clients. The SDK still checks the bearer token of every call, its resource and its scope, and serves the protected resource metadata.
-- **Only `activities:read` can be asked for, granted or announced.** `health:read` is added with the first health tool, together with its check of the user's flag. Until then a client asking for both gets `activities:read`, and one asking only for `health:read` gets `invalid_scope`.
+- **`health:read` came with its first tool** (`get_daily_health`, issue #64). PHP offers it only to a user whose health flag is on, and the service checks the flag again at every call. No scope is required of every token (`required_scopes` is empty), each tool checks its own: requiring both would have locked out the connections that have activities only. The service announces both scopes in its resource metadata itself, as the SDK announces the required ones.
 - `state` is required. `resource` is required in the token requests too, refresh included.
 - **Two allow-lists**: `mcp_allowed_users` in `config.php` (who gets a code) and `CS_MCP_ALLOWED_USERS` of the service (checked at every step and call). Both empty by default, which means nobody. Taking a user off the service's list needs its restart; `--revoke-user` doesn't.
 - After the code is typed the page answers directly and reloads with `Refresh`; it doesn't redirect, as `form-action 'self'` also applies to where a form's answer redirects.
@@ -220,7 +220,7 @@ Two MySQL users: the current one only reads the tables the tools need: `activiti
 
 **Settings of the service**: at the top of `docker-compose.mcp.yml`. OAuth is chosen by the presence of `CS_MCP_AUTH_DB_PASSWORD`, and refused together with `CS_MCP_TOKENS`. `CS_MCP_TRUSTED_PROXIES` must hold Caddy's address once it's in front, or every caller shares one address and its limits.
 
-**When it is deployed**: schema v15 only adds four empty tables, v16 a fifth; `create_db_user.sh` again once they exist, **before the service's new version starts** (without the grant on `mcp_history` every call fails); the `mcp_cleanup` line in the deployment's own crontab, after running it once by hand.
+**When it is deployed**: schema v15 only adds four empty tables, v16 a fifth; `create_db_user.sh` again once they exist, **before the service's new version starts** (without the grant on `mcp_history` every call fails); v17 (issue #64) adds `health_daily.bb_wake`, and the script refuses to run before it exists; the `mcp_cleanup` line in the deployment's own crontab, after running it once by hand.
 
 ## As built: the app's side (issue #57, server half)
 

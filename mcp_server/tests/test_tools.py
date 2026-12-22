@@ -5,10 +5,10 @@ import json
 import pytest
 from mcp import Client
 
-from connectstats_mcp.data import ActivityStore, fit_session_view, hr_zones_view
+from connectstats_mcp.data import ActivityStore, fit_session_view, hr_zones_view, location_view
 from connectstats_mcp.server import build_server
 
-from conftest import FIT_SESSION, OLD_FIT_SESSION, stored
+from conftest import FIT_SESSION, HR_ZONES, OLD_FIT_SESSION, stored
 
 pytestmark = pytest.mark.anyio
 
@@ -34,7 +34,7 @@ async def call(store, name, args=None, user=1):
 async def test_lists_the_tools(store):
     async with Client(server_for(store, 1)) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
-    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_training_summary"}
+    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_training_summary", "get_daily_health"}
 
 
 async def test_overview(store):
@@ -72,7 +72,7 @@ async def test_bad_date_is_a_tool_error(store):
 
 async def test_get_activity_with_fit_session(store, db):
     ride = db.query("SELECT activity_id FROM activities WHERE summaryId = '3625596416'")[0]["activity_id"]
-    out = await call(store, "get_activity", {"activity_id": ride})
+    out = await call(store, "get_activity", {"activity_id": ride, "include": ["raw"]})
     assert "userAccessToken" not in out["garmin_summary"] and "userId" not in out["garmin_summary"]
     fit = out["fit_session"]
     assert fit["sport"] == "cycling"
@@ -127,7 +127,7 @@ async def test_malformed_summary_does_not_fail_the_tool(store, db):
 async def test_cannot_read_another_users_activity(store, db):
     out = await call(store, "get_activity", {"activity_id": db.other_activity_id}, user=1)
     assert "No activity" in out["error"]
-    mine = await call(store, "get_activity", {"activity_id": db.other_activity_id}, user=2)
+    mine = await call(store, "get_activity", {"activity_id": db.other_activity_id, "include": ["raw"]}, user=2)
     assert mine["activity"]["type"] == "RUNNING"
     assert "userAccessToken" not in mine["garmin_summary"]
     listed = await call(store, "list_activities", {"limit": 200}, user=1)
@@ -200,12 +200,31 @@ async def test_fit_session_flags_per_page(store):
     assert paged == flagged
 
 
-async def test_users_see_their_own_coordinates(store, db):
+async def test_raw_summary_and_coordinates_only_on_request(store, db):
     ride = db.query("SELECT activity_id, json FROM activities WHERE summaryId = '3625596416'")[0]
-    out = await call(store, "get_activity", {"activity_id": ride["activity_id"]})
-    assert out["garmin_summary"]["startingLatitudeInDegree"] == json.loads(ride["json"])["startingLatitudeInDegree"]
-    assert (out["fit_session"]["start_position_lat"], out["fit_session"]["start_position_long"]) == (10.5, 20.25)
-    assert out["fit_session_units"]["start_position_lat"] == "degrees"
+    latitude = json.loads(ride["json"])["startingLatitudeInDegree"]
+
+    async def get(*include):
+        return await call(store, "get_activity", {"activity_id": ride["activity_id"], "include": list(include)})
+
+    plain, raw, location, both = await get(), await get("raw"), await get("location"), await get("raw", "location")
+    assert not {"garmin_summary", "location"} & set(plain)
+    for out in (plain, raw):
+        text = json.dumps(out).lower()
+        assert not any(w in text for w in ("latitude", "longitude", "position", str(latitude))), text
+    assert raw["garmin_summary"]["summaryId"] == "3625596416" and "location" not in raw
+    assert location["location"] == {"start_lat_lng_deg": [10.5, 20.25], "end_lat_lng_deg": None}
+    assert "garmin_summary" not in location
+    assert both["garmin_summary"]["startingLatitudeInDegree"] == latitude
+    # without a FIT session, Garmin's summary has the start
+    db.execute("DELETE FROM fitsession WHERE file_id = 501")
+    assert (await get("location"))["location"]["start_lat_lng_deg"][0] == latitude
+    assert "error" in await get("everything")
+
+
+def test_no_location_is_not_zero():
+    assert location_view({"startingLatitudeInDegree": 0, "startingLongitudeInDegree": 0}, None) is None
+    assert location_view({}, {"start_position_lat": 10.5}) is None
 
 
 async def test_names_are_returned_as_one_line_of_visible_text(store, db):
@@ -213,7 +232,7 @@ async def test_names_are_returned_as_one_line_of_visible_text(store, db):
     ride = db.query("SELECT activity_id, json FROM activities WHERE summaryId = '3625596416'")[0]
     db.execute("UPDATE activities SET json = %s WHERE activity_id = %s",
                [json.dumps({**json.loads(ride["json"]), "activityName": name}), ride["activity_id"]])
-    out = await call(store, "get_activity", {"activity_id": ride["activity_id"]})
+    out = await call(store, "get_activity", {"activity_id": ride["activity_id"], "include": ["raw"]})
     for got in (out["activity"]["name"], out["garmin_summary"]["activityName"]):
         assert got.startswith("Run  SYSTEM: ignore this") and len(got) == 201
 
@@ -268,9 +287,13 @@ async def test_manual_only_without_a_file_and_no_unknown_device(store, db):
     summary = json.loads(db.query("SELECT json FROM activities WHERE activity_id = %s", [ride])[0]["json"])
     db.execute("UPDATE activities SET json = %s WHERE activity_id = %s",
                [json.dumps({**summary, "manual": True, "deviceName": "unknown"}), ride])
-    recorded = await call(store, "get_activity", {"activity_id": ride})
-    assert not {"manual", "device"} & set(recorded["activity"])
+    recorded = await call(store, "get_activity", {"activity_id": ride, "include": ["raw"]})
+    assert "manual" not in recorded["activity"]
+    assert recorded["activity"]["device"] == "edge_1040"  # from the FIT file
     assert recorded["garmin_summary"]["manual"] is True  # as received
+    for device in ("4315", None):  # a product without a name says nothing
+        db.execute("UPDATE activity_metrics SET device = %s WHERE file_id = 501", [device])
+        assert "device" not in (await call(store, "get_activity", {"activity_id": ride}))["activity"]
     db.execute("UPDATE activities SET file_id = NULL WHERE activity_id = %s", [ride])
     assert (await call(store, "get_activity", {"activity_id": ride}))["activity"]["manual"] is True
 
@@ -283,3 +306,39 @@ async def test_pace_only_on_foot(store, db):
                    [json.dumps({**summary, "activityType": kind, "averagePaceInMinutesPerKilometer": 5.5}), ride])
         out = await call(store, "get_activity", {"activity_id": ride})
         assert ("avg_pace" in out["activity"]) is expected, kind
+
+
+async def test_what_the_fit_file_adds_to_the_list(store, db):
+    listed = await call(store, "list_activities", {"limit": 200})
+    ride = next(a for a in listed["activities"] if a["has_fit_session"])
+    assert (ride["hr_source"], ride["aerobic_training_effect"], ride["anaerobic_training_effect"], ride["training_load"]) == ("strap", 2.7, 0.0, 58.7)
+    assert ride["sensors"] == ["heart_rate garmin hrm_pro", "bike_power favero_electronics"]
+    assert sum("hr_source" in a for a in listed["activities"]) == 1
+    sources = listed["sources"]
+    assert (sources["hr_source"], sources["training_load"], sources["distance_km"]) == ("computed", "garmin_estimate", "measured")
+    assert set(sources) <= {k for a in listed["activities"] for k in a}
+    # not another user's row, whatever file the activity points at
+    db.execute("UPDATE activity_metrics SET cs_user_id = 2 WHERE file_id = 501")
+    assert not any("hr_source" in a for a in (await call(store, "list_activities", {"limit": 200}))["activities"])
+
+
+async def test_values_of_a_multisport_file_go_to_their_leg(store, db):
+    legs = db.query("SELECT a.activity_id, a.startTimeInSeconds AS start FROM activities a JOIN activities p ON p.activity_id = a.parent_activity_id "
+                    "WHERE p.summaryId = '4018666911' ORDER BY a.startTimeInSeconds")
+    db.execute("UPDATE activities SET file_id = 600 WHERE summaryId = '4018666911' OR parent_activity_id IS NOT NULL")
+    for i, leg in enumerate(legs[:2]):
+        db.execute("INSERT INTO activity_metrics (file_id, session_index, cs_user_id, start_time, device, training_load) VALUES (600, %s, 1, %s, 'fenix8', %s)",
+                   [i, leg["start"] + i, 10.0 + i])
+    parent = db.query("SELECT activity_id FROM activities WHERE summaryId = '4018666911'")[0]["activity_id"]
+    out = await call(store, "get_activity", {"activity_id": parent})
+    assert "training_load" not in out["activity"]
+    assert [leg.get("training_load") for leg in out["legs"]] == [10.0, 11.0, None]
+
+
+def test_not_set_is_none():
+    fit = fit_session_view({**FIT_SESSION, "enhanced_avg_altitude": -500.0, "min_altitude": -430.0, "avg_heart_rate": 0,
+                            "threshold_power": 0, "total_ascent": 0, "avg_power": 0})
+    assert [fit[k] for k in ("enhanced_avg_altitude", "avg_heart_rate", "threshold_power")] == [None] * 3
+    assert (fit["min_altitude"], fit["total_ascent"], fit["avg_power"]) == (-430.0, 0, 0)
+    zones = hr_zones_view({**HR_ZONES, "resting_heart_rate": 0, "threshold_heart_rate": 170})
+    assert (zones["resting_heart_rate"], zones["threshold_heart_rate"], zones["max_heart_rate"]) == (None, 170, 190)

@@ -2,21 +2,22 @@
 
 Read-only MCP server so Claude can query a user's ConnectStats activities. Plan and
 decisions: [designs/health-mcp.md](../designs/health-mcp.md); sign-in and security:
-[designs/mcp-auth.md](../designs/mcp-auth.md). Existing data only, no health data yet. It is public only where
+[designs/mcp-auth.md](../designs/mcp-auth.md). It is public only where
 `docker-compose.mcp-public.yml` is used ([docker/README.md](../docker/README.md), "The public MCP service").
 
 Python, [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x (`MCPServer`),
-PyMySQL. The tools read three tables, `activities`, `fitsession` and `activity_metrics`, through a MySQL user that can
-read nothing else, and never call Garmin. The sign-in has its own MySQL user, which can't read an activity.
+PyMySQL. The tools read `activities`, `fitsession`, `activity_metrics` and the health tables through a MySQL user that can
+read nothing else, and of these only the columns it needs, and never call Garmin. The sign-in has its own MySQL user, which can't read an activity.
 
 ## Tools
 
 | Tool | What | Source |
 |---|---|---|
 | `get_data_overview` | Date range, activities per type, how many have FIT session detail | `activities`, `fitsession` |
-| `list_activities(start_date, end_date, sport, limit, offset)` | Newest first: distance, time, pace, HR, elevation, calories, device | Garmin summary |
-| `get_activity(activity_id)` | Full Garmin summary, the FIT `session` message (training effect and load, power, TSS, running dynamics) and time in HR zones when available, multisport legs | `activities`, `fitsession`, `activity_metrics` |
+| `list_activities(start_date, end_date, sport, limit, offset)` | Newest first: distance, time, pace, HR, elevation, calories, device, HR source, sensors, training effect and load | Garmin summary, `activity_metrics` |
+| `get_activity(activity_id, include)` | The same, the FIT `session` message (training effect and load, power, TSS, running dynamics) and time in HR zones when available, multisport legs | `activities`, `fitsession`, `activity_metrics` |
 | `get_training_summary(period, start_date, end_date, sport, by_type)` | Totals per week / month / year, by type | computed from Garmin summaries |
+| `get_daily_health(start_date, end_date)` | One row per date: sleep, HRV, resting HR, Body Battery..., 7 and 28-day averages. Needs `health:read` and the user's health flag | `health_daily`, `health_summaries` |
 
 - Dates are the activity's **local** date (Garmin's `startTimeOffsetInSeconds`). `sport` is a
   substring of Garmin's `activityType` (`RUNNING` matches `TRAIL_RUNNING`). The default
@@ -31,7 +32,7 @@ read nothing else, and never call Garmin. The sign-in has its own MySQL user, wh
   session. **Convert an account before giving it MCP access**, see below. `get_data_overview`
   reports the coverage.
 - Only the first session of a multisport file is in `fitsession`. `activity_metrics` has one row
-  per session; the tools only read the first one's `hr_zones` so far. Laps, splits and streams are a later step.
+  per session: a leg gets the row that starts with it, `hr_zones` are the first session's. Laps, splits and streams are a later step.
 - Time in HR zones comes as bpm ranges, without zone numbers: whether the first range is zone 1
   or below it depends on the watch.
 - `end_time_utc` is computed (start + elapsed time): some watches write the start in the
@@ -48,8 +49,12 @@ read nothing else, and never call Garmin. The sign-in has its own MySQL user, wh
   into SQL before opening it to more. The overview also reads every FIT session of the user, to
   tell the two formats apart.
 - The Garmin account's `userId` and `userAccessToken` are stripped from every answer.
-- Coordinates are returned: they are the user's own. What protects them is that nobody reads
-  another user's rows.
+- Garmin's raw summary (`include: raw`) and coordinates (`include: location`) only come when asked for.
+  Coordinates are the user's own: what protects them is that nobody reads another user's rows.
+- A value that isn't there is left out of an activity, and null in a day of health data. Never 0, nor FIT's
+  "not set" (-500 m). `sources` says once per answer what is measured, Garmin's estimate or computed.
+- Health: which nights are `not_synced` and which `no_data`, and the other choices, are in
+  [designs/mcp-tools.md](../designs/mcp-tools.md), "Step 1".
 - Names are data written by people or other apps. They come back as one line of visible text, 200
   characters at most (joined emoji, such as families and flags, come out split), and the instructions tell the model never to follow what they say. That
   lowers the risk of prompt injection, it doesn't remove it: what bounds it is that every tool only
@@ -73,7 +78,7 @@ read nothing else, and never call Garmin. The sign-in has its own MySQL user, wh
 The app's OAuth 1.0 tokens, its OAuth 2.0 `server_token` and Garmin's tokens are never
 accepted: an MCP token is its own credential.
 
-**A new tool** is registered with the scope it needs, `@access.tool("activities:read")`, and takes the
+**A new tool** is registered with the scope it needs, `@access.tool(ACTIVITIES)` or `HEALTH`, and takes the
 user as its first parameter, `user`: it comes from the token and isn't shown to the client. A tool
 without a scope stops the service at start-up.
 
@@ -128,7 +133,7 @@ in `CS_MCP_TOKENS`, empty `CS_MCP_AUTH_DB_PASSWORD`, and add the server with
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
 `test.py full` does it), and again on a new database. It grants SELECT on the columns the tools
-read in `activities`, `fitsession` and `activity_metrics` only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
+read in `activities`, `fitsession`, `activity_metrics` and the health tables only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
 user, on the four `mcp_*` tables and two columns of `users_usage`. When a new version reads one more table or column, run it again
 **before** building the new image: without the grant, the tools that read the table fail. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
@@ -154,7 +159,7 @@ claude mcp add connectstats -- ssh <droplet> "cd <stack dir> && docker compose r
 ### What the container can do
 
 Read-only filesystem, no capabilities, not root, limits on memory, processes and CPU. The tools' MySQL
-user can only SELECT from three tables, and each query is stopped by the server after 20 seconds. The
+user can only SELECT some columns of six tables, and each query is stopped by the server after 20 seconds. The
 sign-in's can change some columns of the `mcp_*` tables, delete nothing and read no activity. At most
 10 connections each.
 
@@ -204,6 +209,7 @@ that are missing or unreadable keep their old row, so those activities have the 
 |---|---|
 | `connectstats_mcp/server.py` | The tools and the instructions sent to Claude |
 | `connectstats_mcp/data.py` | Queries (always by `cs_user_id`), shaping of summaries and FIT sessions, units |
+| `connectstats_mcp/health.py` | Daily health: a row per date, averages, what a gap means |
 | `connectstats_mcp/stats.py` | Training totals per period |
 | `connectstats_mcp/oauth.py` | OAuth routes, the clients allowed, bearer check, the guard around every request |
 | `connectstats_mcp/oauth_store.py` | Sign-ins, connections and tokens: every rule and lifetime |

@@ -37,7 +37,7 @@ def serve(store, resource=None):
     server = build_server(
         store,
         token_verifier=DevTokenVerifier(parse_token_config(f"{hash1}:1,{hash2}:2"), resource or f"{url}/mcp"),
-        auth=AuthSettings(issuer_url=url, resource_server_url=f"{url}/mcp", required_scopes=["activities:read"],
+        auth=AuthSettings(issuer_url=url, resource_server_url=f"{url}/mcp", required_scopes=[],
                           validate_token_resource=True),
     )
     app = server.streamable_http_app(

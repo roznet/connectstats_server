@@ -30,7 +30,7 @@ KEY_COLUMNS = {
                          "hr_source", "training_load", "hr_zones"],
     "health_settings": ["cs_user_id", "userId", "enabled", "source", "enabled_ts", "disabled_ts", "disconnected_ts"],
     "health_summaries": ["cs_user_id", "type", "start_ts", "calendar_date", "duration_s", "summary_id", "data", "received_ts"],
-    "health_daily": ["cs_user_id", "calendar_date", "ts", "steps", "resting_hr", "sleep_score", "hrv_avg", "bb_high", "vo2max",
+    "health_daily": ["cs_user_id", "calendar_date", "ts", "steps", "resting_hr", "sleep_score", "hrv_avg", "bb_high", "bb_wake", "vo2max",
                      "skin_temp_dev_c", "breathing_variation", "weight_g", "bp_systolic"],
     "mcp_pairings": ["pairing_id", "cs_user_id", "token_id", "code_hash", "pairing_state", "login_id", "expires_at"],
     "mcp_connections": ["connection_id", "cs_user_id", "client_id", "scopes", "expires_at", "revoked_at", "revoked_why"],
