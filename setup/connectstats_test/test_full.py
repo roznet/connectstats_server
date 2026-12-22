@@ -413,9 +413,9 @@ def _test_deregistration(client: ConnectStatsClient, config: Config, suite: Test
     suite.check(live == {"dereg-b2", "dereg-c1"}, "deregistration ignores SQL in userId", f"status={resp.status}, live={live}")
 
 
-def _test_login_secrets(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
-    """An OAuth 1.0 login works with its own secret only: not without one after it's signed out, nor
-    with one that was sent to user_register but not confirmed by Garmin."""
+def _test_login_secrets(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:
+    """An OAuth 1.0 login works with its own secret only: not without one after it's signed out, and
+    a new one is stored only once Garmin confirmed it."""
     ids = {}
     for name in ("refused-login", "unreachable-login"):
         _db_execute(config, "INSERT INTO users (userId) VALUES (%s)", (name,))
@@ -442,10 +442,30 @@ def _test_login_secrets(client: ConnectStatsClient, config: Config, suite: TestS
     suite.check(resp.ok and str((resp.json_data or {}).get("token_id")) == str(ids["unreachable-login"]),
                 "Garmin unreachable: the login's own secret still gets its answer", f"status={resp.status} {resp.body[:200]}")
 
-    suite.start_test("a new token not confirmed yet is kept, without a user")
+    suite.start_test("a new token Garmin didn't confirm is not stored")
     resp = register("refused-new", "first")
     row = _db_query(config, "SELECT userAccessTokenSecret, cs_user_id FROM tokens WHERE userAccessToken = 'refused-new'")
-    suite.check(resp.status == 401 and [tuple(r) for r in row] == [("first", None)], "a new token not confirmed yet is kept, without a user", f"{resp.status} {row}")
+    suite.check(resp.status == 401 and [tuple(r) for r in row] == [], "a new token Garmin didn't confirm is not stored", f"{resp.status} {row}")
+
+    suite.start_test("a login without a user is refused")
+    _db_execute(config, "INSERT INTO tokens (userAccessToken, userAccessTokenSecret) VALUES ('no-user', 'real')")
+    ids["no-user"] = _db_query(config, "SELECT token_id FROM tokens WHERE userAccessToken = 'no-user'")[0][0]
+    got = signed("no-user", "real")
+    suite.check(got == 401, "a login without a user is refused", f"got {got}")
+    del ids["no-user"]
+
+    suite.start_test("an activity links a login without a user to the existing user")
+    _db_execute(config, "INSERT INTO users (userId) VALUES ('returning')")
+    owner = _db_query(config, "SELECT cs_user_id FROM users WHERE userId = 'returning'")[0][0]
+    _db_execute(config, "INSERT INTO tokens (userId, userAccessToken, userAccessTokenSecret) VALUES ('returning', 'returning', 'real')")
+    _db_execute(config, "INSERT INTO activities (userId, userAccessToken, summaryId) VALUES ('returning', 'returning', '990001')")
+    php = ("include_once('../shared.php'); $p = new GarminProcess(); $p->maintenance_after_process('activities',"
+           " ['summaryId' => '990001', 'userId' => 'returning', 'userAccessToken' => 'returning'], []);")
+    run = subprocess.run(["php", "-r", php], cwd=os.path.join(api_dir, "connectstats"), capture_output=True, text=True)
+    got = [_db_query(config, q)[0][0] for q in ("SELECT cs_user_id FROM activities WHERE summaryId = '990001'",
+                                                "SELECT cs_user_id FROM tokens WHERE userAccessToken = 'returning'")]
+    _db_execute(config, "DELETE FROM activities WHERE summaryId = '990001'")
+    suite.check(got == [owner, owner], "an activity links a login without a user to the existing user", f"got {got}, want {owner} {run.stdout[-200:]} {run.stderr[-200:]}")
 
     suite.start_test("no secret in error_users")
     rows = _db_query(config, "SELECT json, message FROM error_users")
@@ -1492,7 +1512,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     _test_deregistration(client, config, suite)
 
     # 9a. OAuth 1.0 logins: signed out, or registered again with a secret Garmin didn't confirm
-    _test_login_secrets(client, config, suite)
+    _test_login_secrets(client, config, suite, api_dir)
 
     # 9b. Deregistration of dormant users with Garmin (script)
     _test_dormant_deregistration(config, suite, api_dir)

@@ -34,7 +34,7 @@ Registers a user with their Garmin OAuth tokens. Called after the app completes 
 ```
 
 **Notes:**
-- Validates token with Garmin API to get userId
+- Validates token with Garmin API to get userId. 401, and nothing stored, when Garmin doesn't confirm a new token or can't be reached
 - Creates/updates user in database
 - Returns token_id for subsequent authenticated calls
 

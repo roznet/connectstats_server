@@ -35,6 +35,15 @@
 
 	log {
 		output stdout
-		format console
+		# Paths only: no query strings, headers or webhook keys (the last path segment).
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp "/api/garmin/(activities|file|deregistration|health)/[0-9A-Za-z]+" "/api/garmin/$1/REDACTED"
+				request>uri regexp \?.* ""
+				request>headers delete
+				resp_headers delete
+			}
+		}
 	}
 }

@@ -101,6 +101,8 @@ One command per tool call, read each result before the next.
    fixes (downloads only when the base changed; that build is then slower). The security audit flags images
    whose base has a newer build (`~/scripts/bin/security_audit.py`, `images`).
    If the output mentions recreating `db` or `caddy`, stop and find out why.
+   If the deploy changes `docker/caddy/Caddyfile`, recreate `caddy` afterwards, as its own step
+   (`docker/README.md`, "Deploying").
 
 ## Verify (the deploy isn't done until this passes)
 
