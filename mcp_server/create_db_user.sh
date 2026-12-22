@@ -8,6 +8,9 @@
 # Run it in the db container, once the server has created its tables:
 #   docker compose exec -T -e CS_MCP_DB_PASSWORD -e CS_MCP_AUTH_DB_PASSWORD -e CS_MCP_DB_NAME db bash < mcp_server/create_db_user.sh
 #
+# Both users are dropped and made again: the running service gets errors for a moment. Update the
+# service in the same step, as an older version may read a column that isn't granted any more.
+#
 # Env: MYSQL_ROOT_PASSWORD (set in the db container), CS_MCP_DB_PASSWORD (required),
 #      CS_MCP_AUTH_DB_PASSWORD, CS_MCP_DB_USER, CS_MCP_AUTH_DB_USER, CS_MCP_DB_NAME (first of CS_DATABASES).
 set -euo pipefail

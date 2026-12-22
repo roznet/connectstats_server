@@ -479,6 +479,22 @@ def _test_sign_outs(stack: Stack) -> None:
     r = stack.app.post_json("api/garmin/deregistration", {"deregistrations": [{"userAccessToken": f"mcp-stack-{MAIN}"}]})
     stack.check("naming the user's last login ends it", r.ok and stack.call(tokens["access_token"])[0] == 401, r.status)
 
+    # The last two logins at the same time: neither may take the other for a login that stays.
+    # Both are held at the user's tokens, so they do overlap
+    _users(stack)
+    _, tokens = connect(stack)
+    stack.execute("UPDATE tokens SET server_token_hash = NULL WHERE cs_user_id = %s", (MAIN,))
+    stack.execute("INSERT INTO tokens (cs_user_id, userId, userAccessToken, userAccessTokenSecret) VALUES (%s, %s, 'mcp-stack-old', 's')", (MAIN, f"mcp-stack-{MAIN}"))
+    with stack.config.db_connection() as holder, ThreadPoolExecutor(2) as pool:
+        holder.cursor(buffered=True).execute("SELECT token_id FROM tokens WHERE cs_user_id = %s FOR UPDATE", (MAIN,))
+        running = [pool.submit(stack.app.post_json, "api/garmin/deregistration", {"deregistrations": [{"userAccessToken": token}]})
+                   for token in (f"mcp-stack-{MAIN}", "mcp-stack-old")]
+        time.sleep(1)
+        waited = not any(f.done() for f in running)
+        holder.rollback()
+        got = [f.result().status for f in running]
+    stack.check("deregistering the user's last two logins at once ends it", waited and got == [200, 200] and stack.call(tokens["access_token"])[0] == 401, (waited, got))
+
     # If access can't be ended, Garmin must send it again
     _users(stack)
     _, tokens = connect(stack)
