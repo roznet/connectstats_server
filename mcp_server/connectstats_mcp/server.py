@@ -315,7 +315,8 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
     ) -> dict[str, Any]:
         """Recovery and daily health, one row per date: sleep (times, stages, score), overnight HRV,
         respiration, SpO2 and skin temperature, resting HR, steps, stress, Body Battery, and the 7 and
-        28-day averages of HRV and resting HR with how many values each is over."""
+        28-day averages of HRV and resting HR with how many values each is over. ConnectStats
+        computes these averages: hrv_7d_avg_ms isn't Garmin's "HRV Status" and can differ from it."""
         start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
         if start and end and start > end:
             raise ToolError("start_date is after end_date")
