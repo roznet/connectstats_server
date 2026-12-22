@@ -47,10 +47,12 @@
 class McpPairing {
 
     /**
-     * What a connection may be given. `health:read` is added with the first health tool, as it
-     * also needs the user's health flag checked at every call.
+     * What a connection may be given. `health:read` is added with the first health tool, as the
+     * MCP service must then check the user's health flag at every call. The flag is already asked
+     * for here: see available_scopes().
      */
     const SCOPES = ['activities:read'];
+    const HEALTH_SCOPE = 'health:read';
 
     const PAIRING_COLUMNS = [
         'pairing_id' => 'BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY',
@@ -146,6 +148,10 @@ class McpPairing {
     const CODE_LIFETIME = 180;
     /** Seconds for the waiting page to pick up the answer */
     const ALLOWED_LIFETIME = 120;
+    /** Seconds without a call from the app before connections pause: PAUSE_AFTER in the MCP service */
+    const PAUSE_AFTER = 90 * 86400;
+    /** What the user adds in Claude, unless `mcp_url` is in the config */
+    const DEFAULT_URL = 'https://mcp.connectstats.app/mcp';
 
     const DAY = 86400;
     /** Days ended connections and their tokens are kept, to investigate an incident */
@@ -178,6 +184,29 @@ class McpPairing {
             && in_array(intval($cs_user_id), array_map('intval', $allowed), true);
     }
 
+    /**
+     * What this user can choose to share: health only once their health flag is on.
+     * @return string[]|false false if the database failed
+     */
+    function available_scopes($cs_user_id) {
+        $scopes = static::SCOPES;
+        if (in_array(self::HEALTH_SCOPE, $scopes, true)) {
+            $row = $this->row('SELECT enabled FROM health_settings WHERE cs_user_id = ?', 'i', $cs_user_id);
+            if ($row === false) {
+                return $this->fail('database');
+            }
+            if (!$row || intval($row['enabled']) != 1) {
+                $scopes = array_values(array_diff($scopes, [self::HEALTH_SCOPE]));
+            }
+        }
+        return $scopes;
+    }
+
+    /** The address of the MCP service, to add in Claude */
+    function url() {
+        return $this->api_config['mcp_url'] ?? self::DEFAULT_URL;
+    }
+
     // =========================================================================
     // Pairing
     // =========================================================================
@@ -196,7 +225,8 @@ class McpPairing {
     }
 
     /**
-     * Create a code for a user. Cancels the user's previous one.
+     * Create a code for a user. Cancels the user's previous one. Call it through
+     * GarminProcess::mcp_start(), which also makes sure the user is told about the connection.
      *
      * @param int|null $token_id the app login asking, already authenticated by the caller, which
      *        must be an OAuth 2.0 one (server_token). NULL only from the command line.
@@ -209,7 +239,11 @@ class McpPairing {
             return $this->fail('not_allowed');
         }
         $scopes = array_values(array_unique($scopes));
-        if (count($scopes) == 0 || array_diff($scopes, self::SCOPES)) {
+        $available = $this->available_scopes($cs_user_id);
+        if ($available === false) {
+            return false;
+        }
+        if (count($scopes) == 0 || array_diff($scopes, $available)) {
             return $this->fail('bad_scopes');
         }
         $scopes = implode(' ', $scopes);
@@ -278,6 +312,30 @@ class McpPairing {
     }
 
     /**
+     * The pairing in progress of this app login, for an app opened by a push that no longer knows
+     * which one it started.
+     * @return int|null|false NULL: nothing in progress. false: database
+     */
+    function current($cs_user_id, $token_id) {
+        $row = $this->row("SELECT pairing_id FROM mcp_pairings WHERE cs_user_id = ? AND token_id = ? AND pairing_state IN ('waiting', 'typed', 'allowed') "
+                          . 'AND expires_at > UNIX_TIMESTAMP() ORDER BY pairing_id DESC LIMIT 1', 'ii', $cs_user_id, $token_id);
+        return $row ? intval($row['pairing_id']) : $row;
+    }
+
+    /**
+     * How far a pairing got, for the server's own notices (McpNotices): not limited to one user,
+     * never an answer to anyone.
+     * @return array|null|false cs_user_id, pairing_state, seconds left (negative when over),
+     *         expires_at, client_name, browser, connection_id, revoked_at
+     */
+    function progress($pairing_id) {
+        return $this->row('SELECT p.cs_user_id, p.pairing_state, CAST(p.expires_at AS SIGNED) - UNIX_TIMESTAMP() AS seconds, p.expires_at, '
+                          . 'l.client_name, l.browser, c.connection_id, c.revoked_at FROM mcp_pairings p '
+                          . 'LEFT JOIN mcp_logins l ON l.login_id = p.login_id LEFT JOIN mcp_connections c ON c.pairing_id = p.pairing_id '
+                          . 'WHERE p.pairing_id = ?', 'i', $pairing_id);
+    }
+
+    /**
      * The user says yes. Only once a code was typed, in time, and from the login that started
      * the pairing, if it's still signed in.
      * @return bool false: nothing allowed, last_error is not_allowed, login_needed, too_late or database
@@ -340,14 +398,17 @@ class McpPairing {
 
     /**
      * Live connections, newest first: of one user, or all for the command line (NULL).
+     * `paused`: 1 when the app wasn't used for PAUSE_AFTER, by the same rule as the MCP service.
      * @return array|false
      */
     function connections($cs_user_id = NULL) {
-        $query = 'SELECT connection_id, cs_user_id, client_name, browser, scopes, created_at, last_used_at, expires_at FROM mcp_connections '
-               . 'WHERE revoked_at IS NULL AND expires_at > UNIX_TIMESTAMP()';
+        $query = 'SELECT c.connection_id, c.cs_user_id, c.client_name, c.browser, c.scopes, c.created_at, c.last_used_at, c.expires_at, '
+               . 'IF(u.last_ts IS NULL OR UNIX_TIMESTAMP(u.last_ts) + ' . self::PAUSE_AFTER . ' <= UNIX_TIMESTAMP(), 1, 0) AS paused '
+               . 'FROM mcp_connections c LEFT JOIN users_usage u ON u.cs_user_id = c.cs_user_id '
+               . 'WHERE c.revoked_at IS NULL AND c.expires_at > UNIX_TIMESTAMP()';
         return $cs_user_id === NULL
-            ? $this->rows($query . ' ORDER BY connection_id DESC')
-            : $this->rows($query . ' AND cs_user_id = ? ORDER BY connection_id DESC', 'i', $cs_user_id);
+            ? $this->rows($query . ' ORDER BY c.connection_id DESC')
+            : $this->rows($query . ' AND c.cs_user_id = ? ORDER BY c.connection_id DESC', 'i', $cs_user_id);
     }
 
     /**
@@ -369,13 +430,15 @@ class McpPairing {
     /**
      * End all access of these users: live connections and codes not used yet. On its own when
      * their app logins stay; otherwise use sign_out(), which does both or nothing.
+     * @param int $seconds_ago for a sign-out told late (the phone had no network): only what was
+     *        paired before it, so that a connection paired since then stays
      * @return bool false if the database failed: the access may still be open
      */
-    function revoke_users(array $cs_user_ids, $why) {
+    function revoke_users(array $cs_user_ids, $why, $seconds_ago = 0) {
         $this->revoked = 0;
         $total = 0;
         foreach (array_chunk($this->ids($cs_user_ids), 1000) as $ids) {
-            if (!$this->transaction(function () use ($ids, $why) { return $this->end_access($ids, $why); })) {
+            if (!$this->transaction(function () use ($ids, $why, $seconds_ago) { return $this->end_access($ids, $why, $seconds_ago); })) {
                 return $this->fail('database');
             }
             $total += $this->revoked;
@@ -415,20 +478,26 @@ class McpPairing {
     }
 
     /** Inside a transaction. $ids NULL: everyone */
-    private function end_access($ids, $why) {
+    private function end_access($ids, $why, $seconds_ago = 0) {
         $this->revoked = 0;
         if ($ids !== NULL && count($ids) == 0) {
             return true;
         }
         $who = $ids === NULL ? '' : sprintf(' AND cs_user_id IN (%s)', implode(',', $ids));
+        $before = $since = '';
+        if ($seconds_ago > 0) {
+            $before = sprintf(' AND created_at + %d <= UNIX_TIMESTAMP()', $seconds_ago);
+            // A code made before the sign-out can become a connection after it: the code's time counts
+            $since = " AND (created_at + $seconds_ago <= UNIX_TIMESTAMP() OR pairing_id IN (SELECT pairing_id FROM mcp_pairings WHERE 1 = 1$who$before))";
+        }
         // Pairings first: the MCP service turns an allowed one into a connection while holding its lock
-        $n = $this->change("UPDATE mcp_pairings SET pairing_state = 'refused' WHERE pairing_state IN ('waiting', 'typed', 'allowed')$who");
+        $n = $this->change("UPDATE mcp_pairings SET pairing_state = 'refused' WHERE pairing_state IN ('waiting', 'typed', 'allowed')$who$before");
         if ($n === false) {
             // Not created yet (first request after a deploy): there is nothing to end. The four tables
             // are created together, so without this one there is no mcp_connections either
             return $this->errno == self::NO_SUCH_TABLE;
         }
-        $n = $this->change("UPDATE mcp_connections SET revoked_at = UNIX_TIMESTAMP(), revoked_why = ? WHERE revoked_at IS NULL$who", 's', $why);
+        $n = $this->change("UPDATE mcp_connections SET revoked_at = UNIX_TIMESTAMP(), revoked_why = ? WHERE revoked_at IS NULL$who$since", 's', $why);
         if ($n === false) {
             return false;
         }

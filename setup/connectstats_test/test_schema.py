@@ -12,7 +12,7 @@ MAIN_TABLES = [
     "activities", "weather", "fitsession", "fitfiles",
     "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
     "activity_metrics", "health_settings", "health_summaries", "health_daily",
-    "mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens",
+    "mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens", "mcp_history",
 ]
 
 # Tables in the queue database
@@ -35,6 +35,7 @@ KEY_COLUMNS = {
     "mcp_pairings": ["pairing_id", "cs_user_id", "token_id", "code_hash", "pairing_state", "login_id", "expires_at"],
     "mcp_connections": ["connection_id", "cs_user_id", "client_id", "scopes", "expires_at", "revoked_at", "revoked_why"],
     "mcp_tokens": ["token_hash", "kind", "connection_id", "resource", "expires_at", "used_at"],
+    "mcp_history": ["cs_user_id", "history_state", "next_file_id", "attempts", "updated_at"],
 }
 
 # Composite keys, created with the table: table -> {index name: columns}

@@ -46,6 +46,7 @@ $api_config = array(
     // users of the MCP tests (setup/test_mcp_db.php, setup/connectstats_test/test_mcp.py). Differs from CS_MCP_ALLOWED_USERS
     // in .env.sample on purpose: 990304 is only here and 990303 only there, to test each list alone
     'mcp_allowed_users' => array( 990207, 990301, 990302, 990304 ),
+    'mcp_url' => 'http://localhost:8090/mcp',
 
     'tmp' => '/var/www/tmp',
     'log' => '/var/www/log',

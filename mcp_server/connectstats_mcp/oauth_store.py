@@ -37,7 +37,7 @@ ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 86400  # unused
 RETRY_WINDOW = 60  # a refresh token used again this soon after its replacement is taken for a retry
 CONNECTION_LIFETIME = 180 * 86400
-PAUSE_AFTER = 90 * 86400  # without a call from the app
+PAUSE_AFTER = 90 * 86400  # without a call from the app. Also McpPairing::PAUSE_AFTER, for the app's list
 LAST_USED_EVERY = 60
 
 PAIRING_CODE = re.compile(r"[A-HJ-NP-Z2-9]{8}")
@@ -63,6 +63,7 @@ class Access:
     resource: str
     expires_at: int
     paused: bool
+    history: str | None = None  # mcp_history: running, done or failed; None before it starts
 
 
 def new_secret() -> str:
@@ -293,9 +294,10 @@ class AuthStore:
         with self._db.transaction() as tx:
             row = one(tx.query(
                 "SELECT t.scopes AS token_scopes, t.resource, t.expires_at, c.connection_id, c.cs_user_id, c.client_id, "
-                "c.scopes, c.last_used_at, UNIX_TIMESTAMP(u.last_ts) AS app_used_at, UNIX_TIMESTAMP() AS now "
+                "c.scopes, c.last_used_at, UNIX_TIMESTAMP(u.last_ts) AS app_used_at, h.history_state, UNIX_TIMESTAMP() AS now "
                 "FROM mcp_tokens t JOIN mcp_connections c ON c.connection_id = t.connection_id "
                 "LEFT JOIN users_usage u ON u.cs_user_id = c.cs_user_id "
+                "LEFT JOIN mcp_history h ON h.cs_user_id = c.cs_user_id "
                 "WHERE t.token_hash = %s AND t.kind = 'access' AND t.expires_at > UNIX_TIMESTAMP() "
                 "AND c.revoked_at IS NULL AND c.expires_at > UNIX_TIMESTAMP()", [hash_token(token)]))
             if row is None or int(row["cs_user_id"]) not in self._allowed:
@@ -308,4 +310,5 @@ class AuthStore:
             cs_user_id=int(row["cs_user_id"]), connection_id=int(row["connection_id"]), client_id=row["client_id"],
             scopes=common(row["token_scopes"], row["scopes"]), resource=row["resource"], expires_at=int(row["expires_at"]),
             # No use of the app on record is not a use
-            paused=row["app_used_at"] is None or now - int(row["app_used_at"]) >= PAUSE_AFTER)
+            paused=row["app_used_at"] is None or now - int(row["app_used_at"]) >= PAUSE_AFTER,
+            history=row["history_state"])

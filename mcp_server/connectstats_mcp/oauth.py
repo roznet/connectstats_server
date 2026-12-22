@@ -379,7 +379,8 @@ class OAuthTokenVerifier:
             return None
         return AccessToken(token=token, client_id=access.client_id, scopes=list(access.scopes), subject=str(access.cs_user_id),
                            resource=access.resource, expires_at=access.expires_at,
-                           claims={"connection_id": access.connection_id, "paused": access.paused})
+                           claims={"connection_id": access.connection_id, "paused": access.paused,
+                                   "history": access.history})
 
 
 class Guard:

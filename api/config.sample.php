@@ -137,6 +137,8 @@ $api_config = array(
     // of cs_user_id, as numbers. Default: nobody. The MCP service has its own copy, which it
     // checks at every call: CS_MCP_ALLOWED_USERS (docker-compose.mcp.yml)
     //'mcp_allowed_users' => array( ),
+    // The address the app shows, to add in Claude (default below)
+    //'mcp_url' => 'https://mcp.connectstats.app/mcp',
 
     // OPTIONAL a date to ignore any activities before that date in any processing
     //'ignore_activities_date_threshold' => 1575158293,

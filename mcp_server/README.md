@@ -176,9 +176,11 @@ for n in requirements requirements-test; do
 The Python image is pinned by digest. To update it: `docker buildx imagetools inspect
 python:3.13-slim`, then change the tag and the digest in the Dockerfile.
 
-### Convert an account first
+### An account's older FIT files
 
-In the worker, from `api/connectstats` (dry run without `--execute`):
+The user's first connection converts them (`api/lib/McpHistory.php`), and every answer has a
+`history_notice` until that ends: see `mcp_history` for its state. By hand, for an account without a
+connection (stdio), or to repair one: in the worker, from `api/connectstats` (dry run without `--execute`):
 
 ```bash
 php reprocess_activity_metrics.php --user=<cs_user_id> --fitsession             # counts
