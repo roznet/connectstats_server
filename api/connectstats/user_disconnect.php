@@ -29,7 +29,8 @@
  * Bearer or OAuth 1.0) and clears the credentials, so the token_id stops working.
  *
  * GET or POST token_id, authenticated like every user endpoint (OAuth 1.0 or Bearer).
- * Returns {status: 1 or 0, garmin: "oauth2"|"oauth1"|"none", garmin_http}.
+ * Returns {status: 1 or 0, garmin: "oauth2"|"oauth1"|"none", garmin_http}. 503, with `error`, when
+ * our database failed: the login may still work, ask again.
  */
 
 include_once('../shared.php');
@@ -45,4 +46,9 @@ if( $token_id <= 0 ){
 }
 $process->authenticate_header( $token_id );
 
-print( json_encode( $process->disconnect_user( $token_id ) ) );
+$answer = $process->disconnect_user( $token_id );
+if( isset( $answer['error'] ) ){
+    http_response_code( 503 );
+    header( 'Retry-After: 60' );
+}
+print( json_encode( $answer ) );

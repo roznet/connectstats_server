@@ -12,6 +12,7 @@ MAIN_TABLES = [
     "activities", "weather", "fitsession", "fitfiles",
     "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
     "activity_metrics", "health_settings", "health_summaries", "health_daily",
+    "mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens",
 ]
 
 # Tables in the queue database
@@ -31,6 +32,9 @@ KEY_COLUMNS = {
     "health_summaries": ["cs_user_id", "type", "start_ts", "calendar_date", "duration_s", "summary_id", "data", "received_ts"],
     "health_daily": ["cs_user_id", "calendar_date", "ts", "steps", "resting_hr", "sleep_score", "hrv_avg", "bb_high", "vo2max",
                      "skin_temp_dev_c", "breathing_variation", "weight_g", "bp_systolic"],
+    "mcp_pairings": ["pairing_id", "cs_user_id", "token_id", "code_hash", "pairing_state", "login_id", "expires_at"],
+    "mcp_connections": ["connection_id", "cs_user_id", "client_id", "scopes", "expires_at", "revoked_at", "revoked_why"],
+    "mcp_tokens": ["token_hash", "kind", "connection_id", "resource", "expires_at", "used_at"],
 }
 
 # Composite keys, created with the table: table -> {index name: columns}
@@ -39,6 +43,10 @@ INDEXES = {
     "health_settings": {"PRIMARY": ["cs_user_id"], "userId": ["userId"]},
     "health_summaries": {"PRIMARY": ["cs_user_id", "type", "start_ts"], "user_date_type": ["cs_user_id", "calendar_date", "type"]},
     "health_daily": {"PRIMARY": ["cs_user_id", "calendar_date"], "user_ts": ["cs_user_id", "ts"]},
+    "mcp_pairings": {"PRIMARY": ["pairing_id"], "code_hash": ["code_hash"], "cs_user_id": ["cs_user_id"], "login_id": ["login_id"]},
+    "mcp_logins": {"PRIMARY": ["login_id"], "browser_hash": ["browser_hash"]},
+    "mcp_connections": {"PRIMARY": ["connection_id"], "pairing_id": ["pairing_id"], "cs_user_id": ["cs_user_id"]},
+    "mcp_tokens": {"PRIMARY": ["token_hash"], "connection_id": ["connection_id"], "kind_expires": ["kind", "expires_at"]},
 }
 
 # Tables that need AUTO_INCREMENT on their primary key
@@ -53,6 +61,9 @@ AUTO_INCREMENT_TABLES = {
     "assets_s3": "asset_id",
     "usage": "usage_id",
     "backfills": "backfill_id",
+    "mcp_pairings": "pairing_id",
+    "mcp_logins": "login_id",
+    "mcp_connections": "connection_id",
 }
 
 
@@ -93,11 +104,11 @@ def run(config: Config, suite: TestSuite) -> None:
             suite.check(_table_exists(cursor, table), f"table '{table}' exists")
 
         # Schema version
-        suite.start_test("schema version >= 14")
+        suite.start_test("schema version >= 15")
         cursor.execute("SELECT MAX(version) AS v FROM `schema`")
         row = cursor.fetchone()
         version = int(row[0]) if row and row[0] else 0
-        suite.check(version >= 14, "schema version >= 14", f"got {version}")
+        suite.check(version >= 15, "schema version >= 15", f"got {version}")
 
         # Key columns
         for table, columns in KEY_COLUMNS.items():

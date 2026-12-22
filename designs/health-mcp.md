@@ -342,7 +342,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 ### MCP server
 
 - Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
-- **Auth and security: [mcp-auth](mcp-auth.md)** (design). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude (Antigravity later), permissions per connection (`activities:read`, `health:read`). The user pairs with a code shown in the ConnectStats app and allows the connection there: no app, no access. Garmin isn't involved
+- **Auth and security: [mcp-auth](mcp-auth.md)** (built on the local stack, issue #55). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude (Antigravity later), permissions per connection (`activities:read`, `health:read`). The user pairs with a code shown in the ConnectStats app and allows the connection there: no app, no access. Garmin isn't involved
 - **Tools** (read only):
   - `list_activities(range, sport)`
   - `get_activity(id)`: session, laps, splits, zones, sensors
@@ -389,13 +389,15 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 7. [ ] MCP service skeleton (proof of concept in [`mcp_server/`](../mcp_server/README.md), local only; issue #1):
    - [x] Python container in the compose stack (`docker-compose.mcp.yml` overlay), with a read-only MySQL user (`create_db_user.sh`: SELECT on `activities`, `fitsession` and `activity_metrics` only)
    - [x] `get_data_overview`, `list_activities`, `get_activity` (from `activities` + `fitsession`, time in HR zones from `activity_metrics`) and a first trends tool, `get_training_summary`
-   - [x] a fixed dev token for Claude Code (hashes in `CS_MCP_TOKENS`), plus stdio for one user; no OAuth yet
+   - [x] a fixed dev token for Claude Code (hashes in `CS_MCP_TOKENS`), plus stdio for one user
    - [x] one `fitsession` format: the service only serves `fitjson` rows; older ones count as no FIT session until the account is reprocessed with `--fitsession`
    - [ ] own account reprocessed on prod, then tried in Claude Code on real data
    - [ ] next: `activity_metrics` for lists, trends and comparisons; `fitsession` only for one activity's full detail
    - [ ] on the droplet for our own account (issue #2)
 8. [ ] MCP auth (issue #5):
    - design and checklist in [mcp-auth](mcp-auth.md); built before the next tools (2026-12-22), so that they are tested through the real connection
+   - [x] the service, its tables and the command line pairing, on the local stack (issue #55)
+   - [ ] network, Caddy and deploy (issue #56), then the app (issue #57)
    - test as a claude.ai custom connector on our own account: this is what the fitness agent (on claude.ai) needs
 
 **FIT detail**
@@ -438,3 +440,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-20: MCP service hardened before its first use on real data: image and packages pinned, locked-down container that never starts by itself, texts cleaned, dev tokens on localhost only.
 - 2026-12-20: First use on real data in Claude Code, compared with Strava for the same run: distance, times, HR and calories equal. Fixed after it: the end time (the session's `timestamp` held the start), time in HR zones (now from `activity_metrics`), `manual` and device `unknown` on recorded activities, pace on rides. Laps are the biggest gap left.
 - 2026-12-22: **Decision: MCP sign-in (issue #5) comes before the health, trends and laps tools**, and users connect by pairing with the ConnectStats app instead of a Garmin login (Garmin's client takes one redirect address). SSH leaves containers behind and needs a new session after each build. [mcp-auth](mcp-auth.md) rewritten.
+- 2026-12-22: MCP sign-in built on the local stack (issue #55): OAuth service in `mcp_server/`, pairing in PHP, access ending with every sign-out. Not deployed.

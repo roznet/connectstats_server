@@ -87,9 +87,15 @@ class Deploy(unittest.TestCase):
 class Stack(unittest.TestCase):
     def test_worktree_env(self):
         sample = (stack.REPO / ".env.sample").read_text()
-        env = stack.read_env(stack.worktree_env(sample, stack.slug("Issue_32+fix"), 8091, 3311))
-        self.assertEqual((env["COMPOSE_PROJECT_NAME"], env["IMAGE_TAG"], env["APP_PORT"], env["DB_PORT"]),
-                         ("cs-issue-32-fix", "issue-32-fix", "8091", "3311"))
+        env = stack.read_env(stack.worktree_env(sample, stack.slug("Issue_32+fix"), 8091, 3311, 8491))
+        self.assertEqual((env["COMPOSE_PROJECT_NAME"], env["IMAGE_TAG"], env["APP_PORT"], env["DB_PORT"], env["MCP_PORT"]),
+                         ("cs-issue-32-fix", "issue-32-fix", "8091", "3311", "8491"))
+
+    def test_secret_in_log(self):
+        for line in ("Bearer csmcp_abcdefgh123", 'GET /authorize?client_id=x&state=abc', "/callback?code=x", "code_challenge=abc"):
+            self.assertTrue(stack.SECRET_IN_LOG.search(line), line)
+        for line in ("sign-in 4: code of pairing 7 typed", "connection 3: refresh_token invalid_grant", "cookie csmcp_login_dev"):
+            self.assertFalse(stack.SECRET_IN_LOG.search(line), line)
 
 
 if __name__ == "__main__":

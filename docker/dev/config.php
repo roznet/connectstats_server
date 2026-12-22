@@ -42,6 +42,10 @@ $api_config = array(
     // Health backfill, same mock: the type's name is appended
     'url_oauth2_backfill_health' => 'http://app/mock/garmin/backfill.php?type=',
 
+    // Who may pair with the MCP service: the first user test.py full registers, to try it by hand, and the
+    // users of the MCP tests (setup/test_mcp_db.php, setup/connectstats_test/test_mcp.py)
+    'mcp_allowed_users' => array( 990207, 990301, 990302, 990304 ),
+
     'tmp' => '/var/www/tmp',
     'log' => '/var/www/log',
     's3_cache_local' => '/var/www/tmp/s3_cache',

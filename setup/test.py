@@ -6,6 +6,7 @@ Usage:
     python3 test.py smoke    # Non-destructive: API endpoint checks
     python3 test.py schema   # Non-destructive: DB schema validation
     python3 test.py all      # Run schema + smoke (non-destructive)
+    python3 test.py mcp      # Destructive: MCP sign-in, PHP and MCP service together (stack.py test mcp)
 """
 
 import argparse
@@ -14,7 +15,7 @@ import sys
 from connectstats_test.config import Config, default_config_path
 from connectstats_test.client import ConnectStatsClient
 from connectstats_test.runner import TestSuite, BOLD, RESET, GREEN, RED
-from connectstats_test import test_full, test_smoke, test_schema
+from connectstats_test import test_full, test_mcp, test_smoke, test_schema
 
 
 def main() -> int:
@@ -24,12 +25,13 @@ def main() -> int:
     )
     parser.add_argument(
         "mode",
-        choices=["full", "smoke", "schema", "all"],
+        choices=["full", "smoke", "schema", "all", "mcp"],
         help=(
             "full    Destructive: reset DB, register users, upload data, validate\n"
             "smoke   Non-destructive: API smoke tests against existing data\n"
             "schema  Non-destructive: validate DB schema integrity\n"
-            "all     Run schema + smoke (non-destructive)"
+            "all     Run schema + smoke (non-destructive)\n"
+            "mcp     Destructive: MCP sign-in, PHP and MCP service together (stack.py test mcp)"
         ),
     )
     parser.add_argument("--base-url", default="http://localhost/dev", help="Base URL (default: http://localhost/dev)")
@@ -60,6 +62,11 @@ def main() -> int:
     elif args.mode == "full":
         suite = TestSuite("Full Integration Test", verbose=args.verbose)
         test_full.run(client, config, suite)
+        all_passed = suite.summary()
+
+    elif args.mode == "mcp":
+        suite = TestSuite("MCP Sign-in", verbose=args.verbose)
+        test_mcp.run(client, config, suite)
         all_passed = suite.summary()
 
     elif args.mode == "all":

@@ -7,11 +7,15 @@
 # Needs, in .env:
 #   CS_MCP_DB_PASSWORD  password of the read-only MySQL user (mcp_server/create_db_user.sh)
 #   CS_MCP_DB_NAME      the main database (local: connectstats_dev)
-#   CS_MCP_TOKENS       HTTP on this computer only, never on a server:
-#                       '<sha256>:<cs_user_id>' from `docker compose run --rm --no-deps mcp token <cs_user_id>`
+# and for HTTP, one of the two (both: it refuses to start):
+#   CS_MCP_AUTH_DB_PASSWORD  OAuth: password of the MySQL user of the sign-in tables (same script)
+#   CS_MCP_ALLOWED_USERS     with it: cs_user_id that may connect, comma-separated; empty = nobody.
+#                            Also in config.php, 'mcp_allowed_users'
+#   CS_MCP_TOKENS            fixed tokens, on this computer only, never on a server:
+#                            '<sha256>:<cs_user_id>' from `docker compose run --rm --no-deps mcp token <cs_user_id>`
 #
 #   docker compose run --rm mcp-tests                 # unit + HTTP tests, no database needed
-#   docker compose up -d mcp                          # http://localhost:8090/mcp, Bearer token
+#   docker compose up -d mcp                          # http://localhost:8090/mcp
 #   docker compose run --rm --no-deps -T mcp stdio --cs-user-id N   # stdio, for `claude mcp add`
 
 services:
@@ -38,8 +42,12 @@ services:
       CS_MCP_DB_USER: ${CS_MCP_DB_USER:-connectstats_mcp}
       CS_MCP_DB_PASSWORD: ${CS_MCP_DB_PASSWORD:-}
       CS_MCP_DB_NAME: ${CS_MCP_DB_NAME:-}
+      CS_MCP_AUTH_DB_USER: ${CS_MCP_AUTH_DB_USER:-connectstats_mcp_auth}
+      CS_MCP_AUTH_DB_PASSWORD: ${CS_MCP_AUTH_DB_PASSWORD:-}
+      CS_MCP_ALLOWED_USERS: ${CS_MCP_ALLOWED_USERS:-}
+      CS_MCP_TRUSTED_PROXIES: ${CS_MCP_TRUSTED_PROXIES:-}
       CS_MCP_TOKENS: ${CS_MCP_TOKENS:-}
-      CS_MCP_PUBLIC_URL: ${CS_MCP_PUBLIC_URL:-http://localhost:8090}
+      CS_MCP_PUBLIC_URL: ${CS_MCP_PUBLIC_URL:-http://localhost:${MCP_PORT:-8090}}
       CS_MCP_ALLOWED_HOSTS: ${CS_MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*}
     ports:
       - "127.0.0.1:${MCP_PORT:-8090}:8090"

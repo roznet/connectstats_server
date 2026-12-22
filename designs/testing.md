@@ -90,18 +90,19 @@ setup/
     test_schema.py         # Non-destructive DB checks
     test_smoke.py          # Non-destructive API checks
     test_full.py           # Destructive integration test
+    test_mcp.py            # MCP sign-in, with the MCP service running
 ```
 
 No external test framework — lightweight custom runner matching project simplicity. `query.py` remains the standalone CLI tool (unchanged).
 
 ## What Each Mode Tests
 
-### `schema` — DB Structure (73 tests)
+### `schema` — DB Structure (149 tests)
 
 Read-only checks against the database, no HTTP requests:
 - `dev` marker table exists (safety check for `reset_schema`)
-- All 21 `ensure_schema` tables exist
-- Schema version >= 14
+- All 25 `ensure_schema` tables exist
+- Schema version >= 15
 - `activity_metrics` keys: primary key (`file_id`, `session_index`) and index `user_start`
 - Health tables' keys: `health_settings` (primary, unique `userId`), `health_summaries`, `health_daily`
 - Key columns on critical tables (`activities.parent_activity_id`, `tokens.userAccessTokenSecret`, `fitfiles.callbackURL`, etc.)
@@ -118,7 +119,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (273 tests)
+### `full` — End-to-End Integration (314 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -131,17 +132,29 @@ Destructive — resets the database, then:
 4. **Process**: Wait for queue worker (polls `processed_ts`), fall back to running `runactivities.php` / `runfitfiles.php` directly
 5. **Validate**: Fetch via `/api/connectstats/search`, verify activity count (24), all summaryIds present, parent/child multi-sport links
 6. **Auth**: Wrong token still rejected after rebuild
-7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade (from v12 too: `activity_metrics` is created with its keys)
+7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, hostile values, schema upgrade (from v12: `activity_metrics` is created with its keys; from v14: the `mcp_*` tables, by the deregistration that then uses them)
 7b. **FIT extract**: a file notification whose callback serves a real activity (`docker/dev/mock/garmin/samples/gearstest.fit`, a public FitFileParser sample, via `?sample=gearstest`) is downloaded, `runfitextract` parses it with `fitjson` and `fitsession` holds its first session with known values (sport, times, distance in m, start position in degrees). The 14-byte FIT header the mock serves otherwise gives no row and a logged error
 7c. **activity_metrics**: `setup/test_activity_metrics.php` (unit tests of `ActivityMetrics` on synthetic documents: multisport, BLE strap, out-of-range values, climb splits, zones, sets; also runs alone with `php`), then the row `runfitextract` saved for gearstest.fit (Edge 530 with an ANT+ chest strap: `hr_source` strap, training effect and load, zones in seconds), then `reprocess_activity_metrics.php`: a dry run writes nothing, `--execute` refills a deleted row identically, and a row of an older `metrics_version` is refilled; `--fitsession` rewrites an old-format `fitsession` row though the metrics are current; a damaged file is skipped and keeps its rows, even with `--force`, and importing it again keeps them too
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Queue**: a task that runs too long is stopped and finished; a delayed task (`not_before_ts`) still runs once due after the workers ran newer tasks
 9b. **Queue outage** (`test_queue.py`): real `queuectl.php` / `runqueue.php` processes in the tests container, apart from the stack's own workers: copies of the queue tables in the main dev database, a temporary config, and a local TCP proxy to MySQL. Closing the proxy is the outage, since the tests container can't restart `db`. Covers workers surviving it, a task that ends during it, queues whose process is gone (`running` / `stop`), and `start` / `kill` leaving alive an unrelated process that has the recorded PID
+9c. **MCP pairing (integration)**: `php setup/test_mcp_db.php`, run from `api/garmin`, own rows only: who gets a code, one live code per user, Allow only from the login that started it, in time and after a typed code, a user's own connections only, `remove_user` and `disconnect_user` ending access or changing nothing, cleanup, no code in the server log
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
+
+### `mcp`: MCP Sign-in, Both Real Sides (53 tests)
+
+`python3 scripts/ops/stack.py test mcp` creates the service's two MySQL users, starts the service, runs `test.py mcp` and then checks that the service's log holds no token, code or sign-in address. CI runs it after `full`. `setup/connectstats_test/test_mcp.py` drives `mcp_pair.php` and a browser's requests against the service, on MySQL:
+- the whole path, from the code to a tool's answer, and another user's activity answered like one that doesn't exist;
+- **requests really in parallel** (8 at once, three rounds): a pairing code, the browser's answer, an authorization code and a refresh token are each won once; ending access while the browser comes back leaves nothing open;
+- every sign-out ends access at the next call and leaves the other user's: logout, deregistration, dormant users, inactive users, also with no data left; 503 and nothing changed when ending it fails;
+- expiry, reuse, and the pause after 90 days, which the app's next `search` ends and an MCP call doesn't;
+- what each MySQL user is refused; no secret in `/var/www/log`, the `error_*` tables or `usage`.
+
+It writes only its own users (990301-990304), but runs `cleanup_inactive_users.php` and `deregister_dormant_users.php` on the whole database, so it refuses to run without the `dev` table. Each of its browsers has its own address through `X-Forwarded-For`, which the local stack trusts (`CS_MCP_TRUSTED_PROXIES` in `.env.sample`).
 
 ## MCP service tests
 
-`mcp_server/tests` (pytest) need no database: SQLite fixtures built from `sample-backfill-activities.json`, the tools called through an in-process MCP client, and the HTTP transport with dev tokens end to end. `docker compose run --rm mcp-tests` with `docker-compose.mcp.yml`, or `pytest` in a venv; CI runs them (`mcp` job); see `mcp_server/README.md`.
+`mcp_server/tests` (pytest) need no database: SQLite fixtures built from `sample-backfill-activities.json`, the tools called through an in-process MCP client, the HTTP transport with dev tokens end to end, and the OAuth service over HTTP (`test_oauth.py`: every refusal of the design, pages, limits, start-up, logs) on a SQLite copy of the `mcp_*` tables with a clock it can move. `docker compose run --rm mcp-tests` with `docker-compose.mcp.yml`, or `pytest` in a venv; CI runs them (`mcp` job); see `mcp_server/README.md`.
 
 ## Smoke test against a running server
 

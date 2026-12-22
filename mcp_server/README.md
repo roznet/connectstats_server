@@ -1,12 +1,13 @@
-# ConnectStats MCP service (proof of concept)
+# ConnectStats MCP service
 
 Read-only MCP server so Claude can query a user's ConnectStats activities. Plan and
-decisions: [designs/health-mcp.md](../designs/health-mcp.md). This is step 3 of that plan:
-existing data only, fixed dev tokens, no OAuth yet, no health data yet.
+decisions: [designs/health-mcp.md](../designs/health-mcp.md); sign-in and security:
+[designs/mcp-auth.md](../designs/mcp-auth.md). Existing data only, no health data yet. The OAuth
+sign-in runs on the local stack only: nothing is public.
 
 Python, [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x (`MCPServer`),
-PyMySQL. It reads three tables, `activities`, `fitsession` and `activity_metrics`, through a MySQL user that can
-read nothing else, and never calls Garmin.
+PyMySQL. The tools read three tables, `activities`, `fitsession` and `activity_metrics`, through a MySQL user that can
+read nothing else, and never call Garmin. The sign-in has its own MySQL user, which can't read an activity.
 
 ## Tools
 
@@ -59,15 +60,22 @@ read nothing else, and never calls Garmin.
 - **stdio** (Claude Code, local process): one user, given by `--cs-user-id`. Whoever can run
   the command can read that user's data, so run it only where that's already true (your Mac,
   or over SSH on the droplet).
-- **HTTP** (`/mcp`, Streamable HTTP): `Authorization: Bearer <token>`. Tokens are configured
-  as SHA-256 hashes mapped to a `cs_user_id` in `CS_MCP_TOKENS`; the token itself is shown
-  once by `python -m connectstats_mcp token <cs_user_id>`. Wrong or missing token: 401.
-  **For this computer only**: the tokens never expire, so `http` refuses to start unless
-  `CS_MCP_PUBLIC_URL` and `CS_MCP_ALLOWED_HOSTS` are localhost.
+- **HTTP with OAuth** (`/mcp`, Streamable HTTP), when `CS_MCP_AUTH_DB_PASSWORD` is set: the client
+  opens our page in the browser, the user types a pairing code there and allows the connection.
+  Codes come from `api/connectstats/mcp_pair.php` until the app has its screen. Only users in
+  `CS_MCP_ALLOWED_USERS` and in `mcp_allowed_users` (`config.php`), and only the clients written in
+  `oauth.py`. Every call looks the token up again, so ending a connection works at the next call.
+- **HTTP with fixed tokens**, `CS_MCP_TOKENS`: SHA-256 hashes mapped to a `cs_user_id`; the token
+  itself is shown once by `python -m connectstats_mcp token <cs_user_id>`. **For this computer
+  only**: they never expire, so `http` refuses to start unless `CS_MCP_PUBLIC_URL` and
+  `CS_MCP_ALLOWED_HOSTS` are localhost, and never serves them along with OAuth.
 
 The app's OAuth 1.0 tokens, its OAuth 2.0 `server_token` and Garmin's tokens are never
-accepted: an MCP token is its own credential. claude.ai connectors need OAuth 2.1 with our own
-authorization server (plan step 5), which replaces the dev tokens.
+accepted: an MCP token is its own credential.
+
+**A new tool** is registered with the scope it needs, `@access.tool("activities:read")`, and takes the
+user as its first parameter, `user`: it comes from the token and isn't shown to the client. A tool
+without a scope stops the service at start-up.
 
 ## Run it
 
@@ -91,20 +99,37 @@ Against a database, set `CS_MCP_DB_HOST`, `CS_MCP_DB_PORT`, `CS_MCP_DB_USER`,
 
 ### In the Docker stack
 
-`docker-compose.mcp.yml` adds the `mcp` service (and `mcp-tests`). Append it to `COMPOSE_FILE`
-in `.env` and set the `CS_MCP_*` values listed at its top, then:
+`docker-compose.mcp.yml` adds the `mcp` service (and `mcp-tests`); `.env.sample` includes it with
+local values. The quickest way is the test, which creates the MySQL users, starts the service and
+leaves it running:
 
 ```bash
-docker compose run --rm mcp-tests                                     # tests
-docker compose exec -T -e CS_MCP_DB_PASSWORD="$CS_MCP_DB_PASSWORD" db bash < mcp_server/create_db_user.sh
-docker compose run --rm --no-deps mcp token <cs_user_id>              # -> CS_MCP_TOKENS
-docker compose up -d mcp                                              # http://localhost:8090/mcp
-claude mcp add --transport http connectstats http://localhost:8090/mcp --header "Authorization: Bearer <token>"
+docker compose run --rm mcp-tests                                     # tests, no database needed
+python3 scripts/ops/stack.py test mcp                                 # everything together, on MySQL
 ```
+
+By hand, then connect Claude Code (your user must be in both lists):
+
+```bash
+docker compose exec -T -e CS_MCP_DB_PASSWORD="$CS_MCP_DB_PASSWORD" -e CS_MCP_AUTH_DB_PASSWORD="$CS_MCP_AUTH_DB_PASSWORD" \
+  db bash < mcp_server/create_db_user.sh
+docker compose up -d mcp                                              # http://localhost:8090/mcp
+claude mcp add --transport http connectstats http://localhost:8090/mcp
+docker compose exec -w /var/www/html/prod/api/connectstats app php mcp_pair.php <cs_user_id>
+```
+
+In Claude Code, `/mcp`, then *Authenticate*: the page asks for the code of the last command, which
+then shows what is connecting and asks yes or no. `mcp_pair.php --list` shows the connections,
+`--revoke=<id>`, `--revoke-user=<id>` and `--revoke-all` end them.
+
+With a fixed token instead: `docker compose run --rm --no-deps mcp token <cs_user_id>`, put the hash
+in `CS_MCP_TOKENS`, empty `CS_MCP_AUTH_DB_PASSWORD`, and add the server with
+`--header "Authorization: Bearer <token>"`.
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
 `test.py full` does it), and again on a new database. It grants SELECT on `activities`,
-`fitsession` and `activity_metrics` only. When a new version reads one more table, run it again
+`fitsession` and `activity_metrics` only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
+user, on the four `mcp_*` tables and two columns of `users_usage`. When a new version reads one more table, run it again
 **before** building the new image: without the grant, the tools that read the table fail. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
 
@@ -114,7 +139,7 @@ stdio over SSH, without opening a port. `--no-deps` matters there: without it co
 `db` to start the service's dependencies. The service never starts by itself (compose profile).
 
 1. Append `docker-compose.mcp.yml` to `COMPOSE_FILE`, set `CS_MCP_DB_PASSWORD` (`openssl rand -hex
-   24`) and `CS_MCP_DB_NAME`. No `CS_MCP_TOKENS`.
+   24`) and `CS_MCP_DB_NAME`. No `CS_MCP_TOKENS`, and no `CS_MCP_AUTH_DB_PASSWORD` before the service is public.
 2. `docker compose config --services` must list the same services as before (`mcp` has a profile),
    and `docker compose up -d --dry-run --no-build` must not recreate any.
 3. `docker compose build mcp`, again after each deploy that changes `mcp_server/`: the deploy only
@@ -128,9 +153,10 @@ claude mcp add connectstats -- ssh <droplet> "cd <stack dir> && docker compose r
 
 ### What the container can do
 
-Read-only filesystem, no capabilities, not root, limits on memory, processes and CPU. Its MySQL
-user can only SELECT from three tables, with at most 10 connections, and each query is stopped by
-the server after 20 seconds.
+Read-only filesystem, no capabilities, not root, limits on memory, processes and CPU. The tools' MySQL
+user can only SELECT from three tables, and each query is stopped by the server after 20 seconds. The
+sign-in's can change some columns of the `mcp_*` tables, delete nothing and read no activity. At most
+10 connections each.
 
 Left for the public service: its own network. It can still reach the internet and the other
 containers. Cutting that off means changing `db`'s networks, which recreates `db`, so it goes with
@@ -171,6 +197,10 @@ that are missing or unreadable keep their old row, so those activities have the 
 | `connectstats_mcp/server.py` | The tools and the instructions sent to Claude |
 | `connectstats_mcp/data.py` | Queries (always by `cs_user_id`), shaping of summaries and FIT sessions, units |
 | `connectstats_mcp/stats.py` | Training totals per period |
+| `connectstats_mcp/oauth.py` | OAuth routes, the clients allowed, bearer check, the guard around every request |
+| `connectstats_mcp/oauth_store.py` | Sign-ins, connections and tokens: every rule and lifetime |
+| `connectstats_mcp/auth_db.py` | The sign-in's own MySQL connection |
+| `connectstats_mcp/pages.py`, `limits.py` | Pairing pages; rate limits and the caller's address |
 | `connectstats_mcp/auth.py` | Dev token verifier |
 | `connectstats_mcp/db.py` | MySQL (PyMySQL) and SQLite (tests) adapters |
-| `tests/` | Tools through an in-process MCP client, stats rules, HTTP auth end to end |
+| `tests/` | Tools through an in-process MCP client, stats rules, HTTP auth and the OAuth sign-in end to end |
