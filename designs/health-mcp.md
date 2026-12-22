@@ -251,7 +251,7 @@ Per user and day, raw JSON: `dailies` up to ~60 KB (HR every 15 s, up to 5,760 v
 Reuse `Backfill` ([backfill](backfill.md)) with one `kind` per health type. Started by hand at first, with a command for one user; automatic after the login that grants the permission once we know how it behaves (app step).
 
 - URL `https://apis.garmin.com/wellness-api/rest/backfill/<name>`. The name is the push name for all the types we store. (It differs for two we don't: `pulseOx`, `respiration`.)
-- **How far back is unclear**: "The maximum date range for a single request is 1 month (from today)", "User rate limit: 1 month". Test on our own account: 30 days, then extend further back. A second run must add the older windows, not skip because the kind exists.
+- **A month back at most**: Garmin refuses (400) a window that starts more than 31 days ago (seen on 2026-12-22). See [backfill](backfill.md), "Health backfill". A second run must add the older windows, not skip because the kind exists.
 - `kind` is `VARCHAR(16)`: use short names.
 - **Side effects on activities to avoid**: `backfill_end_for_users()` takes the latest end over every kind, so a health backfill would silence activity notifications: count activity kinds only. A 412 on a health type must not remove `HISTORICAL_DATA_EXPORT` from the stored permissions unless Garmin's message names it ("... required HISTORICAL_DATA_EXPORT").
 - Pace the types too, not only the windows of one type.
@@ -374,7 +374,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 1. [x] **Server**: "Health ingestion" above, on the local stack. Issue #40, one PR. No health tools, app endpoint or automatic backfill yet
 2. [ ] **Deploy.** Nothing changes for users: Garmin sends no health data yet
 3. [ ] **Portal**: enable Daily Health Stats and Historical Data for the stored types, all with the one keyed URL. Check the URLs stay saved, and leave the types we don't store disabled. New users may then see a health option on Garmin's consent screen before the app uses it, so don't leave a long gap before step 6
-4. [ ] **Our account**: turn on the flag, log out and in, tick health and historical data. Check the permission's real name, then backfill 30 days, then further back
+4. [ ] **Our account**: turn on the flag, log out and in, tick health and historical data. Check the permission's real name, then backfill 30 days, as far as Garmin goes
 5. [ ] **Watch it for a week or two**: compare with Garmin Connect, measure rows and bytes per day and how often a day is re-sent. Meanwhile the MCP health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV and resting HR baselines. Usable in Claude Code with the fixed token. The MCP's MySQL user needs SELECT on the health tables
 6. [ ] **App**: see "App"
 
