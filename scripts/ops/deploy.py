@@ -506,7 +506,7 @@ echo "exit=$?"
 echo @@fatal
 docker compose logs --no-log-prefix --since "$since" app worker 2>&1 | grep -E "PHP Fatal|Uncaught" | cut -c1-200 | sort | uniq -c | head
 echo @@webhooks
-docker compose logs --no-log-prefix --since "$since" app 2>&1 | grep "POST /prod/api/garmin/" | grep -oE 'HTTP/[0-9.]+" [0-9]+' | awk '{print $2}' | sort | uniq -c
+docker compose logs --no-log-prefix --since "$since" caddy 2>&1 | grep '"method": "POST"' | grep '"uri": "/prod/api/garmin/' | grep -oE '"status": [0-9]+' | awk '{print $2}' | sort | uniq -c
 echo @@dbname; db=$(docker compose exec -T app php <<'PHP'
 <?php include('config.php'); echo $api_config['database'];
 PHP
