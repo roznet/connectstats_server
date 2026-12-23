@@ -414,6 +414,18 @@ def _test_fit_detail(stack: Stack) -> None:
         want = {"index": 1, "start_offset_s": 0, "timer_s": 3665.2, "elapsed_s": 3665.2, "distance_km": 16.867, "avg_speed_kmh": 16.57, "max_speed_kmh": 38.8,
                 "avg_hr_bpm": 143, "max_hr_bpm": 171, "elevation_gain_m": 238, "elevation_loss_m": 232, "avg_pace": "3:37 /km", "trigger": "session_end"}
         stack.check("the lap of a stored FIT file", len(got.get("laps") or []) == 1 and lap == want, got)
+        ride = {"activity_id": ids["mcp-stack-0"]}
+        _, streams, why = stack.call(tokens["access_token"], "get_streams", **ride, metrics=["hr", "distance", "altitude"], resolution_s=60)
+        s = (streams or {}).get("streams") or {}
+        stack.check("streams of the same file", len(s.get("time_s", [])) == 63 and s["time_s"][-1] == 3665 and s["distance_km"][-1] == 16.867
+                    and "latitude" not in s and not streams["truncated"], streams or why)
+        _, located, why = stack.call(tokens["access_token"], "get_streams", **ride, metrics=["location"], resolution_s=600)
+        stack.check("the position only when asked for", ((located or {}).get("streams") or {}).get("latitude", [None])[0] is not None, located or why)
+        _, stats, why = stack.call(tokens["access_token"], "get_interval_stats", **ride, intervals=[{"start_s": 0, "end_s": 3665}, {"start_km": 0, "end_km": 5}])
+        row, by_distance = ((stats or {}).get("intervals") or [{}, {}])[:2]
+        stack.check("an interval as long as the lap has the lap's numbers", (row.get("distance_km"), row.get("avg_hr_bpm"), row.get("max_hr_bpm")) == (16.867, 143, 171)
+                    and by_distance.get("distance_km") == 5, stats or why)
+        got = detail(stored)
         stack.check("no split or set in it: empty lists", got.get("splits") == [] and got.get("sets") == [] and "detail_missing" not in got, got)
         for name, file_id, says in (("another user's file", others, "no FIT file"), ("a damaged file", damaged, "is damaged"), ("a file that isn't FIT", garbage, "can't be read"),
                                     ("a file missing from the storage", gone, "right now"), ("a file never downloaded", no_asset, "no FIT file"), ("no file", None, "no FIT file")):
@@ -434,6 +446,9 @@ def _test_fit_detail(stack: Stack) -> None:
 
     status, answer = ask("GET", query, secret)
     stack.check("the reader passes on the activity's messages, not the user's profile", status == 200 and set(answer["messages"]) == {"session", "lap"}, (status, list(answer)))
+    status, answer = ask("GET", query + "&records=1", secret)
+    stack.check("its records without positions, and the timer's events only", status == 200 and "heart_rate" in answer["records"] and "position_lat" not in answer["records"]
+                and {e["event"] for e in answer["messages"]["event"]} == {"timer"}, (status, list(answer)))
     asked = {"no secret": ask("GET", query, {})[0], "a wrong one": ask("GET", query, {"X-Fit-Reader-Secret": "x" * 32})[0],
              "no user": ask("GET", f"/fit?file_id={others}", secret)[0], "POST": ask("POST", query, secret)[0], "HEAD": ask("HEAD", query, secret)[0]}
     stack.check("the reader refuses anything else", asked == {"no secret": 403, "a wrong one": 403, "no user": 400, "POST": 400, "HEAD": 400}, asked)

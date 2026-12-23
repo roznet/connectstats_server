@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -55,16 +56,20 @@ NOTES = {
             "is more than one set",
 }
 
+# A ski tour can have 900 climb splits
+MAX_ROWS = 300
+
 # Why there is no detail, by status of the reader (api/lib/FitReader.php). What the user is told matters:
 # "can't be read" isn't "there was none"
 NOT_READ = {
-    "no_file": "This activity has no FIT file: it was typed in by hand, or its file never arrived. Whether it had laps, splits or sets isn't known.",
-    "damaged": "The stored FIT file of this activity is damaged, as many from 2018 and 2019 are, so its laps, splits and sets can't be read. "
-               "That says nothing about whether it had any.",
-    "unreadable": "The stored FIT file of this activity can't be read, so its laps, splits and sets aren't known. That doesn't mean it had none.",
-    "no_session": "The stored FIT file of this activity holds no activity data, so its laps, splits and sets aren't known.",
-    "no_leg": "The FIT file has no session that starts with this leg, so which laps, splits and sets are its own isn't known. Ask for the parent activity.",
-    "unavailable": "Laps, splits and sets can't be read right now. This says nothing about what the activity has: try again later.",
+    "no_file": "This activity has no FIT file: it was typed in by hand, or its file never arrived. Whether it had laps, splits, sets or streams isn't known.",
+    "damaged": "The stored FIT file of this activity is damaged, as many from 2018 and 2019 are, so what is inside it can't be read. "
+               "That says nothing about what it had.",
+    "unreadable": "The stored FIT file of this activity can't be read, so what is inside it isn't known. That doesn't mean there was nothing.",
+    "no_session": "The stored FIT file of this activity holds no activity data, so its laps, splits, sets and streams aren't known.",
+    "no_records": "The FIT file of this activity holds no record during it, only totals: there are no streams.",
+    "no_leg": "The FIT file has no session that starts with this leg, so what belongs to it isn't known. Ask for the parent activity.",
+    "unavailable": "The inside of an activity can't be read right now. This says nothing about what it has: try again later.",
 }
 NOT_READ |= {"not_found": NOT_READ["no_file"], "no_fit_file": NOT_READ["no_file"]}
 
@@ -87,25 +92,46 @@ def detail_view(a: Activity, file: FitFile, wanted: list[str]) -> dict[str, Any]
             out[name] = [movement_view(a, m, i + 1, start, several) for i, m in enumerate(messages[DETAIL[name]])]
         if out[name]:
             out[f"{name}_note"] = NOTES[name]
+        if len(out[name]) > MAX_ROWS:
+            out[f"{name}_left_out"] = f"the first {MAX_ROWS} of {len(out[name])}: tell the user that the rest isn't shown"
+            out[name] = out[name][:MAX_ROWS]
     return out
 
 
-def own_part(a: Activity, messages: dict[str, list[Message]]) -> tuple[dict[str, list[Message]], int, bool] | None:
-    """(the messages about this activity, when it starts, whether they are of several sessions).
+@dataclass(frozen=True)
+class Session:
+    """The part of a file that is about an activity."""
 
-    A multisport file holds every leg. A leg gets what starts during its own session, the parent everything. None: no such session."""
-    found = {kind: list(messages.get(kind, [])) for kind in DETAIL.values()}
-    starts = sorted(int(s) for m in messages.get("session", []) if (s := number(m, "start_time")) is not None)
-    if len(starts) < 2:
-        return found, starts[0] if starts else a.start_ts, False
+    start: int
+    end: float  # when the next one starts, in a multisport file
+    sport: str
+    several: bool  # the parent of a multisport activity: all of them
+
+
+def own_session(a: Activity, messages: dict[str, list[Message]]) -> Session | None:
+    """A multisport file holds every leg. A leg has its own session, the parent everything. None: no such session."""
+    sessions = sorted((m for m in messages.get("session", []) if number(m, "start_time") is not None), key=lambda m: m["start_time"])
+    if len(sessions) < 2:
+        return Session(int(sessions[0]["start_time"]) if sessions else a.start_ts, float("inf"), str(sessions[0].get("sport") or "") if sessions else "", False)
     if not a.parent_activity_id:
-        return found, starts[0], True
-    start = min(starts, key=lambda s: abs(s - a.start_ts))
+        return Session(int(sessions[0]["start_time"]), float("inf"), "", True)
+    own = min(sessions, key=lambda m: abs(m["start_time"] - a.start_ts))
+    start = int(own["start_time"])
     if abs(start - a.start_ts) > SAME_START_S:
         return None
-    end = next((s for s in starts if s > start), float("inf"))
-    own = {kind: [m for m in found[kind] if (s := number(m, "start_time")) is not None and start <= s < end] for kind in found}
-    return own, start, False
+    return Session(start, next((m["start_time"] for m in sessions if m["start_time"] > start), float("inf")), str(own.get("sport") or ""), False)
+
+
+def own_part(a: Activity, messages: dict[str, list[Message]]) -> tuple[dict[str, list[Message]], int, bool] | None:
+    """(the messages about this activity, when it starts, whether they are of several sessions). A leg gets what
+    starts during its own session."""
+    found = {kind: list(messages.get(kind, [])) for kind in DETAIL.values()}
+    session = own_session(a, messages)
+    if session is None:
+        return None
+    if len(messages.get("session", [])) > 1 and not session.several:
+        found = {kind: [m for m in rows if (s := number(m, "start_time")) is not None and session.start <= s < session.end] for kind, rows in found.items()}
+    return found, session.start, session.several
 
 
 def number(m: Message, *keys: str) -> float | int | None:

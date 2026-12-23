@@ -189,7 +189,8 @@ CREATE TABLE activity_metrics (
     descent_split_time_s, descent_split_m DECIMAL, descent_split_rate_mh SMALLINT,
     splits TEXT, hr_zones TEXT, power_zones TEXT,   -- JSON
     active_sets SMALLINT UNSIGNED, total_reps INT UNSIGNED,
-    best_efforts MEDIUMTEXT,            -- NULL in version 1
+    best_efforts MEDIUMTEXT,            -- NULL, not computed yet
+    moving_s DECIMAL(9,1),              -- schema v18, metrics version 2. NULL: older row, or no rule for the sport
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (file_id, session_index),
     INDEX user_start (cs_user_id, start_time)

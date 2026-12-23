@@ -31,10 +31,21 @@ async def call(store, name, args=None, user=1):
     return json.loads(text)
 
 
+async def test_moving_time_when_computed(store, db):
+    async def listed():
+        async with Client(server_for(store, 1)) as client:
+            rows = json.loads((await client.call_tool("list_activities", {"limit": 200})).content[0].text)
+        return rows, [a["moving_time_s"] for a in rows["activities"] if "moving_time_s" in a]
+    assert (await listed())[1] == []  # a row from before the column: missing, not 0
+    db.execute("UPDATE activity_metrics SET moving_s = 2050.5")
+    rows, times = await listed()
+    assert times == [2050.5] and rows["sources"]["moving_time_s"] == "computed"
+
+
 async def test_lists_the_tools(store):
     async with Client(server_for(store, 1)) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
-    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_training_summary", "get_daily_health"}
+    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_streams", "get_interval_stats", "get_training_summary", "get_daily_health"}
 
 
 async def test_overview(store):

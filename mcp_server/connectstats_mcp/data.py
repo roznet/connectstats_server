@@ -60,7 +60,7 @@ MEASURED, ESTIMATE, COMPUTED = "measured", "garmin_estimate", "computed"
 ACTIVITY_SOURCES = {name: MEASURED for _, name, _ in SUMMARY_FIELDS} | {
     "active_kcal": ESTIMATE, "avg_pace": MEASURED,
     "aerobic_training_effect": ESTIMATE, "anaerobic_training_effect": ESTIMATE, "training_load": ESTIMATE,
-    "hr_source": COMPUTED,
+    "hr_source": COMPUTED, "moving_time_s": COMPUTED,
 }
 
 # Values a device writes for "not set". The altitude is FIT's zero: it's stored with an offset of 500 m
@@ -235,7 +235,7 @@ def metrics_view(a: Activity, rows: list[dict[str, Any]]) -> dict[str, Any]:
     if row.get("hr_source"):
         out["hr_source"] = clean_text(str(row["hr_source"]))
     for column, name in (("aerobic_te", "aerobic_training_effect"), ("anaerobic_te", "anaerobic_training_effect"),
-                         ("training_load", "training_load")):
+                         ("training_load", "training_load"), ("moving_s", "moving_time_s")):
         if row.get(column) is not None:
             out[name] = float(row[column])
     return out
@@ -463,7 +463,7 @@ class ActivityStore:
         if ids:
             marks = ", ".join(["%s"] * len(ids))
             for row in self.db.query(
-                    "SELECT file_id, session_index, start_time, device, hr_source, sensors, aerobic_te, anaerobic_te, training_load "
+                    "SELECT file_id, session_index, start_time, device, hr_source, sensors, aerobic_te, anaerobic_te, training_load, moving_s "
                     f"FROM activity_metrics WHERE file_id IN ({marks}) AND cs_user_id = %s ORDER BY file_id, session_index",
                     [*ids, cs_user_id]):
                 out.setdefault(int(row["file_id"]), []).append(row)

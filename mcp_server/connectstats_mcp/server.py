@@ -16,17 +16,18 @@ from typing import Annotated, Any, Literal
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from .audit import FAILURE, REFUSED, answered
 from .auth import ACTIVITIES, HEALTH, SCOPES
 from .data import (ACTIVITY_SOURCES, FIT_SESSION_UNITS, ActivityStore, NotFound, activity_brief, clean_text,
                    fit_session_view, location_view, public_summary, sources_of)
-from .detail import DETAIL, DETAIL_SOURCES, detail_view
+from .detail import DETAIL, DETAIL_SOURCES, NOT_READ, detail_view
 from .fit_reader import FitFile, NoReader, Reader
 from .health import DEFAULT_DAYS, MAX_DAYS, HealthStore
 from .limits import Busy, Parallel, RateLimiter
 from .stats import matches_sport, training_summary
+from .streams import INTERVAL_SOURCES, INTERVALS_NOTE, MAX_INTERVALS, Track, interval_view, streams_view
 
 log = logging.getLogger("connectstats_mcp.audit")
 
@@ -43,7 +44,10 @@ Read only. Every answer is the signed-in user's data only.
 - `get_activity` with `include` also reads the FIT file itself: `laps`, `splits` (the watch's own segments,
   such as the climbs and descents of a ski tour) and strength `sets`. An empty list means the file has none.
   null with `detail_missing` means they couldn't be read: say so, never that there were none.
-  Streams (the track, second by second) are not available yet.
+- `get_streams` gives what the watch recorded over time, and `get_interval_stats` averages between two times or
+  distances: use that one for the numbers of an interval, never the mean of the points of a stream.
+- `moving_time_s` leaves out standing still, by a rule per sport of ConnectStats. When missing it wasn't computed
+  for that activity: don't take the duration for it.
 - `get_activity` leaves out Garmin's raw summary and where the activity took place: ask for them
   with `include` only when the question needs them.
 - `hr_source`: `strap` or `wrist` (less reliable in intervals and strength), `unknown` when the
@@ -115,6 +119,15 @@ HISTORY = {"done": None,
 CALLS, CONNECTION_CALLS = (120, 60), (60, 60)  # per user, and per connection: calls, seconds
 AT_ONCE = (3, 10, 20)  # per user: calls running (of the 8 database connections), waiting, and for how long
 MAX_ANSWER = 500_000  # bytes. More doesn't fit in a conversation anyway
+
+
+class Interval(BaseModel):
+    """Part of an activity, by time or by distance."""
+
+    start_s: float | None = Field(None, ge=0)
+    end_s: float | None = Field(None, ge=0)
+    start_km: float | None = Field(None, ge=0)
+    end_km: float | None = Field(None, ge=0)
 
 
 class ToolAccess:
@@ -202,7 +215,7 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
                  fit_reader: Reader | None = None, **server_kwargs: Any) -> MCPServer:
     """`current_user`: one fixed user with every scope (stdio). By default, whoever the token says."""
     health, fit_reader = health or HealthStore(store.db), fit_reader or NoReader()
-    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.4.0", **server_kwargs)
+    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.5.0", **server_kwargs)
     access = ToolAccess(mcp, caller_from_token if current_user is None
                         else lambda: Caller(current_user(), frozenset(SCOPES)), health.enabled)
 
@@ -292,6 +305,71 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
         rows = [row for name in wanted for row in out[name] or []]
         out["sources"] = sources_of([out["activity"], *out.get("legs", []), *rows], ACTIVITY_SOURCES | DETAIL_SOURCES)
         return out
+
+    def track_of(user: int, activity_id: int, location: bool = False) -> tuple[Track | None, dict[str, Any]]:
+        """The records of an activity, or None, and the answer to complete."""
+        try:
+            a = store.activity(user, activity_id)
+        except NotFound as e:
+            raise ToolError(str(e))
+        out: dict[str, Any] = {"activity_id": a.activity_id, "type": clean_text(a.activity_type)}
+        file = fit_reader.read(user, a.file_id, records=True, location=location) if a.file_id is not None else FitFile("no_file")
+        if file.status == "ok":
+            track = Track(a, file)
+            missing = track.missing
+        else:
+            track, missing = None, NOT_READ.get(file.status, NOT_READ["unavailable"])
+        return (None, out | {"detail_missing": missing}) if missing else (track, out)
+
+    @access.tool(ACTIVITIES)
+    def get_streams(
+        user: int, activity_id: int,
+        metrics: Annotated[list[Literal["hr", "speed", "power", "cadence", "altitude", "distance", "temperature", "respiration", "location"]], Field(
+            min_length=1, description="What to return. `location` (latitude, longitude) only when the question needs it")] = ["hr", "speed", "altitude"],
+        resolution_s: Annotated[int, Field(ge=1, le=3600, description="Seconds per point. 1: every record")] = 10,
+        start_s: Annotated[float | None, Field(ge=0, description="From here, in seconds from the start of the activity, pauses included")] = None,
+        end_s: Annotated[float | None, Field(ge=0, description="Up to here")] = None,
+    ) -> dict[str, Any]:
+        """What the watch recorded over time, one list per metric, all as long as `time_s`. For the shape of an
+        effort: for averages of an interval use get_interval_stats."""
+        if start_s is not None and end_s is not None and start_s >= end_s:
+            raise ToolError("start_s must be before end_s")
+        track, out = track_of(user, activity_id, "location" in metrics)
+        return {**out, "streams": None} if track is None else out | streams_view(track, list(metrics), resolution_s, start_s, end_s)
+
+    @access.tool(ACTIVITIES)
+    def get_interval_stats(
+        user: int, activity_id: int,
+        intervals: Annotated[list[Interval], Field(min_length=1, max_length=MAX_INTERVALS)],
+    ) -> dict[str, Any]:
+        """Averages over parts of an activity, from every record: time, distance, speed or pace, HR and its drift between
+        the two halves, power, cadence, climb. Each interval is by time (start_s, end_s: seconds from the start of the
+        activity, pauses included, as start_offset_s of a lap) or by distance (start_km, end_km)."""
+        for i, wanted in enumerate(intervals, 1):
+            by_time, by_distance = (wanted.start_s, wanted.end_s), (wanted.start_km, wanted.end_km)
+            given = by_time if by_distance == (None, None) else by_distance if by_time == (None, None) else (None, None)
+            if None in given or given[0] >= given[1]:
+                raise ToolError(f"Interval {i} needs start_s and end_s, or start_km and end_km, the start before the end")
+        track, out = track_of(user, activity_id)
+        if track is None:
+            return {**out, "intervals": None}
+        rows = []
+        for i, wanted in enumerate(intervals, 1):
+            row: dict[str, Any] = {"index": i}
+            if wanted.start_s is not None:
+                start, end = wanted.start_s, wanted.end_s
+            else:
+                start, end = (track.when(km * 1000) for km in (wanted.start_km, wanted.end_km))
+                row |= {"start_km": wanted.start_km, "end_km": wanted.end_km}
+            last = track.t[-1]
+            if start is None or start >= last:
+                row["missing"] = "outside of what was recorded" if wanted.start_s is not None or track.has_distance else "no distance was recorded"
+            else:
+                if end is None or end > last:
+                    row["cut_short"] = "ends with the recording"
+                row |= interval_view(track, start, last if end is None else min(end, last))
+            rows.append(row)
+        return out | {"intervals": rows, "note": INTERVALS_NOTE, "sources": sources_of(rows, INTERVAL_SOURCES)}
 
     @access.tool(ACTIVITIES)
     def get_training_summary(

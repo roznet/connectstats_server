@@ -80,5 +80,5 @@ Plan and evaluation for moving prod to Ubuntu 26.04 LTS + PHP 8.5 + MySQL 8.4.
 → Full doc: mcp-auth.md
 
 ### mcp-tools
-The MCP server's tools: daily health, the activity tools with laps, splits and strength sets (built), streams, interval stats and sections (**plan**), their shape, what was checked against real data, and the internal service that reads FIT files for them (`docker/fit-reader/`, `lib/FitReader.php`).
+The MCP server's tools: daily health, the activity tools with laps, splits, strength sets, streams and interval stats (built), sections (**plan**), their shape, what was checked against real data, and the internal service that reads FIT files for them (`docker/fit-reader/`, `lib/FitReader.php`).
 → Full doc: mcp-tools.md

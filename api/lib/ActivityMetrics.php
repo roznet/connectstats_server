@@ -26,7 +26,7 @@
 
 /**
  * One compact row per session of a FIT file, for stats over time (designs/health-mcp.md,
- * "Stats over time"). Input is the `fitjson activity --no-records` document (schema 1):
+ * "Stats over time"). Input is the `fitjson activity` document (schema 1), with its records for `moving_s`:
  * FIT names, FIT units (m, s, m/s), enums as names, times as UTC epoch seconds.
  *
  * Pure: no database, no I/O. GarminProcess::save_activity_metrics() stores the rows.
@@ -47,13 +47,25 @@
  * - hr_zones / power_zones: the session's `time_in_zone` {calc, bounds, seconds}. Zones of
  *   laps, splits and sets are left out (split zones are not in seconds on recent watches)
  * - active_sets, total_reps: strength `set` messages of type active
- * - best_efforts: NULL in version 1. It needs the records, which import doesn't parse
+ * - moving_s: time in movement, by a rule per sport (moving_time()), from the records. NULL without
+ *   records and for sports without a rule. Since version 2
+ * - best_efforts: NULL, not computed yet
  *
  * Bump VERSION when a definition changes: reprocess_activity_metrics.php refills older rows.
  */
 class ActivityMetrics {
 
-    const VERSION = 1;
+    const VERSION = 2;
+
+    /** Moving is at least this fast, in m/s. Cycling: within 1 to 4% of Strava on two rides */
+    const MOVING_CYCLING = 0.5;
+    const MOVING_ON_FOOT = 0.3;
+    /** or, on foot, climbs or descends this fast: a steep climb on skis is slow on the map. 3 m in a minute */
+    const MOVING_VERTICAL = 0.05;
+    const VERTICAL_WINDOW_S = 60;
+    /** Beyond this between two records, a speed at the end says nothing: distance over time does */
+    const LONGEST_STEP_S = 30;
+    const ON_FOOT = [ 'hiking', 'walking', 'mountaineering', 'snowshoeing', 'cross_country_skiing' ];
 
     /**
      * Columns of `activity_metrics` (GarminProcess::ensure_schema()). The keys are in KEYS.
@@ -97,6 +109,7 @@ class ActivityMetrics {
         'power_zones' => 'TEXT',
         'active_sets' => 'SMALLINT UNSIGNED',
         'total_reps' => 'INT UNSIGNED',
+        'moving_s' => 'DECIMAL(9,1)',
         'best_efforts' => 'MEDIUMTEXT',
         'ts' => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
     ];
@@ -136,6 +149,7 @@ class ActivityMetrics {
         'descent_split_rate_mh' => [ -32768, 32767 ],
         'active_sets' => [ 0, 65535 ],
         'total_reps' => [ 0, 4294967295 ],
+        'moving_s' => [ 0, 99999999 ],
     ];
 
     /**
@@ -216,6 +230,7 @@ class ActivityMetrics {
                 'power_zones' => self::zones( $messages['time_in_zone'] ?? [], $index, 'power' ),
                 'active_sets' => $strength['active_sets'],
                 'total_reps' => $strength['total_reps'],
+                'moving_s' => self::round( self::moving_time( $session, $doc['records']['columns'] ?? [], $messages['event'] ?? [], $single ), 1 ),
                 'best_efforts' => null,
             ];
         }
@@ -395,6 +410,122 @@ class ActivityMetrics {
             return json_encode( $zones );
         }
         return null;
+    }
+
+    /**
+     * Seconds in movement, or NULL when it can't be said. Garmin's average speed leaves out pauses but not
+     * standing still, and no single speed separates the two in every sport:
+     * - running: the timer's time, as runners stop their watch
+     * - cycling: faster than MOVING_CYCLING
+     * - hiking, walking, ski touring...: faster than MOVING_ON_FOOT, or climbing or descending
+     */
+    static function moving_time( array $session, array $columns, array $events, bool $single ) : ?float {
+        $sport = strval( $session['sport'] ?? '' );
+        $timer = self::num( $session['total_timer_time'] ?? null );
+        if( $sport === 'running' ){
+            return $timer;
+        }
+        $touring = in_array( $sport, [ 'alpine_skiing', 'snowboarding' ], true ) && ( $session['sub_sport'] ?? null ) === 'backcountry';
+        $on_foot = $touring || in_array( $sport, self::ON_FOOT, true );
+        $at_least = $on_foot ? self::MOVING_ON_FOOT : ( in_array( $sport, [ 'cycling', 'e_biking' ], true ) ? self::MOVING_CYCLING : null );
+        $start = self::num( $session['start_time'] ?? null );
+        $times = $columns['timestamp'] ?? [];
+        if( $at_least === null || $start === null || count( $times ) < 2 ){
+            return null;
+        }
+        $end = $single ? INF : $start + ( self::num( $session['total_elapsed_time'] ?? null ) ?? INF );
+        $column = function( string ...$names ) use ( $columns ){
+            foreach( $names as $name ){
+                foreach( $columns[$name] ?? [] as $v ){
+                    if( $v !== null ){
+                        return $columns[$name];
+                    }
+                }
+            }
+            return [];
+        };
+        $speeds = $column( 'enhanced_speed', 'speed' );
+        $distances = $column( 'distance' );
+        $altitudes = $on_foot ? $column( 'enhanced_altitude', 'altitude' ) : [];
+        if( ! $speeds && ! $distances ){
+            return null; // an indoor ride without a sensor
+        }
+        // The records of this session, forward in time only, and the seconds the timer ran before each
+        $keep = [];
+        $active = [];
+        $pauses = self::pauses( $events );
+        $p = 0;
+        $last = null;
+        foreach( $times as $i => $t ){
+            if( ! is_numeric( $t ) || $t < $start || $t >= $end || ( $last !== null && $t <= $last ) ){
+                continue;
+            }
+            $step = $last === null ? 0 : $t - $last;
+            while( $last !== null && $p < count( $pauses ) && $pauses[$p][0] < $t ){
+                $step -= max( 0, min( $t, $pauses[$p][1] ) - max( $last, $pauses[$p][0] ) );
+                if( $pauses[$p][1] > $t ){
+                    break;
+                }
+                $p += 1;
+            }
+            $keep[] = $i;
+            $active[] = max( 0, $step );
+            $last = $t;
+        }
+        $moving = 0.0;
+        $from = 0;
+        $to = 0;
+        $n = count( $keep );
+        for( $k = 1; $k < $n; $k++ ){
+            $i = $keep[$k];
+            $step = $active[$k];
+            if( $step <= 0 ){
+                continue;
+            }
+            $speed = $step <= self::LONGEST_STEP_S ? ( $speeds[$i] ?? null ) : null;
+            if( $speed === null && isset( $distances[$i], $distances[$keep[$k-1]] ) ){
+                $speed = ( $distances[$i] - $distances[$keep[$k-1]] ) / $step;
+            }
+            $is_moving = $speed !== null && $speed >= $at_least;
+            if( ! $is_moving && $altitudes && $step <= self::LONGEST_STEP_S ){
+                // The height over about a minute around this record
+                $half = self::VERTICAL_WINDOW_S / 2;
+                while( $times[$i] - $times[$keep[$from]] > $half ){
+                    $from += 1;
+                }
+                $to = max( $to, $k );
+                while( $to + 1 < $n && $times[$keep[$to+1]] - $times[$i] <= $half ){
+                    $to += 1;
+                }
+                $seconds = $times[$keep[$to]] - $times[$keep[$from]];
+                $is_moving = $seconds >= $half && isset( $altitudes[$keep[$to]], $altitudes[$keep[$from]] )
+                    && abs( $altitudes[$keep[$to]] - $altitudes[$keep[$from]] ) / $seconds >= self::MOVING_VERTICAL;
+            }
+            if( $is_moving ){
+                $moving += $step;
+            }
+        }
+        return $timer === null ? $moving : min( $moving, $timer );
+    }
+
+    /** When the timer was stopped and started again: [[from, to]], in order. */
+    static function pauses( array $events ) : array {
+        $timer = array_filter( $events, function( $e ){ return ( $e['event'] ?? null ) === 'timer' && is_numeric( $e['timestamp'] ?? null ); } );
+        usort( $timer, function( $a, $b ){ return $a['timestamp'] <=> $b['timestamp']; } );
+        $pauses = [];
+        $stopped = null;
+        foreach( $timer as $e ){
+            $kind = strval( $e['event_type'] ?? '' );
+            if( strncmp( $kind, 'stop', 4 ) === 0 ){
+                $stopped = $stopped ?? $e['timestamp'];
+            }else if( $kind === 'start' && $stopped !== null ){
+                if( $e['timestamp'] > $stopped ){
+                    $pauses[] = [ $stopped, $e['timestamp'] ];
+                }
+                $stopped = null;
+            }
+        }
+        return $pauses;
     }
 
     static function strength( array $sets ) : array {
