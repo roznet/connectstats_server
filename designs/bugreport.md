@@ -17,7 +17,8 @@ This is a self-contained subsystem in `bugreport/` with its own database config 
 | `new.php` | Submission form + processing | Public (from iOS app) |
 | `status.php` | JSON status check (enabled/disabled, min version) | Public (app polls this) |
 | `list.php` | Admin dashboard for browsing/viewing reports | Admin |
-| `export.php` | Download zip or JSON for a report by `id` | Admin |
+| `export.php` | A report by `id`: JSON, `&zip` its zip, `&review=<code>` its reviewed text (409 if the code isn't the text's) | Admin |
+| `review.php` | Library: `ReportReview`, the reviewed text and the hidden characters | No output |
 | `clean.php` | Delete orphaned files (no description/email) | CLI only |
 
 ### Core Class: `BugReport` (bugreport.php)
@@ -33,7 +34,8 @@ Handles the submission side:
 
 Separate class with the same name for the admin view:
 - `run($getargs)` dispatches based on query params (`id`, `errors`, `commonid`, `all`, `needreply`, `nonblank`)
-- `show_one_for_id()` opens the zip, lists files, parses `bugreport.log` with color-coded rendering
+- `show_review()` is a report's page: the whole text and its code (see Review)
+- `show_one_for_id()` with a `file` opens one file of the zip: `bugreport.log` with color-coded rendering
 - `summary_with_errors()` scans all zips for `E ERR` lines and displays them inline
 - `redirect_reply()` marks a report as replied and opens a `mailto:` link
 
@@ -106,14 +108,35 @@ State enum (`ok`, `disabled`, `message`) with a text message. Latest row wins.
 
 `app_minimum_version` and `system_minimum_version` as VARCHAR, plus a text message. Latest row wins.
 
+## Review: what the admin reads is what an agent gets (review.php)
+
+Anyone can send a report, and the app repo's `/bugreport` skill gives it to a coding agent. The safeguard is that the admin
+reads it first, so nothing may be hidden from the admin, or differ in what the agent gets.
+
+- **One text.** `ReportReview::build()` makes one document of the fields, the description and every text file in the zip. A report's
+  page (`list?id=N`) shows it, `export?id=N&review=<code>` sends it: same function, same characters.
+- **The code** is a hash of that text, shown on the page as the command to copy. The form can be sent again after the admin has read a
+  report: the code no longer matches, and the export answers 409.
+- **Hidden characters are written out** (`visible()`): zero width, direction, tag letters, controls, odd spaces, variation selectors, blank
+  letters as `[U+200B]`, broken bytes as `[byte FF]`. Emoji made of several characters are too: readable, not pretty. Long runs of
+  blanks and empty lines become `[300 blanks]`: they push text out of sight.
+- **Lines sent with the report start with `| `**, so a report can't imitate the document's own lines.
+- **Nothing is dropped silently.** Databases, binary files and what is over the size limits are named under "not included", and aren't in
+  the export either. Two files of one name (the page would show one, unzipping keeps the other) are both shown, with a warning.
+- **Log lines that aren't in the app's format are highlighted**, with links to them: the easiest place to hide text in a long log.
+- The rest of the admin pages and the notification email use the same `visible()`.
+
+What it can't do: a sentence inside an ordinary log line of a long log is only as visible as the admin's patience, and the content of databases is
+never reviewed. The skill treats both as data.
+
 ## Log Parsing (list.php)
 
-The admin view parses `bugreport.log` from inside the zip. Each line is matched against:
+The log view (`list?id=N&file=bugreport.log`, linked from the report's page) parses `bugreport.log` from inside the zip. Each line is matched against:
 ```
 YYYY-MM-DD HH:MM:SS.sss pid LEVEL:filename:line:method; message
 ```
 
-Parsed lines get:
+Other lines are shown highlighted, never dropped. Parsed lines get:
 - Color coding: info (black), warn (green), err (red bold), web (blue), start (bold)
 - GitHub source links: `https://github.com/roznet/connectstats/blob/main/ConnectStats/src/<file>#L<line>`
 - Duplicate collapsing: consecutive identical lines become `[REPEATED N]`

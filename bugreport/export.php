@@ -48,7 +48,18 @@ if( isset( $_GET['id'] ) ){
             $stored = (string)( $row['filename'] ?? '' );
             // The stored name must stay inside the bug data directory
             $safe = $stored !== '' && strpos( $stored, '..' ) === false && substr( $stored, 0, 1 ) != '/' && preg_match( '#^[A-Za-z0-9_./-]+$#', $stored );
-            if( isset( $_GET['zip'] ) && ! $safe ){
+            if( isset( $_GET['review'] ) ){
+                // The text the admin read on list.php, and only that one
+                include_once( 'review.php' );
+                $review = ReportReview::build( $row, $safe ? sprintf( '%s/%s', $bug_data_directory, $stored ) : '' );
+                header('Content-Type: text/plain;charset=utf-8');
+                if( is_string( $_GET['review'] ) && hash_equals( $review['code'], $_GET['review'] ) ){
+                    print( $review['text'] );
+                }else{
+                    http_response_code( 409 );
+                    print( "Not the reviewed text: read the report again, its page has the new code\n" );
+                }
+            }else if( isset( $_GET['zip'] ) && ! $safe ){
                 header('HTTP/1.1 404 Resource not found');
             }else if( isset( $_GET['zip'] ) ){
                 $filename = basename( $stored );
