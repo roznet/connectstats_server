@@ -119,13 +119,15 @@ reads it first, so nothing may be hidden from the admin, or differ in what the a
   report: the code no longer matches, and the export answers 409.
 - **Hidden characters are written out** (`visible()`): zero width, direction, tag letters, controls, odd spaces, variation selectors, blank
   letters as `[U+200B]`, broken bytes as `[byte FF]`. Emoji made of several characters are too: readable, not pretty. Long runs of
-  blanks and empty lines become `[300 blanks]`: they push text out of sight.
+  blanks and empty lines become `[300 blanks]`: they push text out of sight. Someone who types `[U+200B]` gets the same text, highlight
+  and count as a real hidden character: a false alarm, never a miss.
 - **The check can't lose text.** If a regular expression fails on a text made for it (PCRE limits), the whole text is written with every non-ASCII
   byte as `[byte FF]`.
 - **Lines sent with the report start with `| `**, so a report can't imitate the document's own lines.
 - **Nothing is dropped silently.** Databases, binary files and what is over the size limits are named under "not included", and aren't in
   the export either. Two files of one name (the page would show one, unzipping keeps the other) are both shown, with a warning.
 - **Log lines that aren't in the app's format are highlighted**, with links to them: the easiest place to hide text in a long log.
+  `show_review()` finds a log's lines by what `build()` writes: a file name ending in `.log`, then `content:`. Change both together.
 - The rest of the admin pages and the notification email use the same `visible()`.
 
 What it can't do: a sentence inside an ordinary log line of a long log is only as visible as the admin's patience, and the content of databases is

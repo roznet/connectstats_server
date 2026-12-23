@@ -380,8 +380,8 @@ class BugReport {
                             }else{
                                 if( $prev_line_count > 1 && $prev_line){
                                     $prev_line['method'] .= sprintf( ' <b>[REPEATED %d]</b>', $prev_line_count );
-                                    $raw = $this->bugreport_line_format($prev_line, $is_compact);
-                                    printf('<tr class="bugreport_line">%s</tr>' . PHP_EOL,  $raw);
+                                    // Not in $raw: it is still needed below, for a line that isn't in the format
+                                    printf('<tr class="bugreport_line">%s</tr>' . PHP_EOL, $this->bugreport_line_format($prev_line, $is_compact));
                                 }
                                 if ($line) {
                                     $raw = $this->bugreport_line_format($line, $is_compact);

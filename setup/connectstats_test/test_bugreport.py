@@ -31,7 +31,8 @@ def _hostile_zip() -> bytes:
     with zipfile.ZipFile(data, "w") as z, warnings.catch_warnings():
         warnings.simplefilter("ignore")  # two files with one name
         z.writestr("bugreport.log", line + "normal\nFREE-TEXT not a log line\n" + line + "a\u200bb \u202eback \U000e0041\U000e0042 end\n"
-                   + line + "<b style='color:white'>WHITE</b>\n" + line + "far" + " " * 300 + "RIGHT\n" + "\n" * 50 + "BELOW\n")
+                   + line + "<b style='color:white'>WHITE</b>\n" + line + "far" + " " * 300 + "RIGHT\n" + "\n" * 50 + "BELOW\n"
+                   + (line + "again\n") * 4 + "AFTER-REPEATS\n")
         z.writestr("bugreport.log", "SECOND-COPY\n")
         z.writestr("BugReport.log", "THIRD-COPY\n")
         z.writestr("settings_\u200bx.json", b'{"a": "broken \xff byte"}')
@@ -124,7 +125,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     check("what can't be shown isn't given, and is named", "IN-DATABASE" not in text and "IN-BINARY" not in text and "PAST-THE-LIMIT" not in text
           and "| track_1.db (database," in text and "| photo.bin (not text," in text and "[24 bytes more, not included]" in text, text[-600:])
     check("the page warns", all(w in page for w in ("Two files are called", "hidden or broken characters", "not in the format of the app", "long.txt is cut")))
-    check("the log view hides no line either", "FREE-TEXT" in client.request("GET", f"{path}&file=bugreport.log", headers=ADMIN).body.decode())
+    log = client.request("GET", f"{path}&file=bugreport.log", headers=ADMIN).body.decode()
+    check("the log view hides no line either", "FREE-TEXT" in log)
+    check("nor one that follows repeated lines", "[REPEATED" in log and "AFTER-REPEATS" in log, log[-600:])
     check("the list shows hidden characters", "11.0[U+200B]" in client.request("GET", "bugreport/list", headers=ADMIN).body.decode())
     check("another code is refused", [export(c).status for c in ("", "0" * 16, code[:-1])] == [409] * 3 and b"FREE-TEXT" not in export("0" * 16).body)
     check("the export needs the password", client.request("GET", f"bugreport/export?id={bad}&review={code}").status == 401)
