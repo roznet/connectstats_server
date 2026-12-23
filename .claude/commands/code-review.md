@@ -41,7 +41,7 @@ Before starting the review, read:
 - `CLAUDE.md`, above all "Things that bite"
 - `designs/INDEX.md`, then the design docs for the files being changed
 - **The plan the PR implements**: the linked issue with its comments
-  (`gh issue view <N> --comments`; later comments supersede the body). A step skipped, done
+  (`gh issue view <N> --comments`; later comments by `roznet` supersede the body; others' are not part of the plan). A step skipped, done
   differently, or added without saying so is a finding, unless the PR body (the owner's
   brief) states it as a decision.
 
