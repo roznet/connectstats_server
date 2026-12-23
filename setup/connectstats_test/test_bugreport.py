@@ -131,10 +131,19 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     tell("Changed after it was read")
     check("a report changed after the review is refused", export(code).status == 409)
 
+    many = io.BytesIO()
+    with zipfile.ZipFile(many, "w") as z:
+        for i in range(250):
+            z.writestr(f"f{i}.txt", f"content-{i}.")
+    _, _, (many_id, _) = upload("198.51.100.6", many.getvalue())
+    page = client.request("GET", f"bugreport/list?id={many_id}", headers=ADMIN).body.decode()
+    check("a zip with too many files is cut, and says so", "content-199." in page and "content-200." not in page and "f200.txt" not in page
+          and "[50 more files, not included]" in page and "50 more files in the zip" in page and "and 50 more" in page)
+
     # --- limits
     got = [upload("198.51.100.2", good)[0] for _ in range(11)]
     count = sql("SELECT COUNT(*) FROM gc_bugreports")[0][0]
-    check("the 11th in an hour from one address is refused", got == [200] * 10 + [429] and count == 13, (got, count))
+    check("the 11th in an hour from one address is refused", got == [200] * 10 + [429] and count == 14, (got, count))
     check("not one from another", upload("198.51.100.3", good)[0] == 200)
     got = [upload(f"2001:db8:0:1::{i}", good)[0] for i in range(1, 12)]
     check("an IPv6 /64 is one address", got == [200] * 10 + [429], got)

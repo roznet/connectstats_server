@@ -73,7 +73,7 @@ class ReportReview {
             $out[] = 'zip sha256: ' . hash_file( 'sha256', $path );
             $names = array();
             $total = 0;
-            for( $i = 0; $i < $zip->numFiles; $i++ ){
+            for( $i = 0; $i < min( $zip->numFiles, self::MAX_ENTRIES ); $i++ ){
                 $info = $zip->statIndex( $i );
                 $name = self::visible_line( $info['name'] ?? '' );
                 $size = intval( $info['size'] ?? 0 );
@@ -86,9 +86,7 @@ class ReportReview {
                     continue;
                 }
                 $why = NULL;
-                if( $i >= self::MAX_ENTRIES ){
-                    $why = 'too many files';
-                }else if( preg_match( '/\.(db|sqlite)$/i', $name ) ){
+                if( preg_match( '/\.(db|sqlite)$/i', $name ) ){
                     $why = 'database';
                 }else if( $total >= self::MAX_TOTAL ){
                     $why = 'too much text';
@@ -116,7 +114,13 @@ class ReportReview {
                     $warnings[] = sprintf( '%s is cut: the rest is neither shown nor given', $name );
                 }
             }
+            $more = $zip->numFiles - self::MAX_ENTRIES;
             $zip->close();
+            if( $more > 0 ){
+                $warnings[] = sprintf( '%d more files in the zip, not shown, not given, and not named here', $more );
+                $out[] = '';
+                $out[] = sprintf( '[%d more files, not included]', $more );
+            }
         }else{
             $out[] = 'no zip file';
         }

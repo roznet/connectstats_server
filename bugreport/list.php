@@ -237,7 +237,7 @@ class BugReport {
                     $info = $zip->statIndex( $i );
                     printf( ' <a href="?id=%d&amp;file=%s">%s</a> [%s]', $row['id'], htmlspecialchars( rawurlencode( $info['name'] ), ENT_QUOTES ), h( $info['name'] ), $this->pretty_file_size( $info['size'] ) );
                 }
-                print '</p>';
+                print $zip->numFiles > ReportReview::MAX_ENTRIES ? sprintf( ' and %d more</p>', $zip->numFiles - ReportReview::MAX_ENTRIES ) : '</p>';
                 $zip->close();
             }
         }
