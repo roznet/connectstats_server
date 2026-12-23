@@ -95,7 +95,7 @@ class SQLiteDatabase:
             CREATE TABLE fitsession (file_id INTEGER PRIMARY KEY, cs_user_id INTEGER, json TEXT);
             CREATE TABLE activity_metrics (
                 file_id INTEGER, session_index INTEGER, cs_user_id INTEGER, start_time INTEGER, device TEXT,
-                hr_source TEXT, sensors TEXT, aerobic_te REAL, anaerobic_te REAL, training_load REAL, hr_zones TEXT,
+                hr_source TEXT, sensors TEXT, aerobic_te REAL, anaerobic_te REAL, training_load REAL, hr_zones TEXT, moving_s REAL,
                 PRIMARY KEY (file_id, session_index)
             );
             CREATE TABLE health_settings (cs_user_id INTEGER PRIMARY KEY, enabled INTEGER);

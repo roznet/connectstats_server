@@ -31,7 +31,7 @@ class Fake:
     def __init__(self, status="ok", **messages):
         self.file, self.asked = FitFile(status, {"session": [{"start_time": START}], **messages} if status == "ok" else {}), []
 
-    def read(self, cs_user_id, file_id):
+    def read(self, cs_user_id, file_id, records=False, location=False):
         self.asked.append((cs_user_id, file_id))
         return self.file
 
@@ -74,6 +74,11 @@ async def test_a_ride_lap_has_power_and_no_pace(store, db):
     assert "avg_pace" not in row
     (row,) = (await get(store, Fake(lap=[{**lap, "sport": "rowing"}]), activity_id(db)))["laps"]
     assert not any("cadence" in k for k in row)  # what it counts isn't known there
+
+
+async def test_a_very_long_list_is_cut_and_says_so(store, db):
+    out = await get(store, Fake(split=[{"split_type": "ascent_split", "start_time": START + i} for i in range(301)]), activity_id(db))
+    assert len(out["splits"]) == 300 and "300 of 301" in out["splits_left_out"] and "laps_left_out" not in out
 
 
 async def test_splits_have_their_vertical_speed(store, db):
@@ -205,6 +210,14 @@ def test_a_failing_reader_is_unavailable_and_logged(service, caplog, reply):
     service.reply = reply
     assert FitReader(service.url, "s3cret").read(7, 501).status == "unavailable"
     assert len(service.seen) == 1 and "fit-reader: failed" in caplog.text and "s3cret" not in caplog.text
+
+
+def test_records_are_asked_for_and_must_come(service):
+    service.reply = (200, json.dumps({"status": "ok", "messages": {}, "records": {"timestamp": [1, 2], "x": 3}}).encode(), {})
+    assert FitReader(service.url, "s3cret").read(7, 501, records=True, location=True) == FitFile("ok", {}, {"timestamp": [1, 2]})
+    assert service.seen == [("/fit?file_id=501&cs_user_id=7&records=1&location=1", "s3cret")]
+    service.reply = (200, b'{"status":"ok","messages":{}}', {})  # a reader from before: not a file without records
+    assert FitReader(service.url, "s3cret").read(7, 501, records=True).status == "unavailable"
 
 
 def test_no_reader_at_all(caplog):

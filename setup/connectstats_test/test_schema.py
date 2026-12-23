@@ -27,7 +27,7 @@ KEY_COLUMNS = {
     "users": ["cs_user_id", "userId"],
     "backfills": ["backfill_id", "cs_user_id", "kind", "seq", "start_ts", "end_ts", "status"],
     "activity_metrics": ["file_id", "session_index", "cs_user_id", "metrics_version", "start_time", "sport",
-                         "hr_source", "training_load", "hr_zones"],
+                         "hr_source", "training_load", "hr_zones", "moving_s"],
     "health_settings": ["cs_user_id", "userId", "enabled", "source", "enabled_ts", "disabled_ts", "disconnected_ts"],
     "health_summaries": ["cs_user_id", "type", "start_ts", "calendar_date", "duration_s", "summary_id", "data", "received_ts"],
     "health_daily": ["cs_user_id", "calendar_date", "ts", "steps", "resting_hr", "sleep_score", "hrv_avg", "bb_high", "bb_wake", "vo2max",

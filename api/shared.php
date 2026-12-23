@@ -561,7 +561,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 17;
+        $schema_version = 18;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -1685,12 +1685,13 @@ class GarminProcess {
      *  Parse FIT data with fitjson (github.com/roznet/FitFileParser, a static binary in the
      *  image at /usr/local/bin/fitjson; config 'fitjson_path' overrides it).
      *  Runs `fitjson activity --no-records -` with the data on stdin, no shell, under a timeout.
+     *  $with_records: also ['records' => ['count' => n, 'columns' => [field => [a value per record]]]], several times the size.
      *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
      *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON), with the exit code.
      */
-    function fit_activity_summary( string $data, int $timeout_seconds = 60 ){
+    function fit_activity_summary( string $data, int $timeout_seconds = 60, bool $with_records = false ){
         $binary = $this->api_config['fitjson_path'] ?? '/usr/local/bin/fitjson';
-        $command = [ 'timeout', strval( $timeout_seconds ), $binary, 'activity', '--no-records', '-' ];
+        $command = [ 'timeout', strval( $timeout_seconds ), $binary, 'activity', ...( $with_records ? [] : [ '--no-records' ] ), '-' ];
         $pipes = [];
         $proc = proc_open( $command, [ 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'] ], $pipes );
         if( ! is_resource( $proc ) ){
@@ -1815,7 +1816,7 @@ class GarminProcess {
             return array( 'status' => 'damaged', 'message' => sprintf( 'damaged, %d bytes missing', $missing ) ) + $rv;
         }
         try {
-            $doc = $this->fit_activity_summary( $data );
+            $doc = $this->fit_activity_summary( $data, 60, true );
         } catch( \Throwable $e ){
             return array( 'status' => 'unreadable', 'message' => $e->getMessage() ) + $rv;
         }

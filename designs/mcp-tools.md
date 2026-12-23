@@ -1,6 +1,6 @@
 # MCP Tools: Health, Session Detail, Comparisons
 
-> Step 1 (daily health, fixes to the first tools) and the first half of step 2 (the FIT reader; laps, splits and sets) are built, streams, interval stats and step 3 are the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
+> Step 1 (daily health, fixes to the first tools) and step 2 (the FIT reader; laps, splits, sets, streams, interval stats, moving time) are built, step 3 is the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
 
 ## Intent
 
@@ -19,8 +19,8 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 | `get_data_overview`, `list_activities`, `get_activity`, `get_training_summary` | `activities:read` | Built |
 | `get_daily_health(start_date, end_date)` | `health:read` | Built |
 | `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Built |
-| `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Step 2 |
-| `get_interval_stats(activity_id, intervals)` | `activities:read` | Step 2 |
+| `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Built |
+| `get_interval_stats(activity_id, intervals)` | `activities:read` | Built |
 | `find_section_efforts(start_latlng, end_latlng, sport, start_date, end_date)` | `activities:read` | Step 3 |
 
 **Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.
@@ -60,10 +60,13 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 - HR zones, maximum and threshold HR are presented as in force for that activity.
 - `sources` replaces the single `source` of a list.
 
-**Moving time** isn't in the files, and Garmin's average speed is distance over *timer* time: pauses are out, standing still isn't. Computed from the records, so it comes with step 2's reader and is stored in `activity_metrics`. One threshold doesn't fit all:
+**Moving time** isn't in the files, and Garmin's average speed is distance over *timer* time: pauses are out, standing still isn't. Computed from the records and stored in `activity_metrics.moving_s` (`ActivityMetrics::moving_time()`, version 2, issue #65), shown as `moving_time_s`. One threshold doesn't fit all:
 - Running: timer time.
 - Cycling: 0.5 m/s was within 1 to 4% of Strava on two rides.
-- Hiking and ski touring: vertical movement must count too. At 1 m/s, a steady climb of 100 min counts as 14 min.
+- Hiking and ski touring: vertical movement must count too. At 1 m/s, a steady climb of 100 min counts as 14 min. So: 0.3 m/s, or 3 m up or down in a minute. Also walking, mountaineering, snowshoeing and cross-country skiing. **These two limits are chosen, not checked against real tours yet.**
+- Other sports have no rule and no value: on a downhill ski day, lifts would count as moving.
+- Import parses the records for it, for every user: about 2.5 times the parsing (p50 34 ms instead of 14 ms, "Droplet benchmark" in [health-mcp](health-mcp.md)), and 50 MB of PHP memory for a 12-hour file. The other values stay the same, checked on 9 files.
+- **Activities from before have none until they are parsed again**: `reprocess_activity_metrics.php --user=N --execute`. A user who connects for the first time gets it with the conversion of their history; one whose history is done doesn't. The tools leave it out and tell Claude not to take the duration instead.
 
 ## Step 2: inside a session
 
@@ -83,7 +86,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 - **Asks who is calling**: `app`, `worker` and Caddy share the default network with it, so it answers only requests with a secret that it shares with `mcp`.
 - It checks that the file belongs to `cs_user_id`, which the MCP service takes from the token, never from a tool's parameter. This guards against mistakes, not against an MCP service that was taken over: that one could name any user, as its MySQL user can already read every user's activities.
 - Read only, with its own MySQL user: SELECT on the columns of `fitfiles` and `assets` that it needs (`fitfiles.cs_user_id` says whose file it is, so it doesn't need `activities`). MySQL's init scripts run only on an empty data folder, so on production this user is created by hand, like the MCP ones (`create_db_user.sh`), before the reader starts.
-- Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, without records until streams need them. Limits: 10 s for S3, 10 s for `fitjson`, 10 MB for the answer, 4 requests at once, memory and CPU of the container.
+- Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, with records only for `records=1`. Limits: 10 s for S3, 10 s for `fitjson`, 10 MB for the answer, 4 requests at once, memory and CPU of the container.
 - Measured before: S3 read about 80 ms, full `fitjson` p50 34 ms, p99 about 1 s.
 - Stopped or failing: the tools say detail isn't available right now, never that the activity has none.
 
@@ -94,10 +97,10 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 | Its client in the MCP service | `mcp_server/connectstats_mcp/fit_reader.py` |
 | Service, network, MySQL user | `docker-compose.mcp.yml`, `docker-compose.mcp-public.yml`, `mcp_server/create_db_user.sh` |
 
-- **It passes on only the `session`, `lap`, `split` and `set` messages.** The rest of a file includes the user's profile (weight, age), which nothing asked for.
+- **It passes on only the `session`, `lap`, `split` and `set` messages**, and for streams a fixed list of columns and the timer's events. Positions need `location=1`. The rest of a file includes the user's profile (weight, age), which nothing asked for.
 - **What it found is a `status` in a 200 answer** (`ok`, `not_found`, `no_fit_file`, `damaged`, `unreadable`, `no_session`); 403, 400 and 503 are for a request it refuses or can't serve. So a broken storage or database can never read like a file without laps.
 - Another user's file is `not_found`, like one that doesn't exist.
-- It runs on the image of `app` and mounts the same `config.php`, for the storage's keys. That file also holds the app's MySQL password: the reader doesn't use it, but whoever took the reader over could read it. Accepted because the reader isn't public, refuses any request without the secret before it reads anything else (the containers on the default network can reach it, but don't have it), and takes two numbers. A config with only the storage's keys would be tighter: to consider in the second half of #65.
+- It runs on the image of `app` and mounts the same `config.php`, for the storage's keys. That file also holds the app's MySQL password: the reader doesn't use it, but whoever took the reader over could read it. Accepted because the reader isn't public, refuses any request without the secret before it reads anything else (the containers on the default network can reach it, but don't have it), and takes two numbers. A config with only the storage's keys would be tighter: not done, as it needs a second file on the server to keep up to date.
 
 ### `get_activity(include=...)` (built, issue #65)
 
@@ -116,6 +119,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 - **Multisport**: a leg gets what starts during its own session (5 s), the parent everything, with the sport of each lap. No session at that time: null, with the reason.
 - Cadence on foot is doubled, as FIT counts strides. `avg_cadence` is given on foot and on a bike only, where we know its meaning.
 - Speed is over timer time, like Garmin's.
+- At most 300 of each, and the answer says how many there are: a ski tour can have 900 climb splits.
 
 **Not verified yet, needs real files**
 - Weights: the unit and scale `fitjson` gives, on a set with a known weight.
@@ -123,12 +127,27 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 - Sets edited later in Garmin Connect: the stored file is the original, so we expect the edit to be missing. The answer says so.
 - Steps per minute of walks and hikes: assumed to be strides in the file, as for runs.
 
-### `get_streams` and `get_interval_stats`
+### `get_streams` and `get_interval_stats` (built, issue #65)
+
+`mcp_server/connectstats_mcp/streams.py`.
 
 - Columnar arrays with the real time offsets. Coordinates only when asked for. A point limit, and a `truncated` flag.
 - **Averages are weighted by time.** Runs are recorded every second; rides, hikes and tours every 1 to 6 s, more densely when something changes. The plain mean of the points was 3 to 4 bpm off the watch's own average on a ski tour.
 - Gaps: a pause (timer events) isn't filled or averaged over.
 - Intervals by time or distance, always from full resolution: average and maximum HR, pace, power, ascent, vertical m/h, HR drift between halves.
+
+**Choices**
+- **A record stands for the time since the one before**, pauses left out, 30 s at most: a value says nothing about a longer hole in the recording. An interval where HR covers less than 90% of the time says how many seconds it covers.
+- A point of a stream is at the real time of its last record. Distance, altitude and position are those of that moment, the rest averages since the point before.
+- 1000 points at most, then `truncated` and `next_start_s`. At the default 10 s that is almost 3 hours.
+- Speed of an interval is distance over timer time, as for a lap. Its ends fall between two records in proportion.
+- **Ascent** counts a change of direction from 3 m. Of 1 to 5 m, that came closest to the watches' own totals on eight sample files: 344 (watch 344), 481 (470), 231 (238), 27 (25), 28 (28), 28 (27), 24 (25). One older file was far off at any value (326, watch 254).
+- Recomputed laps of those files are within 1 bpm (maximum HR: 2) and 7 m of the watch's own, over 102 laps.
+- A multisport parent has no pace or cadence: they differ per leg. Ask for the leg.
+- Power is the watch's own field. A Stryd's, which is a developer field, isn't read.
+- No cache of the parsed file: each call parses it again.
+
+**Not verified yet**: a file recorded at irregular intervals (only invented ones in the tests), and streams against Strava.
 
 ## Step 3: sections
 
@@ -151,7 +170,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 The first and the third need real data on the server: to check there after the deploy and `health.php N --rebuild`.
 
 - Every night equal to the Garmin CSV export, on the values in "Health values" above. Not the HRV average, which is our own calculation.
-- Laps and streams equal to Strava for one run: time, distance and HR. Laps can be checked once the reader is deployed.
+- Laps and streams equal to Strava for one run: time, distance and HR. Both can be checked once the reader is deployed.
 - A long flight west: one row per date, no night missing or twice.
 - An activity-only connection still works after `health:read` exists, and gets no health.
 

@@ -3,7 +3,7 @@
  *  The only route of the `fit-reader` service: a stored FIT file as JSON, for the MCP service
  *  (api/lib/FitReader.php, designs/mcp-tools.md, "Reading FIT files").
  *
- *      GET /fit?file_id=N&cs_user_id=N      header X-Fit-Reader-Secret
+ *      GET /fit?file_id=N&cs_user_id=N[&records=1[&location=1]]      header X-Fit-Reader-Secret
  *
  *  Here and not in api/, so that `app` never serves it: its vhost refuses docker/, and it has
  *  neither the secret nor the password this needs.
@@ -41,7 +41,7 @@ try {
     include( 'config.php' );
     $api_config['db_username'] = getenv( 'CS_FIT_READER_DB_USER' );
     $api_config['db_password'] = getenv( 'CS_FIT_READER_DB_PASSWORD' );
-    $rv = ( new FitReader( $api_config ) )->read( $file_id, $cs_user_id );
+    $rv = ( new FitReader( $api_config ) )->read( $file_id, $cs_user_id, ( $_GET['records'] ?? '' ) === '1', ( $_GET['location'] ?? '' ) === '1' );
 } catch( \Throwable $e ){
     error_log( sprintf( 'fit-reader: file %d: %s', $file_id, $e->getMessage() ) );
     answer( 503, array( 'status' => 'unavailable' ) );

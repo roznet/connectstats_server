@@ -137,5 +137,30 @@ check( 'multisport names', $rows[0]['sport_name'] === 'Swim' && $rows[1]['sport_
 check( 'multisport splits by time', $rows[0]['climb_split_m'] === null && $rows[1]['climb_split_m'] == 50, json_encode( $rows[1]['climb_split_m'] ) );
 check( 'multisport zones by index', json_decode( $rows[1]['hr_zones'], true )['seconds'] == [ 99, 99 ] );
 
+// Moving time. Records every 1 to 6 s, as a watch writes them when it chooses
+function moving( array $session, array $columns, array $events = [] ){
+    $rows = ActivityMetrics::from_fit( [ 'messages' => [ 'session' => [ $session + [ 'start_time' => 1000, 'total_timer_time' => 100000 ] ], 'event' => $events ],
+                                         'records' => [ 'columns' => $columns ] ] );
+    return $rows[0]['moving_s'];
+}
+$timer = function( int $at, string $type ){ return [ 'event' => 'timer', 'event_type' => $type, 'timestamp' => $at ]; };
+$bike = [ 'sport' => 'cycling' ];
+$columns = [ 'timestamp' => [ 1000, 1001, 1005, 1011, 1012 ], 'speed' => [ 0, 5, 0.4, 0.5, null ], 'distance' => [ 0, 5, 7, 10, 14 ] ];
+check( 'cycling: the time of the records that move', moving( $bike, $columns ) == 1 + 6 + 1, json_encode( moving( $bike, $columns ) ) );
+check( 'running: the timer', moving( [ 'sport' => 'running', 'total_timer_time' => 600.5 ], $columns ) == 600.5 );
+check( 'no rule for the sport, no record: NULL', moving( [ 'sport' => 'swimming' ], $columns ) === null && moving( $bike, [] ) === null );
+check( 'no speed nor distance: NULL', moving( $bike, [ 'timestamp' => [ 1000, 1001 ], 'speed' => [ null, null ] ] ) === null );
+$columns = [ 'timestamp' => [ 1000, 1010, 1100, 1110 ], 'speed' => [ 5, 5, 5, 5 ], 'distance' => [ 0, 50, 90, 140 ] ];
+check( 'a pause is not moving', moving( $bike, $columns, [ $timer( 1000, 'start' ), $timer( 1015, 'stop_all' ), $timer( 1095, 'start' ), $timer( 1110, 'stop_all' ) ] ) == 30,
+       json_encode( moving( $bike, $columns, [ $timer( 1015, 'stop_all' ), $timer( 1095, 'start' ) ] ) ) );
+check( 'a hole in the recording: distance over time', moving( $bike, $columns ) == 20 );
+$minutes = range( 0, 1200, 5 );
+$climb = [ 'timestamp' => array_map( function( $t ){ return 1000 + $t; }, $minutes ), 'enhanced_speed' => array_fill( 0, count( $minutes ), 0.1 ),
+           'enhanced_altitude' => array_map( function( $t ){ return 1500 + min( $t, 600 ) * 0.1; }, $minutes ) ];
+$tour = [ 'sport' => 'alpine_skiing', 'sub_sport' => 'backcountry' ];
+check( 'ski touring: a steep climb is moving, the rest after it is not', abs( moving( $tour, $climb ) - 600 ) <= 30, json_encode( moving( $tour, $climb ) ) );
+check( 'on a bike it would not be', moving( $bike, $climb ) == 0 );
+check( 'downhill skiing: lifts, so no rule', moving( [ 'sport' => 'alpine_skiing' ], $climb ) === null );
+
 printf( "%d checks, %d failures\n", $checks, $failures );
 exit( $failures > 0 ? 1 : 0 );

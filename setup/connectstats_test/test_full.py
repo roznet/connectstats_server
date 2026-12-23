@@ -221,7 +221,7 @@ def _test_fit_extract(client: ConnectStatsClient, config: Config, suite: TestSui
 
 METRICS_COLUMNS = ("cs_user_id", "metrics_version", "start_time", "sport", "sub_sport", "sport_name", "device",
                    "hr_source", "sensors", "duration_s", "distance_m", "ascent_m", "avg_hr", "aerobic_te",
-                   "anaerobic_te", "training_load", "hr_zones", "power_zones", "climb_split_m", "best_efforts")
+                   "anaerobic_te", "training_load", "hr_zones", "power_zones", "climb_split_m", "best_efforts", "moving_s")
 
 
 def _metrics_rows(config: Config, file_id: int) -> list[dict]:
@@ -257,10 +257,10 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     row = rows[0]
 
     # Known values of gearstest.fit
-    expected = {"metrics_version": 1, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
+    expected = {"metrics_version": 2, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
                 "sport_name": "GRAVEL", "device": "edge_530", "hr_source": "strap", "avg_hr": 143, "ascent_m": 238,
-                "aerobic_te": 2.8, "anaerobic_te": 0.3, "training_load": 58.7}
-    got = {k: (float(row[k]) if k in ("ascent_m", "aerobic_te", "anaerobic_te", "training_load") and row[k] is not None else row[k])
+                "aerobic_te": 2.8, "anaerobic_te": 0.3, "training_load": 58.7, "moving_s": 3272.0}
+    got = {k: (float(row[k]) if k in ("ascent_m", "aerobic_te", "anaerobic_te", "training_load", "moving_s") and row[k] is not None else row[k])
            for k in expected}
     suite.start_test("activity_metrics: sport, device, strap, training effect and load")
     suite.check(got == expected, "activity_metrics: sport, device, strap, training effect and load", f"got {got}")
