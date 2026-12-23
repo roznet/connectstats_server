@@ -97,7 +97,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 - **It passes on only the `session`, `lap`, `split` and `set` messages.** The rest of a file includes the user's profile (weight, age), which nothing asked for.
 - **What it found is a `status` in a 200 answer** (`ok`, `not_found`, `no_fit_file`, `damaged`, `unreadable`, `no_session`); 403, 400 and 503 are for a request it refuses or can't serve. So a broken storage or database can never read like a file without laps.
 - Another user's file is `not_found`, like one that doesn't exist.
-- It runs on the image of `app` and mounts the same `config.php`, for the storage's keys. That file also holds the app's MySQL password: the reader doesn't use it, but whoever took the reader over could read it. Accepted because the reader is reachable only from `mcp` and by the secret, and takes two numbers.
+- It runs on the image of `app` and mounts the same `config.php`, for the storage's keys. That file also holds the app's MySQL password: the reader doesn't use it, but whoever took the reader over could read it. Accepted because the reader isn't public, refuses any request without the secret before it reads anything else (the containers on the default network can reach it, but don't have it), and takes two numbers. A config with only the storage's keys would be tighter: to consider in the second half of #65.
 
 ### `get_activity(include=...)` (built, issue #65)
 

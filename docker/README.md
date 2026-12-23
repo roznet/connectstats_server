@@ -68,7 +68,7 @@ If `up -d` reports that it is recreating `db` when you didn't mean to change it,
 
 ## The public MCP service
 
-`docker-compose.mcp.yml` defines the service ([mcp_server](../mcp_server/README.md)), `docker-compose.mcp-public.yml` puts it on the internet: its own host in Caddy (`docker/caddy/mcp.caddy`), three networks of its own, a log kept 90 days. `fit-reader` (`docker/fit-reader/`) comes with it: it reads the stored FIT files for `mcp`, on the image of `app`, reachable from no other host. It needs `CS_FIT_READER_SECRET` and `CS_FIT_READER_DB_PASSWORD` in `.env`; without it running, `mcp` works and says that laps, splits and sets aren't available. Without the second file nothing is public. Why it's built this way: `designs/mcp-auth.md`, "Public service".
+`docker-compose.mcp.yml` defines the service ([mcp_server](../mcp_server/README.md)), `docker-compose.mcp-public.yml` puts it on the internet: its own host in Caddy (`docker/caddy/mcp.caddy`), three networks of its own, a log kept 90 days. `fit-reader` (`docker/fit-reader/`) comes with it: it reads the stored FIT files for `mcp`, on the image of `app`. It has no published port and no route in Caddy; the containers on the default network can reach it, but it refuses any request without the secret. It needs `CS_FIT_READER_SECRET` and `CS_FIT_READER_DB_PASSWORD` in `.env`; without it running, `mcp` works and says that laps, splits and sets aren't available. Without the second file nothing is public. Why it's built this way: `designs/mcp-auth.md`, "Public service".
 
 **Going live.** It changes the networks of `db` and `caddy`, so both are recreated: a planned step at a quiet time, with nothing else to deploy. MySQL is away for about 30 s (Garmin retries), Caddy for a few seconds.
 
@@ -90,7 +90,7 @@ If `up -d` reports that it is recreating `db` when you didn't mean to change it,
    docker compose exec worker connectstats-check-status
    ```
 
-**Off switch**: `docker compose stop mcp`. Clients get a 503 and keep their tokens; the app isn't touched. It stays off after a reboot and after a deploy (the deploy only starts `mcp` where it was running). `up -d --no-deps mcp` turns it on again. `fit-reader` can stay on: nothing else can use it. The status check reports it as long as it's off: to stop that, take the file out of `COMPOSE_FILE` at the next planned restart.
+**Off switch**: `docker compose stop mcp`. Clients get a 503 and keep their tokens; the app isn't touched. It stays off after a reboot and after a deploy (the deploy only starts `mcp` where it was running). `up -d --no-deps mcp` turns it on again. `fit-reader` can stay on: only `mcp` has the secret it asks for. The status check reports it as long as it's off: to stop that, take the file out of `COMPOSE_FILE` at the next planned restart.
 
 **End every connection**: `docker compose exec -w /var/www/html/prod/api/connectstats worker php mcp_pair.php --revoke-all`. It works with the service on or off. Everyone has to pair again.
 
