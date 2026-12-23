@@ -8,6 +8,8 @@ services:
     logging: !override {driver: json-file}
   mcp:
     logging: !override {driver: json-file}
+  fit-reader:
+    logging: !override {driver: json-file}
   caddy:
     logging: !override {driver: json-file}
     ports: !reset []

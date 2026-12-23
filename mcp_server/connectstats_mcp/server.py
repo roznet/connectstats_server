@@ -22,6 +22,8 @@ from .audit import FAILURE, REFUSED, answered
 from .auth import ACTIVITIES, HEALTH, SCOPES
 from .data import (ACTIVITY_SOURCES, FIT_SESSION_UNITS, ActivityStore, NotFound, activity_brief, clean_text,
                    fit_session_view, location_view, public_summary, sources_of)
+from .detail import DETAIL, DETAIL_SOURCES, detail_view
+from .fit_reader import FitFile, NoReader, Reader
 from .health import DEFAULT_DAYS, MAX_DAYS, HealthStore
 from .limits import Busy, Parallel, RateLimiter
 from .stats import matches_sport, training_summary
@@ -38,7 +40,10 @@ Read only. Every answer is the signed-in user's data only.
   effect and load, power, TSS, running dynamics, and `hr_zones`, the time in each HR zone. How many activities have it
   varies by account and period: `get_data_overview` gives the count and the first date.
 - The FIT session is in FIT units (m, m/s: see fit_session_units), the summaries in km and km/h.
-  Laps, splits and streams (the track) are not available yet.
+- `get_activity` with `include` also reads the FIT file itself: `laps`, `splits` (the watch's own segments,
+  such as the climbs and descents of a ski tour) and strength `sets`. An empty list means the file has none.
+  null with `detail_missing` means they couldn't be read: say so, never that there were none.
+  Streams (the track, second by second) are not available yet.
 - `get_activity` leaves out Garmin's raw summary and where the activity took place: ask for them
   with `include` only when the question needs them.
 - `hr_source`: `strap` or `wrist` (less reliable in intervals and strength), `unknown` when the
@@ -194,10 +199,10 @@ class ToolAccess:
 
 
 def build_server(store: ActivityStore, current_user: Callable[[], int] | None = None, health: HealthStore | None = None,
-                 **server_kwargs: Any) -> MCPServer:
+                 fit_reader: Reader | None = None, **server_kwargs: Any) -> MCPServer:
     """`current_user`: one fixed user with every scope (stdio). By default, whoever the token says."""
-    health = health or HealthStore(store.db)
-    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.3.0", **server_kwargs)
+    health, fit_reader = health or HealthStore(store.db), fit_reader or NoReader()
+    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.4.0", **server_kwargs)
     access = ToolAccess(mcp, caller_from_token if current_user is None
                         else lambda: Caller(current_user(), frozenset(SCOPES)), health.enabled)
 
@@ -248,12 +253,13 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
     @access.tool(ACTIVITIES)
     def get_activity(
         user: int, activity_id: int,
-        include: Annotated[list[Literal["raw", "location"]], Field(
-            description="More to return: `raw`, Garmin's summary as received; `location`, where it started and ended")] = [],
+        include: Annotated[list[Literal["laps", "splits", "sets", "raw", "location"]], Field(
+            description="More to return: `laps`; `splits`, the watch's own segments (climbs, descents, intervals); `sets`, strength exercises "
+                        "with reps, weight and rest; `raw`, Garmin's summary as received; `location`, where it started and ended")] = [],
     ) -> dict[str, Any]:
         """One activity in detail: its summary, the FIT session (training effect and load, power,
         TSS, running dynamics...) and time in HR zones when available, and the legs of a
-        multisport activity."""
+        multisport activity. Laps, splits and strength sets when asked for with `include`."""
         try:
             a = store.activity(user, activity_id)
         except NotFound as e:
@@ -279,7 +285,12 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
             fit_ids = store.fit_session_file_ids(user, [leg.file_id for leg in legs])
             metrics = store.metrics(user, [leg.file_id for leg in legs])
             out["legs"] = [activity_brief(leg, leg.file_id in fit_ids, metrics.get(leg.file_id or 0)) for leg in legs]
-        out["sources"] = sources_of([out["activity"], *out.get("legs", [])], ACTIVITY_SOURCES)
+        wanted = [name for name in DETAIL if name in include]
+        if wanted:
+            file = fit_reader.read(user, a.file_id) if a.file_id is not None else FitFile("no_file")
+            out |= detail_view(a, file, wanted)
+        rows = [row for name in wanted for row in out[name] or []]
+        out["sources"] = sources_of([out["activity"], *out.get("legs", []), *rows], ACTIVITY_SOURCES | DETAIL_SOURCES)
         return out
 
     @access.tool(ACTIVITIES)

@@ -146,21 +146,22 @@ Destructive — resets the database, then:
 9f. **Bug report uploads** (`test_bugreport.py`): what is kept, the form's token, one notification per report, the limit per address (`X-Forwarded-For`, believed from the Docker network), the day's and total space (sizes written in the table). Not covered: the free disk floor, the email itself
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
-### `mcp`: MCP Sign-in, Both Real Sides (61 tests)
+### `mcp`: MCP Sign-in, Both Real Sides (80 tests)
 
-`python3 scripts/ops/stack.py test mcp` creates the service's two MySQL users, starts the service, runs `test.py mcp` and then checks that the service's log holds no token, code or sign-in address. CI runs it after `full`. `setup/connectstats_test/test_mcp.py` drives `mcp_pair.php` and a browser's requests against the service, on MySQL:
+`python3 scripts/ops/stack.py test mcp` creates the MySQL users of the service and of the FIT reader, starts both, runs `test.py mcp` and then checks that the service's log holds no token, code or sign-in address. CI runs it after `full`. `setup/connectstats_test/test_mcp.py` drives `mcp_pair.php` and a browser's requests against the service, on MySQL:
 - the whole path, from the code to a tool's answer, and another user's activity answered like one that doesn't exist;
 - the same from the app's own endpoints, with the queue converting the history behind them: `history_notice` in the tools' answers, then gone; `mcp_logout` ends it;
 - **requests really in parallel** (8 at once, three rounds): a pairing code, the browser's answer, an authorization code and a refresh token are each won once; ending access while the browser comes back, both held at the same row, leaves nothing open;
 - every sign-out ends access at the next call and leaves the other user's: logout, deregistration, dormant users, inactive users, also with no data left; 503 and nothing changed when ending it fails;
 - expiry, reuse, and the pause after 90 days, which the app's next `search` ends and an MCP call doesn't;
+- laps, splits and sets through the real `fit-reader`, from the sample FIT file on disk: another user's file, a damaged one, a missing one, a wrong secret;
 - what each MySQL user is refused; no secret in `/var/www/log`, the `error_*` tables or `usage`.
 
 It writes only its own users (990301-990304), but runs `cleanup_inactive_users.php` and `deregister_dormant_users.php` on the whole database, so it refuses to run without the `dev` table. Each of its browsers has its own address through `X-Forwarded-For`, which the local stack trusts (`CS_MCP_TRUSTED_PROXIES` in `.env.sample`).
 
 ### `mcp-public`: the MCP Service as on a Server
 
-`python3 scripts/ops/stack.py test mcp-public` (`scripts/ops/test_mcp_public.py`) adds `docker-compose.mcp-public.yml` and Caddy to this worktree's running stack, as going live does, then puts it back. It checks what the service's container can open a connection to, the paths and sizes Caddy lets through, that a claimed `X-Forwarded-For` isn't believed, that no sign-in query is in any log (Caddy's errors included), the status check with and without an alert, the off switch, and a whole sign-in over HTTPS up to a tool's answer. Not covered: Let's Encrypt, the server's firewall. CI runs it after `mcp`.
+`python3 scripts/ops/stack.py test mcp-public` (`scripts/ops/test_mcp_public.py`) adds `docker-compose.mcp-public.yml` and Caddy to this worktree's running stack, as going live does, then puts it back. It checks what the service's container can open a connection to, that the FIT reader answers it and nobody without the secret, the paths and sizes Caddy lets through, that a claimed `X-Forwarded-For` isn't believed, that no sign-in query is in any log (Caddy's errors included), the status check with and without an alert, the off switch, and a whole sign-in over HTTPS up to a tool's answer. Not covered: Let's Encrypt, the server's firewall. CI runs it after `mcp`.
 
 ## MCP service tests
 

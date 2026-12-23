@@ -1,6 +1,6 @@
 # MCP Tools: Health, Session Detail, Comparisons
 
-> Step 1 (daily health, fixes to the first tools) is built, steps 2 and 3 are the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
+> Step 1 (daily health, fixes to the first tools) and the first half of step 2 (the FIT reader; laps, splits and sets) are built, streams, interval stats and step 3 are the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
 
 ## Intent
 
@@ -18,7 +18,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 |---|---|---|
 | `get_data_overview`, `list_activities`, `get_activity`, `get_training_summary` | `activities:read` | Built |
 | `get_daily_health(start_date, end_date)` | `health:read` | Built |
-| `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | `raw` and `location` built, the rest in step 2 |
+| `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Built |
 | `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Step 2 |
 | `get_interval_stats(activity_id, intervals)` | `activities:read` | Step 2 |
 | `find_section_efforts(start_latlng, end_latlng, sport, start_date, end_date)` | `activities:read` | Step 3 |
@@ -67,7 +67,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 
 ## Step 2: inside a session
 
-### Reading FIT files: an internal reader
+### Reading FIT files: an internal reader (built, issue #65)
 
 **Decided 2026-12-22: read the FIT files on demand, don't copy streams into the database.** The files are the source, and a better `fitjson` applies at once to the whole history.
 
@@ -75,23 +75,53 @@ The MCP service is on the internet, and reaches only MySQL and Caddy ([mcp-auth]
 
 ```
 mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file, where), S3 cache, S3
-      GET file_id + cs_user_id        runs fitjson, answers the JSON
+      GET file_id + cs_user_id        runs fitjson, answers part of the JSON
 ```
 
 - `fit-reader`: a small service from the app image that serves one route and nothing else. On `mcp-fit` with `mcp`, and on the default network. A new network between these two doesn't recreate `db`.
 - **Not public**: no published port, no route in Caddy, and `mcp-fit` is `internal` like the other MCP networks.
 - **Asks who is calling**: `app`, `worker` and Caddy share the default network with it, so it answers only requests with a secret that it shares with `mcp`.
 - It checks that the file belongs to `cs_user_id`, which the MCP service takes from the token, never from a tool's parameter. This guards against mistakes, not against an MCP service that was taken over: that one could name any user, as its MySQL user can already read every user's activities.
-- Read only, with its own MySQL user: SELECT on the columns of `fitfiles`, `activities` and `assets` that it needs. MySQL's init scripts run only on an empty data folder, so on production this user is created by hand, like the MCP ones (`create_db_user.sh`), before the reader starts.
-- Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, with records. Limits on time, answer size and parallel parses: it shares the machine with the app.
+- Read only, with its own MySQL user: SELECT on the columns of `fitfiles` and `assets` that it needs (`fitfiles.cs_user_id` says whose file it is, so it doesn't need `activities`). MySQL's init scripts run only on an empty data folder, so on production this user is created by hand, like the MCP ones (`create_db_user.sh`), before the reader starts.
+- Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, without records until streams need them. Limits: 10 s for S3, 10 s for `fitjson`, 10 MB for the answer, 4 requests at once, memory and CPU of the container.
 - Measured before: S3 read about 80 ms, full `fitjson` p50 34 ms, p99 about 1 s.
 - Stopped or failing: the tools say detail isn't available right now, never that the activity has none.
 
-### `get_activity(include=...)`
+| Part | Where |
+|---|---|
+| The route, its Apache configuration | `docker/fit-reader/` |
+| Finds, checks and parses the file | `api/lib/FitReader.php` |
+| Its client in the MCP service | `mcp_server/connectstats_mcp/fit_reader.py` |
+| Service, network, MySQL user | `docker-compose.mcp.yml`, `docker-compose.mcp-public.yml`, `mcp_server/create_db_user.sh` |
+
+- **It passes on only the `session`, `lap`, `split` and `set` messages.** The rest of a file includes the user's profile (weight, age), which nothing asked for.
+- **What it found is a `status` in a 200 answer** (`ok`, `not_found`, `no_fit_file`, `damaged`, `unreadable`, `no_session`); 403, 400 and 503 are for a request it refuses or can't serve. So a broken storage or database can never read like a file without laps.
+- Another user's file is `not_found`, like one that doesn't exist.
+- It runs on the image of `app` and mounts the same `config.php`, for the storage's keys. That file also holds the app's MySQL password: the reader doesn't use it, but whoever took the reader over could read it. Accepted because the reader is reachable only from `mcp` and by the secret, and takes two numbers.
+
+### `get_activity(include=...)` (built, issue #65)
+
+`mcp_server/connectstats_mcp/detail.py`.
 
 - **laps**: start offset, timer and elapsed time, distance, pace or speed, average and maximum HR, power, cadence, ascent, descent, trigger. FIT's `distance` trigger is an auto lap.
 - **splits**: the watch's own segments, such as climb, transition and descent of a ski tour, with vertical speed.
 - **sets**: exercise, reps, weight, duration, rest. FIT gives a category and a number per exercise: add Garmin's name table from the FIT profile, and show `category (number)` for one it doesn't have. Weight 0 on a band exercise means no weight was entered: NULL.
+
+**Choices**
+- **Three answers that must not be confused**: a list, an empty list (the file has none), and null with `detail_missing`, which says why the file couldn't be read. Many files from 2018 and 2019 are damaged ([storage](storage.md)): the answer says that this tells nothing about whether the activity had laps.
+- **Exercise names** are a table generated from the FIT profile (`mcp_server/make_exercise_names.py`, run again on a new profile). In a set-up workout, category and number give the exact exercise.
+- **In a free session the watch can hesitate**: several categories, `unknown` among them, or fewer numbers than categories. Then `exercise` is null and `exercise_candidates` lists them. We never pick one.
+- **HR of a set comes from the split message around it**, matched by start time, not by position: one split can cover two sets. Then `hr_covers_sets` says so.
+- Rest is on the set before it (`rest_after_s`).
+- **Multisport**: a leg gets what starts during its own session (5 s), the parent everything, with the sport of each lap. No session at that time: null, with the reason.
+- Cadence on foot is doubled, as FIT counts strides. `avg_cadence` is given on foot and on a bike only, where we know its meaning.
+- Speed is over timer time, like Garmin's.
+
+**Not verified yet, needs real files**
+- Weights: the unit and scale `fitjson` gives, on a set with a known weight.
+- An exercise corrected on the watch after the set: whether the file has the correction.
+- Sets edited later in Garmin Connect: the stored file is the original, so we expect the edit to be missing. The answer says so.
+- Steps per minute of walks and hikes: assumed to be strides in the file, as for runs.
 
 ### `get_streams` and `get_interval_stats`
 
@@ -121,7 +151,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 The first and the third need real data on the server: to check there after the deploy and `health.php N --rebuild`.
 
 - Every night equal to the Garmin CSV export, on the values in "Health values" above. Not the HRV average, which is our own calculation.
-- Laps and streams equal to Strava for one run: time, distance and HR.
+- Laps and streams equal to Strava for one run: time, distance and HR. Laps can be checked once the reader is deployed.
 - A long flight west: one row per date, no night missing or twice.
 - An activity-only connection still works after `health:read` exists, and gets no health.
 

@@ -390,6 +390,14 @@ def mcp_plan(state: str, changed: list[str]) -> tuple[str, str, str]:
     return OK, "running", "build and switch it too" + ("" if mcp_image_changed(changed) else ", nothing changes in it")
 
 
+def fit_reader_settings(found: str) -> tuple[str, str, str]:
+    """Which of the reader's settings the server's .env has (names only)."""
+    missing = {"CS_FIT_READER_SECRET", "CS_FIT_READER_DB_PASSWORD"} - set(found.split())
+    if missing:
+        return WARN, f"{', '.join(sorted(missing))} not set", "set them in .env first, or `fit-reader` can't start: no laps, splits or sets"
+    return OK, "its settings are there", "switch it with `mcp`: it runs the image of `app`"
+
+
 # --- preflight ----------------------------------------------------------------------------
 
 PREFLIGHT = r"""
@@ -399,6 +407,7 @@ echo @@disk; df -P / | tail -1
 echo @@app; docker compose exec -T app ps -eo pid,ppid,etimes,args </dev/null
 echo @@worker; docker compose exec -T worker ps -eo pid,ppid,etimes,args </dev/null
 echo @@mcp; docker compose ps -a mcp --format "{{.State}}" </dev/null 2>/dev/null
+echo @@fitreader; for k in CS_FIT_READER_SECRET CS_FIT_READER_DB_PASSWORD; do grep -q "^$k=." .env && echo "$k"; done
 echo @@config; docker compose exec -T app php <<'PHP'
 <?php
 include('config.php');
@@ -463,6 +472,8 @@ def cmd_preflight(a) -> Report:
         elif p.startswith("docker/caddy/"):
             rep.add("caddy", WARN, p, "caddy keeps the old file until it is recreated: a step of its own")
     rep.add("MCP service", *mcp_plan(s["mcp"], changed))
+    if s["mcp"]:
+        rep.add("FIT reader", *fit_reader_settings(s["fitreader"]))
     if s["mcp"] and "mcp_server/create_db_user.sh" in changed:
         rep.add("MCP database users", WARN, "create_db_user.sh changed",
                 "run it after app is up (it creates the tables) and right before the new mcp starts")
@@ -642,12 +653,17 @@ def cmd_verify(a) -> Report:
             must = mcp_image_changed(git("diff", "--name-only", a.server_sha, a.target_sha).stdout.split())
             rep.add(svc, OK if up and (new or not must) else PROBLEM, state or "?", "recreated" if new else
                     "still the old one, and it changed: build and recreate it" if must else "nothing changed in it")
+        elif svc == "fit-reader":  # the image of `app`, so always a new one
+            rep.add(svc, OK if new and up else PROBLEM, state or "?",
+                    "recreated" if new else "still on the old image: recreate it")
         else:
             rep.add(svc, PROBLEM if not up else WARN if new else OK, state or "?",
                     "was recreated: it must not restart in a routine deploy" if new else "untouched")
     for svc in {"app", "worker", "db"} - seen:
         rep.add(svc, PROBLEM, "not running")
 
+    if "mcp" in seen and "fit-reader" not in seen:
+        rep.add("fit-reader", WARN, "not running", "the MCP tools can't give laps, splits or sets")
     if s["mcp"] and "mcp" not in seen:
         rep.add("mcp", WARN, f"off ({s['mcp']})", "right only if it was off before the deploy")
     elif s["mcp"] and s["mcpurl"]:

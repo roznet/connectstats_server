@@ -209,6 +209,15 @@ class S3
 	public static $progressFunction = null;
 
 	/**
+	 * Longest time for one request, in seconds. 0: no limit
+	 *
+	 * @var integer
+	 * @access public
+	 * @static
+	 */
+	public static $timeout = 0;
+
+	/**
 	 * AWS Signature Version
 	 *
 	 * @var string
@@ -2404,6 +2413,10 @@ final class S3Request
 		}
 
 		curl_setopt($curl, CURLOPT_URL, $url);
+		if (S3::$timeout > 0) {
+			curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, min(5, S3::$timeout));
+			curl_setopt($curl, CURLOPT_TIMEOUT, S3::$timeout);
+		}
 
 		if (S3::$proxy != null && isset(S3::$proxy['host']))
 		{

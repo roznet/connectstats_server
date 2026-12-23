@@ -90,18 +90,18 @@ def compose(*args: str) -> int:
 
 
 def up_mcp() -> int:
-    """The MCP service with its MySQL users, once the server has created its tables."""
+    """The MCP service and its FIT reader with their MySQL users, once the server has created its tables."""
     env = read_env(ENV.read_text())
     if rc := compose("exec", "-T", "-w", "/var/www/html/prod/api/connectstats", "app", "php", "mcp_pair.php", "--list"):
         return rc
-    keys = ("CS_MCP_DB_PASSWORD", "CS_MCP_AUTH_DB_PASSWORD", "CS_MCP_DB_NAME")
-    if missing := [k for k in keys if not env.get(k)]:
+    keys = ("CS_MCP_DB_PASSWORD", "CS_MCP_AUTH_DB_PASSWORD", "CS_FIT_READER_DB_PASSWORD", "CS_MCP_DB_NAME")
+    if missing := [k for k in (*keys, "CS_FIT_READER_SECRET") if not env.get(k)]:
         print(f"refused: {', '.join(missing)} missing from .env, see .env.sample", file=sys.stderr)
         return 2
     script = (REPO / "mcp_server" / "create_db_user.sh").read_bytes()
     rc = subprocess.run(["docker", "compose", "exec", "-T", *(a for k in keys for a in ("-e", k)), "db", "bash"],
                         cwd=REPO, input=script, env={**os.environ, **{k: env[k] for k in keys}}).returncode
-    return rc or compose("up", "-d", "--build", "--force-recreate", "--no-deps", "--wait", "mcp")
+    return rc or compose("up", "-d", "--build", "--force-recreate", "--no-deps", "--wait", "fit-reader", "mcp")
 
 
 # What must never be in the MCP service's log: tokens, and the query of a sign-in address
