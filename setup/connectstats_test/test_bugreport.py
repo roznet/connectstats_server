@@ -131,6 +131,14 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     tell("Changed after it was read")
     check("a report changed after the review is refused", export(code).status == 409)
 
+    heavy = io.BytesIO()
+    with zipfile.ZipFile(heavy, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("lines.txt", "\n " * 400_000 + "AFTER-LINES")
+        z.writestr("bytes.txt", b"\xc3\xa9" * 500_000 + b"\xffAFTER-BYTES")
+    _, _, (heavy_id, _) = upload("198.51.100.7", heavy.getvalue())
+    r = client.request("GET", f"bugreport/list?id={heavy_id}", headers=ADMIN)
+    check("files made to stop the check are shown to their end", r.status == 200 and b"AFTER-LINES" in r.body and b"AFTER-BYTES" in r.body, (r.status, len(r.body)))
+
     many = io.BytesIO()
     with zipfile.ZipFile(many, "w") as z:
         for i in range(250):
@@ -143,7 +151,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     # --- limits
     got = [upload("198.51.100.2", good)[0] for _ in range(11)]
     count = sql("SELECT COUNT(*) FROM gc_bugreports")[0][0]
-    check("the 11th in an hour from one address is refused", got == [200] * 10 + [429] and count == 14, (got, count))
+    check("the 11th in an hour from one address is refused", got == [200] * 10 + [429] and count == 15, (got, count))
     check("not one from another", upload("198.51.100.3", good)[0] == 200)
     got = [upload(f"2001:db8:0:1::{i}", good)[0] for i in range(1, 12)]
     check("an IPv6 /64 is one address", got == [200] * 10 + [429], got)

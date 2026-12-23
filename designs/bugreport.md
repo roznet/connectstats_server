@@ -120,6 +120,8 @@ reads it first, so nothing may be hidden from the admin, or differ in what the a
 - **Hidden characters are written out** (`visible()`): zero width, direction, tag letters, controls, odd spaces, variation selectors, blank
   letters as `[U+200B]`, broken bytes as `[byte FF]`. Emoji made of several characters are too: readable, not pretty. Long runs of
   blanks and empty lines become `[300 blanks]`: they push text out of sight.
+- **The check can't lose text.** If a regular expression fails on a text made for it (PCRE limits), the whole text is written with every non-ASCII
+  byte as `[byte FF]`.
 - **Lines sent with the report start with `| `**, so a report can't imitate the document's own lines.
 - **Nothing is dropped silently.** Databases, binary files and what is over the size limits are named under "not included", and aren't in
   the export either. Two files of one name (the page would show one, unzipping keeps the other) are both shown, with a warning.
