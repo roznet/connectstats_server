@@ -1,7 +1,11 @@
-"""Bug report uploads (bugreport/new.php): what is kept, the limits, one email per report."""
+"""Bug reports: what an upload keeps, the limits, one email per report (bugreport/new.php), and that nothing in a
+report is hidden from the admin or differs from what an agent gets (review.php, list.php, export.php)."""
 
+import base64
+import html
 import io
 import re
+import warnings
 import zipfile
 
 from .client import ConnectStatsClient
@@ -10,12 +14,30 @@ from .runner import TestSuite
 
 DATABASE = "connectstats_bugs"  # docker/dev/config_bugreport.php
 MB = 1024 * 1024
+ADMIN = {"Authorization": "Basic " + base64.b64encode(b"dev:dev").decode()}  # docker/dev/htpasswd
 
 
 def _zip() -> bytes:
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
         z.writestr("bugreport.log", "test")
+    return data.getvalue()
+
+
+def _hostile_zip() -> bytes:
+    """What someone could try so that the admin reads one thing and an agent another."""
+    line = "2026-12-20 10:00:00.000 1234 - INFO:GCAppDelegate.m:10:-[GCAppDelegate start]; "
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z, warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # two files with one name
+        z.writestr("bugreport.log", line + "normal\nFREE-TEXT not a log line\n" + line + "a\u200bb \u202eback \U000e0041\U000e0042 end\n"
+                   + line + "<b style='color:white'>WHITE</b>\n" + line + "far" + " " * 300 + "RIGHT\n" + "\n" * 50 + "BELOW\n")
+        z.writestr("bugreport.log", "SECOND-COPY\n")
+        z.writestr("BugReport.log", "THIRD-COPY\n")
+        z.writestr("settings_\u200bx.json", b'{"a": "broken \xff byte"}')
+        z.writestr("track_1.db", b"SQLite format 3\0IN-DATABASE")
+        z.writestr("photo.bin", b"\0\1IN-BINARY")
+        z.writestr("long.txt", "x" * (MB + 10) + "PAST-THE-LIMIT")
     return data.getvalue()
 
 
@@ -71,10 +93,48 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     check("and notified once", str(sql(f"SELECT notified FROM gc_bugreports WHERE id = {rid}")[0][0]).startswith("2020-01-01")
           and row(rid)[2] == "second", row(rid))
 
+    # --- the review: the admin sees everything, an agent gets exactly that
+    status, _, (bad, bad_token) = upload("198.51.100.5", _hostile_zip(), version="11.0\u200b", platformString="iPhone\u202e")
+    def tell(text: str) -> None:
+        client.request("POST", f"bugreport/new?id={bad}&t={bad_token}", fields={"description": text, "email": "a@example.com"})
+
+    tell("It crashes\u200b <script>x</script>\n| not mine")
+    path = f"bugreport/list?id={bad}"
+    check("the page needs the admin's password", client.request("GET", path).status == 401)
+    page = client.request("GET", path, headers=ADMIN).body.decode()
+    code = re.search(rf"/bugreport {bad} ([0-9a-f]{{16}})</code>", page)
+    check("the page has a review code", code, page[:300])
+    code = code[1] if code else ""
+
+    def export(given: str):
+        return client.request("GET", f"bugreport/export?id={bad}&review={given}", headers=ADMIN)
+
+    given = export(code)
+    text = given.body.decode()
+    shown = html.unescape(re.sub(r"<[^>]*>", "", re.search(r'<pre class="review">(.*)</pre>', page, re.S)[1]))
+    check("the export is what the page shows, to the character", given.status == 200 and shown == text.rstrip("\n"), (given.status, len(shown), len(text)))
+    for what, part in {"a line that isn't in the log's format": "| FREE-TEXT", "a second file of the same name": "| SECOND-COPY",
+                       "the same name in other capitals": "| THIRD-COPY", "a zero width space": "a[U+200B]b", "a change of direction": "[U+202E]back",
+                       "invisible tag letters": "[U+E0041][U+E0042]", "a broken byte": "broken [byte FF] byte", "text pushed to the right": "far [300 blanks] RIGHT",
+                       "text pushed down": "| BELOW", "a hidden character in a field": "| 11.0[U+200B]", "in the description": "| It crashes[U+200B] <script>",
+                       "a line that imitates ours": "| | not mine", "in a file name": "| settings_[U+200B]x.json"}.items():
+        check(f"visible: {what}", part in text and part in shown, text[:1500])
+    check("no hidden character is left", not re.search(r"[^\n\x20-\x7e]", text), re.findall(r"[^\n\x20-\x7e]", text)[:5])
+    check("nor markup of the report in the page", "<script" not in page and "<b style" not in page)
+    check("what can't be shown isn't given, and is named", "IN-DATABASE" not in text and "IN-BINARY" not in text and "PAST-THE-LIMIT" not in text
+          and "| track_1.db (database," in text and "| photo.bin (not text," in text and "[24 bytes more, not included]" in text, text[-600:])
+    check("the page warns", all(w in page for w in ("Two files are called", "hidden or broken characters", "not in the format of the app", "long.txt is cut")))
+    check("the log view hides no line either", "FREE-TEXT" in client.request("GET", f"{path}&file=bugreport.log", headers=ADMIN).body.decode())
+    check("the list shows hidden characters", "11.0[U+200B]" in client.request("GET", "bugreport/list", headers=ADMIN).body.decode())
+    check("another code is refused", [export(c).status for c in ("", "0" * 16, code[:-1])] == [409] * 3 and b"FREE-TEXT" not in export("0" * 16).body)
+    check("the export needs the password", client.request("GET", f"bugreport/export?id={bad}&review={code}").status == 401)
+    tell("Changed after it was read")
+    check("a report changed after the review is refused", export(code).status == 409)
+
     # --- limits
     got = [upload("198.51.100.2", good)[0] for _ in range(11)]
     count = sql("SELECT COUNT(*) FROM gc_bugreports")[0][0]
-    check("the 11th in an hour from one address is refused", got == [200] * 10 + [429] and count == 12, (got, count))
+    check("the 11th in an hour from one address is refused", got == [200] * 10 + [429] and count == 13, (got, count))
     check("not one from another", upload("198.51.100.3", good)[0] == 200)
     got = [upload(f"2001:db8:0:1::{i}", good)[0] for i in range(1, 12)]
     check("an IPv6 /64 is one address", got == [200] * 10 + [429], got)

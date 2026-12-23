@@ -2,6 +2,8 @@
 
 include_once( dirname( __DIR__, 1 ) ) . '/api/sql_helper.php';
 
+include_once( __DIR__ . '/review.php' );
+
 class BugReport
 {
     function __construct()
@@ -443,10 +445,10 @@ class BugReport
                 $this->update_time =  strtotime( $row['updatetime'] );
                 $msg = sprintf(
                     "Description: %s\nEmail: %s\nVersion: %s\nPlatform: %s\n",
-                    $row['description'],
-                    $row['email'],
-                    $row['version'],
-                    implode(' ', array($row['systemName'], $row['systemVersion'], $row['platformString']))
+                    ReportReview::visible($row['description']),
+                    ReportReview::visible_line($row['email']),
+                    ReportReview::visible_line($row['version']),
+                    ReportReview::visible_line(implode(' ', array($row['systemName'], $row['systemVersion'], $row['platformString'])))
                 );
 
                 if (isset($row['filename'])) {
@@ -458,7 +460,7 @@ class BugReport
                             if ($z->numFiles > 1) {
                                 for ($i = 0; $i < $z->numFiles; $i++) {
                                     $info = $z->statIndex($i);
-                                    $fn = $info['name'];
+                                    $fn = ReportReview::visible_line($info['name']);
                                     $sz = $info['size'];
                                     if( $sz > 1048576 ){
                                         $sz = number_format( $sz/1048576,2). ' MB';

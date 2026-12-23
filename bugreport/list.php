@@ -26,10 +26,11 @@
  */
 
 include_once( dirname( __DIR__, 1 ) ) . '/api/sql_helper.php';
+include_once( 'review.php' );
 
-/** HTML-escape a value from a bug report: everything in a report was typed or sent by anyone */
+/** HTML-escape a value from a bug report, hidden characters made visible: anyone can send anything */
 function h( $value ){
-    return htmlspecialchars( (string)$value, ENT_QUOTES );
+    return htmlspecialchars( ReportReview::visible_line( $value ), ENT_QUOTES );
 }
 
 class BugReport {
@@ -185,15 +186,73 @@ class BugReport {
         return $txt;
     }
 		
+    /**
+     *  All the text of the report, as export?review=<code> gives it to an agent: nothing is left out
+     *  without saying so. Highlighted: hidden characters, and log lines the app doesn't write like that.
+     */
+    function show_review( $row, $fn ){
+        $review = ReportReview::build( $row, $fn );
+        print '<h3>Full text</h3>';
+        printf( '<p>This is exactly what an agent gets, and only with this code: <code>/bugreport %d %s</code><br/>If the report changes, so does the code.</p>', $row['id'], $review['code'] );
+        $lines = explode( "\n", rtrim( $review['text'], "\n" ) );
+        $html = array();
+        $odd = array();
+        $in_log = false;
+        foreach( $lines as $i => $line ){
+            $sent = strncmp( $line, '| ', 2 ) == 0;
+            if( ! $sent ){
+                $in_log = $line == 'content:' && preg_match( '/\.log$/i', $lines[$i-1] ?? '' );
+            }
+            $text = preg_replace( '/\[(?:U\+[0-9A-F]{4,6}|byte [0-9A-F]{2}|[0-9]+ blanks|[0-9]+ empty lines)\]/', '<mark>$0</mark>', htmlspecialchars( $line ) );
+            if( $sent && $in_log && trim( $line ) != '|' && ! ReportReview::is_log_line( substr( $line, 2 ) ) ){
+                $odd[] = $i + 1;
+                $text = sprintf( '<span class="not_log" id="L%d">%s</span>', $i + 1, $text );
+            }else if( ! $sent ){
+                $text = sprintf( '<b>%s</b>', $text );
+            }
+            $html[] = $text;
+        }
+        if( count( $odd ) > 0 ){
+            $review['warnings'][] = sprintf( '%d log lines are not in the format of the app (highlighted; they can be the rest of a long message)', count( $odd ) );
+        }
+        if( count( $review['warnings'] ) > 0 ){
+            print '<ul class="warnings">';
+            foreach( $review['warnings'] as $warning ){
+                printf( '<li>%s</li>', htmlspecialchars( $warning ) );
+            }
+            print '</ul>';
+        }
+        if( count( $odd ) > 0 ){
+            print '<p>Go to:';
+            foreach( array_slice( $odd, 0, 40 ) as $n ){
+                printf( ' <a href="#L%d">%d</a>', $n, $n );
+            }
+            print count( $odd ) > 40 ? ' ...</p>' : '</p>';
+        }
+        if( $fn && is_file( $fn ) ){
+            $zip = new ZipArchive();
+            if( $zip->open( $fn, ZipArchive::RDONLY ) === true ){
+                print '<p>Files:';
+                for( $i = 0; $i < min( $zip->numFiles, ReportReview::MAX_ENTRIES ); $i++ ){
+                    $info = $zip->statIndex( $i );
+                    printf( ' <a href="?id=%d&amp;file=%s">%s</a> [%s]', $row['id'], htmlspecialchars( rawurlencode( $info['name'] ), ENT_QUOTES ), h( $info['name'] ), $this->pretty_file_size( $info['size'] ) );
+                }
+                print '</p>';
+                $zip->close();
+            }
+        }
+        printf( '<pre class="review">%s</pre>', join( "\n", $html ) );
+    }
+
     function show_one_for_id($id){
         $id = intval( $id );
         $row = $this->sql->query_first_row( "SELECT * FROM gc_bugreports WHERE id = $id" );
         $other = $this->sql->query_first_row( sprintf( "SELECT COUNT(*) as n FROM gc_bugreports WHERE commonid=%d", $row['commonid'] ));
         print '<table>';
         print '<tr><td><h4>Application</h4></td><td>';
-        print htmlspecialchars($row['applicationName']);
-        print '</td></tr><tr><td><h4>Description</h4></td><td>';
-        print htmlspecialchars($row['description']);
+        print h( $row['applicationName'].' '.$row['version'] );
+        print '</td></tr><tr><td><h4>Description</h4></td><td class="typed">';
+        print htmlspecialchars( ReportReview::visible( $row['description'] ) );
         print '</td></tr><tr><td><h4>Email</h4></td><td>';
         print $this->email_link($row);
         if( isset( $row['replied'] ) ){
@@ -206,6 +265,11 @@ class BugReport {
         printf ('<a href="list?commonid=%d">%d reports</a>', $row['commonid'], $other['n'] );
         printf( '</td></tr><tr><td><h4>File</h4></td><td><a href="export?id=%d&zip">%s</a>%s',$id,h($fn), PHP_EOL);
         print '</td></tr></table>';
+        if( ! isset( $_GET['file'] ) ){
+            $this->show_review( $row, $fn );
+            return;
+        }
+        printf( '<p><a href="list?id=%d">Back to the full text</a>. This view is for reading a log or a database, not for reviewing a report.</p>', $id );
         $content = '';
         if( $fn && file_exists( $fn ) ){
             $z = new ZipArchive($fn);
@@ -282,6 +346,8 @@ class BugReport {
                     fclose($fp);
 
                 }
+                // Nothing hidden in the views below either
+                $content = ReportReview::visible( $content );
                 if($is_db){
                     $extract_url = sprintf( '?id=%d&amp;file=%s&amp;force_extract=1', $id, $file_url );
                     print( '<pre>' );
@@ -320,6 +386,8 @@ class BugReport {
                                 if ($line) {
                                     $raw = $this->bugreport_line_format($line, $is_compact);
                                     printf('<tr class="bugreport_line">%s</tr>' . PHP_EOL,  $raw);
+                                }else if( trim( $raw ) !== '' ){
+                                    printf('<tr class="bugreport_line"><td colspan="5" class="not_log">%s</td></tr>' . PHP_EOL,  $raw);
                                 }
                                 $prev_line_count = 0;
                             }
@@ -365,7 +433,7 @@ class BugReport {
                     }
 										
                     fclose($fp);
-                    $lines = explode( "\n", $content);
+                    $lines = explode( "\n", ReportReview::visible( $content ) );
                     $last_line = NULL;
                     $last_line_message = NULL;
                     $last_line_repeat_count = 0;
@@ -406,12 +474,12 @@ class BugReport {
                 print(  '</td><td>' );
                 printf( '%s', h( $row['updatetime'] ) );
                 print(  '</td><td>');
-                print(  htmlspecialchars($row['email']));
+                print(  h( $row['email'] ) );
                 if( $row['replied'] ){
                     printf( ' [Replied %s]', h( $row['replied'] ) );
                 }
                 print(  '</td><td>');
-                print(  htmlspecialchars($row['description']));
+                print(  htmlspecialchars( ReportReview::visible( $row['description'] ) ) );
                 print(  '</td></tr></table>'.PHP_EOL);
                 print(  '<pre>'.$errors.'</pre>');
             }
@@ -438,7 +506,11 @@ class BugReport {
         $email_fn = function($row){
             return $this->email_link( $row );
         };
-        print $this->sql->query_as_html_table( $query, array( 'email'=>$email_fn, 'id'=>'list?id=%d', 'commonid'=>'list?commonid=%d' ), $order, true );
+        $links = array( 'email'=>$email_fn, 'id'=>'list?id=%d', 'commonid'=>'list?commonid=%d' );
+        foreach( array( 'version', 'description', 'systemVersion', 'platformString' ) as $field ){
+            $links[$field] = function( $row ) use ( $field ){ return h( $row[$field] ); };
+        }
+        print $this->sql->query_as_html_table( $query, $links, $order, true );
     }
 
     function redirect_reply(int $id){
@@ -508,6 +580,11 @@ if( isset( $_GET['reply'] ) ){
 				 td.bugreport_start { color: black; font-family: monospace; font-weight: bold; }
 				 td.bugreport_err  { color: red;  font-family: monospace; font-weight: bold; }
 				 td.bugreport_web  { color: blue;  font-family: monospace; }
+				 .not_log, mark { background-color: #ffe08a; color: black; }
+				 td.not_log { font-family: monospace; white-space: pre-wrap; }
+				 td.typed { white-space: pre-wrap; }
+				 ul.warnings { color: #b00000; font-weight: bold; }
+				 pre.review { white-space: pre-wrap; overflow-wrap: anywhere; font-size: small; }
 				 td.line_prefix { color: darkgray;  font-family: monospace; }
 				 td.line_source { color: darkgray;  font-family: monospace; }
 				 td.list_files { font-family: monospace; }
