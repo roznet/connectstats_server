@@ -111,8 +111,13 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
   otherwise `git worktree remove <worktree>` and `git branch -D <branch>` from the main checkout.
   Any `+` line, a dirty tree, or a worktree locked or used by another session → leave it and say
   why. Only this PR's worktree: not others that look stale.
+- **Local `main`, last:** the merge and the follow-up are pushed from elsewhere, so the main checkout
+  is behind. There, after the last push: `git fetch origin`, then, if it is on `main`,
+  `git merge --ff-only origin/main`. `git status -sb` must show `## main...origin/main` with no
+  ahead or behind. On another branch: `git fetch origin main:main` instead, never switch it. If git
+  refuses (local commits, or changes in the way) → leave it and say why: no reset, no stash.
 
-## Step 6 — Landing summary (≤ ~12 lines)
+## Step 6 — Landing summary (≤ ~13 lines)
 
 ```
 ## Landed #<pr> — <title>   (closes #N)
@@ -127,6 +132,7 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 **App:** <needs an app release, or before/after which — or "no app dependency">
 **Waiting to deploy:** <N commits on main since prod, including other PRs>
 **Cleanup:** <worktree and branch removed — or what was left, and why>
+**Local main:** <in sync with origin/main at sha — or why not>
 **Left open / proposed issues (not filed):** <or "none">
 ```
 
