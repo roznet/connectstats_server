@@ -56,6 +56,19 @@ check( ! $k->garmin_webhook_key_valid( '' ), 'webhook refused with empty key' );
 check( ! $k->garmin_webhook_key_valid( '0123456789abcdeX' ), 'webhook refused with wrong key' );
 check( ! $k->garmin_webhook_key_valid( array( '0123456789abcdef' ) ), 'webhook refused with array key' );
 
+// Bug reports: a text made to stop the check for hidden characters is still shown whole
+include_once( '../bugreport/review.php' );
+check( ReportReview::visible( "a\u{200B}é\xff" ) === 'a[U+200B]é[byte FF]', 'bug report: hidden and broken characters written out' );
+$limits = array( 'pcre.jit' => ini_get( 'pcre.jit' ), 'pcre.backtrack_limit' => ini_get( 'pcre.backtrack_limit' ) );
+ini_set( 'pcre.jit', '0' );
+ini_set( 'pcre.backtrack_limit', '1' );
+$shown = ReportReview::visible( 'START ' . str_repeat( 'é', 5000 ) . "\xff\u{200B} END" );
+check( preg_last_error() != PREG_NO_ERROR, 'bug report: (this text does stop the check)' );
+check( $shown === 'START ' . str_repeat( '[byte C3][byte A9]', 5000 ) . '[byte FF][byte E2][byte 80][byte 8B] END', 'bug report: and is written out to its end all the same' );
+foreach( $limits as $name => $value ){
+    ini_set( $name, $value );
+}
+
 $paging = ( new ReflectionClass( 'Paging' ) )->newInstanceWithoutConstructor();
 $paging->token_id = 7;
 $paging->cs_user_id = 42;

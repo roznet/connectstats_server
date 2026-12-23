@@ -203,7 +203,7 @@ class BugReport {
             if( ! $sent ){
                 $in_log = $line == 'content:' && preg_match( '/\.log$/i', $lines[$i-1] ?? '' );
             }
-            $text = preg_replace( '/\[(?:U\+[0-9A-F]{4,6}|byte [0-9A-F]{2}|[0-9]+ blanks|[0-9]+ empty lines)\]/', '<mark>$0</mark>', htmlspecialchars( $line ) );
+            $text = preg_replace( '/\[(?:U\+[0-9A-F]{4,6}|byte [0-9A-F]{2}|[0-9]+ blanks|[0-9]+ empty lines)\]/', '<mark>$0</mark>', htmlspecialchars( $line ) ) ?? htmlspecialchars( $line );
             if( $sent && $in_log && trim( $line ) != '|' && ! ReportReview::is_log_line( substr( $line, 2 ) ) ){
                 $odd[] = $i + 1;
                 $text = sprintf( '<span class="not_log" id="L%d">%s</span>', $i + 1, $text );

@@ -23,6 +23,11 @@ class ReportReview {
     /** The text with every character visible: `[U+200B]` for a hidden one, `[byte FF]` for a broken one */
     static function visible( $text ) : string {
         $text = str_replace( "\r\n", "\n", (string)$text );
+        return self::visible_unicode( $text ) ?? self::visible_ascii( $text );
+    }
+
+    /** NULL if any step fails (PCRE limits, on a text made for it): never a shorter text */
+    private static function visible_unicode( string $text ) : ?string {
         if( ! mb_check_encoding( $text, 'UTF-8' ) ){
             // Valid sequences are kept, any other byte is written out
             $text = preg_replace_callback(
@@ -30,14 +35,29 @@ class ReportReview {
                 . '|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})++)|(.)/s',
                 function( $m ){ return $m[1] !== '' ? $m[1] : sprintf( '[byte %02X]', ord( $m[2] ) ); }, $text );
         }
-        $text = preg_replace_callback( self::HIDDEN, function( $m ){ return sprintf( '[U+%04X]', mb_ord( $m[0], 'UTF-8' ) ); }, (string)$text );
-        // Blanks that would push what follows out of sight
-        $text = preg_replace_callback( '/[ \t]{20,}/', function( $m ){ return sprintf( ' [%d blanks] ', strlen( $m[0] ) ); }, (string)$text );
-        $text = preg_replace_callback( '/\n(?:[ \t]*\n){4,}/', function( $m ){ return sprintf( "\n[%d empty lines]\n", substr_count( $m[0], "\n" ) - 1 ); }, (string)$text );
-        if( $text === null ){
-            throw new \RuntimeException( 'review: text could not be checked' );
+        foreach( array(
+            self::HIDDEN => function( $m ){ return sprintf( '[U+%04X]', mb_ord( $m[0], 'UTF-8' ) ); },
+            // Blanks that would push what follows out of sight
+            '/[ \t]{20,}/' => function( $m ){ return sprintf( ' [%d blanks] ', strlen( $m[0] ) ); },
+            '/\n(?:[ \t]*+\n){4,}+/' => function( $m ){ return sprintf( "\n[%d empty lines]\n", substr_count( $m[0], "\n" ) - 1 ); },
+            ) as $pattern => $write ){
+            if( $text === null ){
+                return NULL;
+            }
+            $text = preg_replace_callback( $pattern, $write, $text );
         }
         return $text;
+    }
+
+    /** Without regular expressions, so it can't fail: everything but plain ASCII is written as bytes */
+    private static function visible_ascii( string $text ) : string {
+        $bytes = array();
+        for( $i = 0; $i < 256; $i++ ){
+            if( ( $i < 32 && $i != 9 && $i != 10 ) || $i > 126 ){
+                $bytes[chr( $i )] = sprintf( '[byte %02X]', $i );
+            }
+        }
+        return strtr( $text, $bytes );
     }
 
     /** The same on one line, for a field or a file name */
