@@ -190,7 +190,7 @@ CREATE TABLE activity_metrics (
     splits TEXT, hr_zones TEXT, power_zones TEXT,   -- JSON
     active_sets SMALLINT UNSIGNED, total_reps INT UNSIGNED,
     best_efforts MEDIUMTEXT,            -- NULL, not computed yet
-    moving_s DECIMAL(9,1),              -- schema v18, metrics version 2. NULL: older row, or no rule for the sport
+    moving_s DECIMAL(9,1),              -- schema v18, metrics version 2. NULL: older row, no rule for the sport, or no records. Running: the timer's time
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (file_id, session_index),
     INDEX user_start (cs_user_id, start_time)

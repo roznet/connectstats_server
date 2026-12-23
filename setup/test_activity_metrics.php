@@ -1,7 +1,7 @@
 <?php
 /*
  * Unit tests of ActivityMetrics::from_fit (api/lib/ActivityMetrics.php) on small synthetic
- * `fitjson activity` documents. No database, no fitjson binary.
+ * `fitjson activity` documents. No database, no fitjson binary (a script stands in for it).
  *
  *   php setup/test_activity_metrics.php      exit 0 when every check passes
  *
@@ -161,6 +161,35 @@ $tour = [ 'sport' => 'alpine_skiing', 'sub_sport' => 'backcountry' ];
 check( 'ski touring: a steep climb is moving, the rest after it is not', abs( moving( $tour, $climb ) - 600 ) <= 30, json_encode( moving( $tour, $climb ) ) );
 check( 'on a bike it would not be', moving( $bike, $climb ) == 0 );
 check( 'downhill skiing: lifts, so no rule', moving( [ 'sport' => 'alpine_skiing' ], $climb ) === null );
+
+// What import does with records: a script stands in for fitjson and says how it was called
+include_once( __DIR__ . '/../api/shared.php' );
+$fake = tempnam( sys_get_temp_dir(), 'fitjson' );
+file_put_contents( $fake, <<<'SH'
+#!/bin/sh
+data=$(head -c 7); cat > /dev/null
+case "$data $*" in
+    "bad all"*) exit 3;;
+    "records"*--no-records*) ;;
+    "records"*) exit 3;;
+esac
+echo "{\"schema\":1,\"messages\":{},\"args\":\"$*\"}"
+SH );
+chmod( $fake, 0755 );
+$process = ( new ReflectionClass( 'GarminProcess' ) )->newInstanceWithoutConstructor();
+$process->api_config = [ 'fitjson_path' => $fake ];
+$args = function( string $data ) use ( $process ){
+    try {
+        return $process->fit_import_document( $data )['args'];
+    } catch( RuntimeException $e ){
+        return $e->getMessage();
+    }
+};
+check( 'import parses the records', $args( 'a normal file' ) === 'activity -', $args( 'a normal file' ) );
+check( 'not those of a huge file', $args( str_repeat( 'x', GarminProcess::FIT_RECORDS_MAX_BYTES + 1 ) ) === 'activity --no-records -' );
+check( 'nor when that fails: the rest is kept', $args( 'records fail' ) === 'activity --no-records -', $args( 'records fail' ) );
+check( 'a file that never parses fails', strpos( $args( 'bad all' ), 'fitjson exit 3' ) === 0, $args( 'bad all' ) );
+unlink( $fake );
 
 printf( "%d checks, %d failures\n", $checks, $failures );
 exit( $failures > 0 ? 1 : 0 );

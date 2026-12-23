@@ -1684,7 +1684,7 @@ class GarminProcess {
     /**
      *  Parse FIT data with fitjson (github.com/roznet/FitFileParser, a static binary in the
      *  image at /usr/local/bin/fitjson; config 'fitjson_path' overrides it).
-     *  Runs `fitjson activity --no-records -` with the data on stdin, no shell, under a timeout.
+     *  Runs `fitjson activity --no-records -` (without that option for $with_records) with the data on stdin, no shell, under a timeout.
      *  $with_records: also ['records' => ['count' => n, 'columns' => [field => [a value per record]]]], several times the size.
      *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
      *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON), with the exit code.
@@ -1713,6 +1713,25 @@ class GarminProcess {
             throw new \RuntimeException( 'fitjson: unexpected output' );
         }
         return $doc;
+    }
+
+    /** Largest FIT file whose records are parsed at import. The largest seen has 3.7 MB; 2.8 MB take 50 MB of memory */
+    const FIT_RECORDS_MAX_BYTES = 8000000;
+
+    /**
+     *  The document to import a file from: with its records, for moving_s, when that is safe. Running out of
+     *  memory can't be caught and would lose the session too, so not for a huge file; and if parsing with
+     *  records fails, the rest is still worth having. Throws like fit_activity_summary().
+     */
+    function fit_import_document( string $data ){
+        if( strlen( $data ) <= self::FIT_RECORDS_MAX_BYTES ){
+            try {
+                return $this->fit_activity_summary( $data, 60, true );
+            } catch( \RuntimeException $e ){
+                // Again without them, below: that failure is the one that counts
+            }
+        }
+        return $this->fit_activity_summary( $data );
     }
 
     /**
@@ -1816,7 +1835,7 @@ class GarminProcess {
             return array( 'status' => 'damaged', 'message' => sprintf( 'damaged, %d bytes missing', $missing ) ) + $rv;
         }
         try {
-            $doc = $this->fit_activity_summary( $data, 60, true );
+            $doc = $this->fit_import_document( $data );
         } catch( \Throwable $e ){
             return array( 'status' => 'unreadable', 'message' => $e->getMessage() ) + $rv;
         }

@@ -63,7 +63,7 @@ if( isset( $argv[1] ) ){
             if( strlen( $data ) ){
                 try {
                     // fitjson (FitFileParser); phpFITFileAnalysis is kept one release for rollback
-                    $doc = $process->fit_activity_summary( $data, 60, true );
+                    $doc = $process->fit_import_document( $data );
                     // fitjson reads a damaged file as far as it can and doesn't say so (2.1.2)
                     $missing = GarminProcess::fit_missing_bytes( $data );
                     if( $missing > 0 ){
