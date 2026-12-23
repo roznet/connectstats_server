@@ -96,14 +96,14 @@ class Public:
     def start(self) -> None:
         # The status check's account; the service of `test mcp`; and don't wait for the queue to stop
         self.compose("exec", "-T", "-w", "/var/www/html/prod/api/connectstats", "worker", "php", "smoke_account.php", "--execute")
-        self.compose("rm", "-sf", "mcp")
+        self.compose("rm", "-sf", "mcp", "fit-reader")
         self.compose("kill", "worker")
         r = self.compose("up", "-d", "--no-build", "--wait")
         self.check("db, app, worker and caddy start with the new networks", r.returncode == 0, r.stderr)
-        self.check("a plain `up` doesn't start the MCP service", self.ids("mcp") == [""], self.compose("ps").stdout)
+        self.check("a plain `up` starts neither the MCP service nor its FIT reader", self.ids("mcp", "fit-reader") == ["", ""], self.compose("ps").stdout)
         before = self.ids("db", "app", "worker", "caddy")
-        r = self.compose("up", "-d", "--no-build", "--no-deps", "--wait", "mcp")
-        self.check("the MCP service starts", r.returncode == 0, r.stderr + self.compose("logs", "--tail", "20", "mcp").stdout)
+        r = self.compose("up", "-d", "--no-build", "--no-deps", "--wait", "fit-reader", "mcp")
+        self.check("the MCP service and its FIT reader start", r.returncode == 0, r.stderr + self.compose("logs", "--tail", "20", "mcp", "fit-reader").stdout)
         self.check("starting it recreates nothing else", self.ids("db", "app", "worker", "caddy") == before)
         for _ in range(20):
             root = self.compose("exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt").stdout
@@ -119,19 +119,22 @@ class Public:
                                              capture_output=True, text=True).stdout)
         app, worker = (addresses(s)[f"{self.project}_default"] for s in ("app", "worker"))
         mcp = addresses("mcp")
-        self.check("the MCP service is on its two networks only", set(mcp) == {f"{self.project}_mcp-db", f"{self.project}_mcp-web"}, mcp)
-        closed = [f"{app['IPAddress']}:80", "app:80", f"{worker['IPAddress']}:80", "1.1.1.1:443", "example.com:443",
+        self.check("the MCP service is on its three networks only", set(mcp) == {f"{self.project}_mcp-{n}" for n in ("db", "web", "fit")}, mcp)
+        reader = addresses("fit-reader")
+        self.check("the FIT reader is on the default network and theirs", set(reader) == {f"{self.project}_default", f"{self.project}_mcp-fit"}, reader)
+        # Not the reader's address on the default network, and no other port of it
+        closed = [f"{reader[f'{self.project}_default']['IPAddress']}:8091", "fit-reader:80", f"{app['IPAddress']}:80", "app:80", f"{worker['IPAddress']}:80", "1.1.1.1:443", "example.com:443",
                   *(f"{n['IPAddress'].rsplit('.', 1)[0]}.1:{port}" for n in mcp.values() for port in (22, 80)),
                   f"{app['Gateway']}:22", f"{app['Gateway']}:80"]
-        r = self.compose("exec", "-T", "mcp", "python", "-c", REACH, json.dumps(["db:3306", *closed]))
+        r = self.compose("exec", "-T", "mcp", "python", "-c", REACH, json.dumps(["db:3306", "fit-reader:8091", *closed]))
         reached = json.loads(r.stdout or "{}")
-        self.check("it reaches MySQL", reached.get("db:3306") is True, r.stderr)
+        self.check("it reaches MySQL and the FIT reader", reached.get("db:3306") is True and reached.get("fit-reader:8091") is True, r.stderr or reached)
         self.check("it reaches neither app, worker, the server nor the internet", bool(reached) and not any(reached[t] for t in closed), reached)
         r = self.compose("exec", "-T", "worker", "curl", "-s", "-m", "5", "http://mcp:8090/health")
         self.check("nobody but Caddy reaches it", r.returncode != 0, r.stdout)
-        ports = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .HostConfig.PortBindings}}", self.ids("mcp")[0]],
-                                          capture_output=True, text=True).stdout)
-        self.check("no port on the host", not ports, ports)
+        ports = [json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .HostConfig.PortBindings}}", container],
+                                           capture_output=True, text=True).stdout) for container in self.ids("mcp", "fit-reader")]
+        self.check("no port on the host", len(ports) == 2 and not any(ports), ports)
 
     def caddy(self) -> None:
         status, body = self.curl("/.well-known/oauth-authorization-server")
@@ -193,6 +196,6 @@ class Public:
     def back(self) -> None:
         """The ordinary stack again."""
         self.compose("kill", "worker")
-        self.compose("rm", "-sf", "mcp", "caddy")
+        self.compose("rm", "-sf", "mcp", "fit-reader", "caddy")
         subprocess.run(["docker", "compose", "up", "-d", "--wait"], cwd=REPO, capture_output=True)
-        subprocess.run(["docker", "network", "rm", f"{self.project}_mcp-db", f"{self.project}_mcp-web"], capture_output=True)
+        subprocess.run(["docker", "network", "rm", f"{self.project}_mcp-db", f"{self.project}_mcp-web", f"{self.project}_mcp-fit"], capture_output=True)

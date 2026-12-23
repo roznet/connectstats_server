@@ -1,32 +1,38 @@
 #!/bin/bash
 # Creates (or updates) the MCP service's MySQL users, each with the least it needs
-# (designs/mcp-auth.md, "Tables"). Neither can read tokens, garmin_oauth2, users or any credential.
+# (designs/mcp-auth.md, "Tables"). None can read tokens, garmin_oauth2, users or any credential.
 #   connectstats_mcp       the tools: SELECT on the columns they read
 #   connectstats_mcp_auth  the sign-in: the mcp_* tables, column by column, and when the app was
 #                          last used and whether the FIT history is ready. Only created when CS_MCP_AUTH_DB_PASSWORD is given
+#   connectstats_fit_reader  the fit-reader service (docker/fit-reader/): whose a file is and where it's
+#                          stored. Only created when CS_FIT_READER_DB_PASSWORD is given
 #
 # Run it in the db container, once the server has created its tables:
-#   docker compose exec -T -e CS_MCP_DB_PASSWORD -e CS_MCP_AUTH_DB_PASSWORD -e CS_MCP_DB_NAME db bash < mcp_server/create_db_user.sh
+#   docker compose exec -T -e CS_MCP_DB_PASSWORD -e CS_MCP_AUTH_DB_PASSWORD -e CS_FIT_READER_DB_PASSWORD -e CS_MCP_DB_NAME db bash < mcp_server/create_db_user.sh
 #
-# Both users are dropped and made again: the running service gets errors for a moment. Update the
+# The users are dropped and made again: the running service gets errors for a moment. Update the
 # service in the same step, as an older version may read a column that isn't granted any more.
 #
 # Env: MYSQL_ROOT_PASSWORD (set in the db container), CS_MCP_DB_PASSWORD (required),
-#      CS_MCP_AUTH_DB_PASSWORD, CS_MCP_DB_USER, CS_MCP_AUTH_DB_USER, CS_MCP_DB_NAME (first of CS_DATABASES).
+#      CS_MCP_AUTH_DB_PASSWORD, CS_FIT_READER_DB_PASSWORD, CS_MCP_DB_USER, CS_MCP_AUTH_DB_USER,
+#      CS_FIT_READER_DB_USER, CS_MCP_DB_NAME (first of CS_DATABASES).
 set -euo pipefail
 
 user="${CS_MCP_DB_USER:-connectstats_mcp}"
 auth_user="${CS_MCP_AUTH_DB_USER:-connectstats_mcp_auth}"
+fit_user="${CS_FIT_READER_DB_USER:-connectstats_fit_reader}"
 db="${CS_MCP_DB_NAME:-${CS_DATABASES%% *}}"
 : "${CS_MCP_DB_PASSWORD:?set CS_MCP_DB_PASSWORD}"
 : "${db:?set CS_MCP_DB_NAME}"
-for password in "${CS_MCP_DB_PASSWORD}" "${CS_MCP_AUTH_DB_PASSWORD:-}"; do
+for password in "${CS_MCP_DB_PASSWORD}" "${CS_MCP_AUTH_DB_PASSWORD:-}" "${CS_FIT_READER_DB_PASSWORD:-}"; do
     case "${password}" in
         *[!A-Za-z0-9_-]*) echo "passwords: letters, digits, _ and - only (e.g. openssl rand -hex 24)" >&2; exit 1;;
     esac
 done
-if [ "${user}" = "${auth_user}" ] || [ "${CS_MCP_DB_PASSWORD}" = "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
-    echo "the two users need different names and passwords: each must be useless as the other" >&2
+same="$(printf '%s\n' "${user}" "${auth_user}" "${fit_user}" "${CS_MCP_DB_PASSWORD}" "${CS_MCP_AUTH_DB_PASSWORD:-}" \
+    "${CS_FIT_READER_DB_PASSWORD:-}" | grep . | sort | uniq -d)"
+if [ -n "${same}" ]; then
+    echo "the users need different names and passwords: each must be useless as another" >&2
     exit 1
 fi
 
@@ -59,9 +65,18 @@ if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
     grant "SELECT (cs_user_id, last_ts)" users_usage "${auth_user}"
     grant "SELECT (cs_user_id, history_state)" mcp_history "${auth_user}"
 fi
+if [ -n "${CS_FIT_READER_DB_PASSWORD:-}" ]; then
+    create "${fit_user}" "${CS_FIT_READER_DB_PASSWORD}"
+    # Not callbackURL nor Garmin's identifiers
+    grant "SELECT (file_id, cs_user_id, asset_id, fileType)" fitfiles "${fit_user}"
+    grant "SELECT (asset_id, path, data)" assets "${fit_user}"
+fi
 
 mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} <<< "${sql}"
 echo "MCP user ${user}: the columns the tools read in ${db}.activities, fitsession, activity_metrics and health_*"
 if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
     echo "MCP user ${auth_user}: the sign-in tables of ${db}, users_usage (cs_user_id, last_ts) and mcp_history"
+fi
+if [ -n "${CS_FIT_READER_DB_PASSWORD:-}" ]; then
+    echo "FIT reader user ${fit_user}: whose a file is and where it's stored, in ${db}.fitfiles and assets"
 fi

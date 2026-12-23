@@ -7,6 +7,8 @@
 
 Database (read-only user, see mcp_server/README.md), from the environment:
     CS_MCP_DB_HOST (db)  CS_MCP_DB_PORT (3306)  CS_MCP_DB_USER  CS_MCP_DB_PASSWORD  CS_MCP_DB_NAME
+The service that reads FIT files (docker/fit-reader/), for laps, splits and sets. Without the secret they aren't available:
+    CS_FIT_READER_SECRET  shared with it   CS_FIT_READER_URL (http://fit-reader:8091)
 HTTP:
     CS_MCP_LOG_DIR        folder of the log files, kept 90 days (audit.py). Empty: only the standard output
     CS_MCP_PUBLIC_URL     base URL clients use (http://localhost:8090). https, except on localhost
@@ -33,6 +35,7 @@ from .auth import SCOPES, DevTokenVerifier, new_token, parse_token_config, parse
 from .auth_db import MySQLAuthDatabase
 from .data import ActivityStore
 from .db import Database, MySQLDatabase, SQLiteDatabase
+from .fit_reader import FitReader
 from .limits import RateLimiter, parse_networks
 from .oauth_store import AuthStore
 from .server import build_server
@@ -56,6 +59,14 @@ def mysql_from_env() -> MySQLDatabase:
         password=os.environ["CS_MCP_DB_PASSWORD"],
         database=os.environ["CS_MCP_DB_NAME"],
     )
+
+
+def reader_from_env() -> FitReader | None:
+    secret = os.environ.get("CS_FIT_READER_SECRET")
+    if not secret:
+        logging.getLogger("connectstats_mcp.audit").warning("CS_FIT_READER_SECRET isn't set: no laps, splits or sets")
+        return None
+    return FitReader(os.environ.get("CS_FIT_READER_URL") or "http://fit-reader:8091", secret)
 
 
 def demo_db(cs_user_id: int = 1) -> SQLiteDatabase:
@@ -98,19 +109,19 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "stdio":
         if args.demo:
             db: Database = demo_db()
-            user = 1
+            user, reader = 1, None
         else:
             if not args.cs_user_id:
                 sys.exit("stdio needs --cs-user-id (or CS_MCP_CS_USER_ID), or --demo")
-            db, user = mysql_from_env(), args.cs_user_id
-        build_server(ActivityStore(db), current_user=lambda: user).run("stdio")
+            db, user, reader = mysql_from_env(), args.cs_user_id, reader_from_env()
+        build_server(ActivityStore(db), current_user=lambda: user, fit_reader=reader).run("stdio")
         return
 
     serve_http(args.host, args.port)
 
 
 def oauth_app(activities: ActivityStore, auth: AuthStore, public_url: str, trusted_proxies: str | None = None,
-              limiter: RateLimiter | None = None):
+              limiter: RateLimiter | None = None, fit_reader: FitReader | None = None):
     """The public service: the MCP endpoint, the sign-in, and the guard around both."""
     from mcp.server.auth.routes import create_protected_resource_routes
     from mcp.server.auth.settings import AuthSettings
@@ -123,7 +134,7 @@ def oauth_app(activities: ActivityStore, auth: AuthStore, public_url: str, trust
     service = OAuthService(auth, public_url, parse_networks(trusted_proxies), limiter)
     # No scope required of every token: a connection has the ones its user chose, and each tool checks its own
     server = build_server(
-        activities, token_verifier=OAuthTokenVerifier(auth),
+        activities, fit_reader=fit_reader, token_verifier=OAuthTokenVerifier(auth),
         auth=AuthSettings(issuer_url=service.issuer, resource_server_url=service.resource,
                           required_scopes=[], validate_token_resource=True))
     app = server.streamable_http_app(
@@ -148,12 +159,13 @@ def health_route():
     return Route("/health", health, methods=["GET"])
 
 
-def dev_token_app(activities: ActivityStore, tokens: dict[str, int], public_url: str, hosts: list[str]):
+def dev_token_app(activities: ActivityStore, tokens: dict[str, int], public_url: str, hosts: list[str],
+                  fit_reader: FitReader | None = None):
     from mcp.server.auth.settings import AuthSettings
     from mcp.server.transport_security import TransportSecuritySettings
 
     server = build_server(
-        activities, token_verifier=DevTokenVerifier(tokens, f"{public_url}/mcp"),
+        activities, fit_reader=fit_reader, token_verifier=DevTokenVerifier(tokens, f"{public_url}/mcp"),
         auth=AuthSettings(issuer_url=public_url, resource_server_url=f"{public_url}/mcp",
                           required_scopes=[], validate_token_resource=True))
     app = server.streamable_http_app(
@@ -179,12 +191,13 @@ def serve_http(host: str, port: int) -> None:
                 database=os.environ["CS_MCP_DB_NAME"])
             users = parse_users(os.environ.get("CS_MCP_ALLOWED_USERS"))
             app = oauth_app(ActivityStore(read), AuthStore(auth_db, users, f"{public_url}/mcp"), public_url,
-                            os.environ.get("CS_MCP_TRUSTED_PROXIES"))
+                            os.environ.get("CS_MCP_TRUSTED_PROXIES"), fit_reader=reader_from_env())
             logging.getLogger("connectstats_mcp.audit").info("OAuth at %s for %d user(s)", public_url, len(users))
         elif token_config:
             hosts = [h.strip() for h in (os.environ.get("CS_MCP_ALLOWED_HOSTS") or "localhost:*,127.0.0.1:*").split(",") if h.strip()]
             require_local(public_url, hosts)
-            app = dev_token_app(ActivityStore(mysql_from_env()), parse_token_config(token_config), public_url.rstrip("/"), hosts)
+            app = dev_token_app(ActivityStore(mysql_from_env()), parse_token_config(token_config), public_url.rstrip("/"), hosts,
+                                reader_from_env())
         else:
             sys.exit("No way to sign in: set CS_MCP_AUTH_DB_PASSWORD (OAuth), or CS_MCP_TOKENS (localhost only, "
                      "`python -m connectstats_mcp token <cs_user_id>`)")

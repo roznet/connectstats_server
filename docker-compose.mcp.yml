@@ -13,9 +13,12 @@
 #                            Also in config.php, 'mcp_allowed_users'
 #   CS_MCP_TOKENS            fixed tokens, on this computer only, never on a server:
 #                            '<sha256>:<cs_user_id>' from `docker compose run --rm --no-deps mcp token <cs_user_id>`
+# and for laps, splits and sets (`fit-reader`; without them the tools say these aren't available):
+#   CS_FIT_READER_SECRET       shared by the two services, 24 characters or more
+#   CS_FIT_READER_DB_PASSWORD  password of its MySQL user (same script)
 #
 #   docker compose run --rm mcp-tests                 # unit + HTTP tests, no database needed
-#   docker compose up -d mcp                          # http://localhost:8090/mcp
+#   docker compose up -d fit-reader mcp               # http://localhost:8090/mcp
 #   docker compose run --rm --no-deps -T mcp stdio --cs-user-id N   # stdio, for `claude mcp add`
 
 services:
@@ -49,8 +52,45 @@ services:
       CS_MCP_TOKENS: ${CS_MCP_TOKENS:-}
       CS_MCP_PUBLIC_URL: ${CS_MCP_PUBLIC_URL:-http://localhost:${MCP_PORT:-8090}}
       CS_MCP_ALLOWED_HOSTS: ${CS_MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*}
+      CS_FIT_READER_SECRET: ${CS_FIT_READER_SECRET:-}
     ports:
       - "127.0.0.1:${MCP_PORT:-8090}:8090"
+
+  # Reads a stored FIT file for `mcp`, which never gets the storage's keys (docker/fit-reader/,
+  # designs/mcp-tools.md, "Reading FIT files"). The image of `app`, so build that one, with another
+  # Apache configuration: one route, no root. Never a published port, never a route in Caddy.
+  fit-reader:
+    image: connectstats-app:${IMAGE_TAG:-latest}
+    pull_policy: never
+    profiles: ["mcp"]
+    user: www-data
+    command: ["apache2-foreground", "-f", "/var/www/html/prod/docker/fit-reader/apache.conf"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,noexec,nosuid,nodev", "/run/apache2:size=1m,mode=1777", "/run/lock/apache2:size=1m,mode=1777"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 100
+    cpus: 1.0
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CS_FIT_READER_SECRET: ${CS_FIT_READER_SECRET:-}
+      CS_FIT_READER_DB_USER: ${CS_FIT_READER_DB_USER:-connectstats_fit_reader}
+      CS_FIT_READER_DB_PASSWORD: ${CS_FIT_READER_DB_PASSWORD:-}
+    volumes:
+      # For the storage's keys. Its database user is replaced by the one above
+      - ${CONFIG_DIR:?set CONFIG_DIR}:/etc/connectstats:ro
+      # The S3 read cache, shared with app and worker
+      - tmp:/var/www/tmp
+    # Refuses who has no secret: Apache and PHP work, and its settings are there
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8091/fit | grep -qx 403"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      start_interval: 1s
 
   mcp-tests:
     build:

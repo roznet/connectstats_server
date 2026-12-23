@@ -1686,7 +1686,7 @@ class GarminProcess {
      *  image at /usr/local/bin/fitjson; config 'fitjson_path' overrides it).
      *  Runs `fitjson activity --no-records -` with the data on stdin, no shell, under a timeout.
      *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
-     *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON).
+     *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON), with the exit code.
      */
     function fit_activity_summary( string $data, int $timeout_seconds = 60 ){
         $binary = $this->api_config['fitjson_path'] ?? '/usr/local/bin/fitjson';
@@ -1694,7 +1694,7 @@ class GarminProcess {
         $pipes = [];
         $proc = proc_open( $command, [ 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'] ], $pipes );
         if( ! is_resource( $proc ) ){
-            throw new \RuntimeException( "cannot start $binary" );
+            throw new \RuntimeException( "cannot start $binary", 127 );
         }
         // fitjson reads all of stdin before writing anything, so writing then reading can't deadlock
         fwrite( $pipes[0], $data );
@@ -1705,7 +1705,7 @@ class GarminProcess {
         fclose( $pipes[2] );
         $status = proc_close( $proc );
         if( $status != 0 ){
-            throw new \RuntimeException( sprintf( 'fitjson exit %d: %s', $status, trim( $errors ) ) );
+            throw new \RuntimeException( sprintf( 'fitjson exit %d: %s', $status, trim( $errors ) ), $status );
         }
         $doc = json_decode( $output, true );
         if( ! is_array( $doc ) || ( $doc['schema'] ?? null ) !== 1 ){

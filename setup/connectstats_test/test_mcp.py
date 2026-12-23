@@ -29,6 +29,9 @@ from .runner import TestSuite
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 API = os.path.join(PROJECT_ROOT, "api", "connectstats")
+FIT_SAMPLE = os.path.join(PROJECT_ROOT, "docker", "dev", "mock", "garmin", "samples", "gearstest.fit")
+STORAGE = "/var/www/data/assets"  # 'save_to_s3_bucket' of docker/dev/config.php
+FIT_FILES = range(990301001, 990301007)  # file_id and asset_id of the FIT files made here
 
 CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata"
 CALLBACK = "http://localhost:51234/callback"
@@ -232,6 +235,8 @@ def _delete(stack: Stack) -> None:
                   "health_summaries", "health_daily", "tokens", "users_usage", "users"):
         stack.execute(f"DELETE FROM `{table}` WHERE cs_user_id IN ({IDS})")
     stack.execute("DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-stack-%'")
+    for table, key in (("fitfiles", "file_id"), ("assets", "asset_id")):
+        stack.execute(f"DELETE FROM {table} WHERE {key} BETWEEN %s AND %s", (FIT_FILES[0], FIT_FILES[-1]))
 
 
 def _users(stack: Stack) -> dict[int, int]:
@@ -378,6 +383,64 @@ def _test_health(stack: Stack) -> None:
                 and stack.call(tokens["access_token"])[1] is not None, off)
     for user in (MAIN, OTHER):
         stack.php("mcp_pair.php", f"--revoke-user={user}")
+
+
+def _test_fit_detail(stack: Stack) -> None:
+    """Laps from a stored FIT file, through the fit-reader service, and what it refuses."""
+    with open(FIT_SAMPLE, "rb") as f:
+        fit = f.read()
+    stored, others, damaged, garbage, gone, no_asset = FIT_FILES
+    path = f"assets/users/{MAIN}/fit/{stored}.fit"
+    os.makedirs(os.path.dirname(os.path.join(STORAGE, path)), exist_ok=True)
+    with open(os.path.join(STORAGE, path), "wb") as f:
+        f.write(fit)
+    for file_id, user, where, data in (
+            (stored, MAIN, f"s3:{path}", None), (others, OTHER, None, fit), (damaged, MAIN, None, fit[:-500]),
+            (garbage, MAIN, None, b"\x0e\x10\x00\x00\x28\x00\x00\x00NOPE" + b"x" * 60), (gone, MAIN, f"s3:assets/users/{MAIN}/fit/gone.fit", None)):
+        stack.execute("INSERT INTO assets (asset_id, file_id, tablename, path, data) VALUES (%s, %s, 'fitfiles', %s, %s)", (file_id, file_id, where, data))
+        stack.execute("INSERT INTO fitfiles (file_id, asset_id, cs_user_id, fileType) VALUES (%s, %s, %s, 'FIT')", (file_id, file_id, user))
+    stack.execute("INSERT INTO fitfiles (file_id, cs_user_id, fileType) VALUES (%s, %s, 'FIT')", (no_asset, MAIN))
+    ids = dict(stack.rows("SELECT summaryId, activity_id FROM activities WHERE summaryId LIKE 'mcp-stack-%'"))
+    _, tokens = connect(stack)
+
+    def detail(file_id: int | None) -> dict:
+        stack.execute("UPDATE activities SET file_id = %s WHERE summaryId = 'mcp-stack-0'", (file_id,))
+        _, answer, why = stack.call(tokens["access_token"], "get_activity", activity_id=ids["mcp-stack-0"], include=["laps", "splits", "sets"])
+        return answer or {"error": why}
+
+    try:
+        got = detail(stored)
+        lap = (got.get("laps") or [{}])[0]
+        want = {"index": 1, "start_offset_s": 0, "timer_s": 3665.2, "elapsed_s": 3665.2, "distance_km": 16.867, "avg_speed_kmh": 16.57, "max_speed_kmh": 38.8,
+                "avg_hr_bpm": 143, "max_hr_bpm": 171, "elevation_gain_m": 238, "elevation_loss_m": 232, "avg_pace": "3:37 /km", "trigger": "session_end"}
+        stack.check("the lap of a stored FIT file", len(got.get("laps") or []) == 1 and lap == want, got)
+        stack.check("no split or set in it: empty lists", got.get("splits") == [] and got.get("sets") == [] and "detail_missing" not in got, got)
+        for name, file_id, says in (("another user's file", others, "no FIT file"), ("a damaged file", damaged, "is damaged"), ("a file that isn't FIT", garbage, "can't be read"),
+                                    ("a file missing from the storage", gone, "right now"), ("a file never downloaded", no_asset, "no FIT file"), ("no file", None, "no FIT file")):
+            got = detail(file_id)
+            stack.check(f"{name}: says why, and never that there are none", "laps" in got and got["laps"] is None and says in got.get("detail_missing", ""), got)
+    finally:
+        os.remove(os.path.join(STORAGE, path))
+        stack.execute("UPDATE activities SET file_id = NULL WHERE summaryId = 'mcp-stack-0'")
+        stack.php("mcp_pair.php", f"--revoke-user={MAIN}")
+
+    reader = os.environ.get("CS_FIT_READER_TEST_ADDRESS", "http://fit-reader:8091")
+    secret = {"X-Fit-Reader-Secret": stack.keep("fit reader secret", os.environ["CS_FIT_READER_SECRET"])}
+    query = f"/fit?file_id={others}&cs_user_id={OTHER}"
+
+    def ask(method: str, path: str, headers: dict) -> tuple[int, dict]:
+        r = stack.pool.request(method, reader + path, headers=headers)
+        return r.status, r.json() if r.data and r.headers.get("content-type") == "application/json" else {}
+
+    status, answer = ask("GET", query, secret)
+    stack.check("the reader passes on the activity's messages, not the user's profile", status == 200 and set(answer["messages"]) == {"session", "lap"}, (status, list(answer)))
+    asked = {"no secret": ask("GET", query, {})[0], "a wrong one": ask("GET", query, {"X-Fit-Reader-Secret": "x" * 32})[0],
+             "no user": ask("GET", f"/fit?file_id={others}", secret)[0], "POST": ask("POST", query, secret)[0], "HEAD": ask("HEAD", query, secret)[0]}
+    stack.check("the reader refuses anything else", asked == {"no secret": 403, "a wrong one": 403, "no user": 400, "POST": 400, "HEAD": 400}, asked)
+    served = {p: s for p in ("/", "/index.php", "/fit/x", "/prod/api/status/api.php", "/api/status/api.php") if (s := ask("GET", p, secret)[0]) not in (403, 404)}
+    stack.check("and serves nothing of the app", not served, served)
+    r = stack.pool.request("GET", f"{stack.app.base_url}/docker/fit-reader/index.php{query[4:]}", headers=secret)
+    stack.check("the app doesn't serve the reader", r.status in (403, 404), r.status)
 
 
 def _test_refusals(stack: Stack) -> None:
@@ -645,6 +708,11 @@ def _test_mysql_users(stack: Stack) -> None:
         "UPDATE mcp_connections SET scopes = 'x' WHERE connection_id = 0", "UPDATE mcp_tokens SET expires_at = 1 WHERE token_hash = ''",
         "UPDATE mcp_tokens SET connection_id = 1 WHERE token_hash = ''",
         *(f"DELETE FROM {t} WHERE 1 = 0" for t in ("mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens"))])
+    fit = refused(os.environ.get("CS_FIT_READER_DB_USER") or "connectstats_fit_reader", os.environ["CS_FIT_READER_DB_PASSWORD"], [
+        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("activities", "fitsession", "tokens", "garmin_oauth2", "users", "health_daily", "mcp_tokens", "assets_s3")),
+        "SELECT callbackURL FROM fitfiles LIMIT 1", "SELECT userAccessToken FROM fitfiles LIMIT 1", "UPDATE fitfiles SET cs_user_id = 1 WHERE file_id = 0",
+        "UPDATE assets SET data = NULL WHERE asset_id = 0", "DELETE FROM assets WHERE asset_id = 0", "CREATE TABLE fit_x (a INT)"])
+    stack.check("the FIT reader's MySQL user can only look up a file", not fit, fit)
     # `status` may not exist: unknown column and forbidden column are then the same answer
     stack.check("the sign-in's MySQL user can't read an activity, nor change whose a connection is", not auth, auth)
 
@@ -688,6 +756,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
         _test_whole_path(stack)
         _test_from_the_app(stack, token_ids)
         _test_health(stack)
+        _test_fit_detail(stack)
         _test_refusals(stack)
         _test_parallel(stack)
         _test_reuse_and_expiry(stack)

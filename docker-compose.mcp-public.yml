@@ -10,7 +10,7 @@
 #   CS_MCP_ALLOWED_USERS     who may connect. Empty: nobody
 # And a folder ${DATA_DIR}/mcp-log that the group APP_GID can write.
 #
-#   docker compose up -d --no-deps mcp     # on. Its profile stays: a plain `up` never starts it
+#   docker compose up -d --no-deps fit-reader mcp     # on. Its profile stays: a plain `up` never starts it
 #   docker compose stop mcp                # off, also after a reboot. The app doesn't notice
 
 services:
@@ -23,6 +23,7 @@ services:
     networks: !override
       mcp-db:
       mcp-web:
+      mcp-fit:
     volumes:
       - ${DATA_DIR:?set DATA_DIR}/mcp-log:/var/log/mcp
     # As the others in docker-compose.prod.yml: what isn't in its own log file (a crash, a refusal to
@@ -38,6 +39,17 @@ services:
       CS_MCP_LOG_DIR: /var/log/mcp
       # Fixed tokens are for one's own computer
       CS_MCP_TOKENS: ""
+
+  # On the default network for MySQL and the storage. `mcp` reaches it on a network of their own
+  fit-reader:
+    restart: unless-stopped
+    networks:
+      default:
+      mcp-fit:
+    logging:
+      driver: journald
+      options:
+        tag: connectstats-fit-reader
 
   db:
     networks:
@@ -62,9 +74,13 @@ services:
       - ${DATA_DIR}/mcp-log:/var/www/mcp-log:ro
 
 networks:
-  # No way out of either (`internal`), and no address of the server itself on them (`isolated`):
-  # the service reaches MySQL and Caddy, nothing else.
+  # No way out of any (`internal`), and no address of the server itself on them (`isolated`):
+  # the service reaches MySQL, Caddy and the FIT reader, nothing else.
   mcp-db:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  mcp-fit:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated

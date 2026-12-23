@@ -50,6 +50,8 @@ class Deploy(unittest.TestCase):
         self.assertTrue(deploy.mcp_image_changed(code))
         self.assertFalse(deploy.mcp_image_changed(docs))
         self.assertEqual(deploy.mcp_plan("", code)[0], "skip")
+        self.assertEqual(deploy.fit_reader_settings("CS_FIT_READER_SECRET\nCS_FIT_READER_DB_PASSWORD")[0], "ok")
+        self.assertEqual(deploy.fit_reader_settings("CS_FIT_READER_SECRET")[:2], ("warn", "CS_FIT_READER_DB_PASSWORD not set"))
         self.assertEqual(deploy.mcp_plan("exited", code)[0], "warn")
         self.assertEqual(deploy.mcp_plan("running", docs), ("ok", "running", "build and switch it too, nothing changes in it"))
 

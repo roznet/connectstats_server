@@ -436,3 +436,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-22: MCP sign-in built on the local stack (issue #55): OAuth service in `mcp_server/`, pairing in PHP, access ending with every sign-out. Not deployed.
 - 2026-12-22: Server half of the app's *Connect Claude* built on the local stack (issue #57): endpoints, logout call, pushes, conversion of the history at the first connection. Not deployed.
 - 2026-12-22: Next MCP tools designed and checked against real data ([mcp-tools](mcp-tools.md)). Laps, splits and sets go into `get_activity`; FIT files are read on demand, not copied into the database.
+- 2026-12-23: `fit-reader` and `get_activity(include=[laps, splits, sets])` built on the local stack (first half of issue #65). Not deployed. Streams, interval stats and moving time are next.
