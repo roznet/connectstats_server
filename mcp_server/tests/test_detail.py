@@ -220,6 +220,13 @@ def test_records_are_asked_for_and_must_come(service):
     assert FitReader(service.url, "s3cret").read(7, 501, records=True).status == "unavailable"
 
 
+def test_too_long_an_answer_is_not_unavailable(service, monkeypatch, caplog):
+    monkeypatch.setattr("connectstats_mcp.fit_reader.MAX_BYTES", 40)
+    service.reply = (200, b'{"status":"ok","messages":{},"records":{}}', {})
+    assert FitReader(service.url, "s3cret").read(7, 501, records=True).status == "too_long"
+    assert "over 40 bytes" in caplog.text and "s3cret" not in caplog.text
+
+
 def test_no_reader_at_all(caplog):
     assert FitReader("http://127.0.0.1:1", "s3cret").read(7, 501).status == "unavailable"
     assert "fit-reader: failed, URLError" in caplog.text

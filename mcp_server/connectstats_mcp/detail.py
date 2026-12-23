@@ -69,6 +69,7 @@ NOT_READ = {
     "no_session": "The stored FIT file of this activity holds no activity data, so its laps, splits, sets and streams aren't known.",
     "no_records": "The FIT file of this activity holds no record during it, only totals: there are no streams.",
     "no_leg": "The FIT file has no session that starts with this leg, so what belongs to it isn't known. Ask for the parent activity.",
+    "too_long": "The recording of this activity is too long to be read here, and trying again won't help. That says nothing about what it had.",
     "unavailable": "The inside of an activity can't be read right now. This says nothing about what it has: try again later.",
 }
 NOT_READ |= {"not_found": NOT_READ["no_file"], "no_fit_file": NOT_READ["no_file"]}

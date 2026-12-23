@@ -88,7 +88,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 - Read only, with its own MySQL user: SELECT on the columns of `fitfiles` and `assets` that it needs (`fitfiles.cs_user_id` says whose file it is, so it doesn't need `activities`). MySQL's init scripts run only on an empty data folder, so on production this user is created by hand, like the MCP ones (`create_db_user.sh`), before the reader starts.
 - Reuses `data_from_asset_row()` (S3 cache kept 3 days), `fit_missing_bytes()` and the `fitjson` call, with records only for `records=1`. Limits: 10 s for S3, 10 s for `fitjson`, 10 MB for the answer, 4 requests at once, memory and CPU of the container.
 - Measured before: S3 read about 80 ms, full `fitjson` p50 34 ms, p99 about 1 s.
-- Stopped or failing: the tools say detail isn't available right now, never that the activity has none.
+- Stopped or failing: the tools say detail isn't available right now, never that the activity has none. An answer over 10 MB (about 29 hours of records, one per second): they say it is too long, as asking again wouldn't help.
 
 | Part | Where |
 |---|---|

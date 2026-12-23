@@ -84,7 +84,7 @@ async def test_a_long_stream_is_cut_and_goes_on(store, ride):
     assert rest["points"] == 50 and not rest["truncated"]
 
 
-@pytest.mark.parametrize("status,says", [("damaged", "is damaged"), ("unavailable", "right now"), ("not_found", "no FIT file")])
+@pytest.mark.parametrize("status,says", [("damaged", "is damaged"), ("unavailable", "right now"), ("too_long", "too long"), ("not_found", "no FIT file")])
 async def test_not_read_is_never_empty(store, ride, status, says):
     for tool, key, args in (("get_streams", "streams", {}), ("get_interval_stats", "intervals", {"intervals": [{"start_s": 0, "end_s": 9}]})):
         out = await call(store, Fake(FitFile(status)), tool, ride, **args)

@@ -17,8 +17,9 @@ from .audit import FAILURE
 log = logging.getLogger("connectstats_mcp.audit")
 
 TIMEOUT = 25  # seconds. The reader gives up on the storage and on the parser after 10 each
-MAX_BYTES = 10_000_000
+MAX_BYTES = 10_000_000  # with its records, about 29 hours at one per second
 UNAVAILABLE = "unavailable"
+TOO_LONG = "too_long"
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,8 @@ class FitReader:
             with self._opener.open(request, timeout=TIMEOUT) as response:
                 body = response.read(MAX_BYTES + 1)
             if len(body) > MAX_BYTES:
-                raise ValueError("answer too large")
+                log.error("fit-reader: answer over %d bytes", MAX_BYTES, extra=FAILURE)
+                return FitFile(TOO_LONG)  # asking again gives the same
             answer = json.loads(body)
             status, messages = answer["status"], answer.get("messages") or {}
             if records and status == "ok" and not isinstance(answer.get("records"), dict):
