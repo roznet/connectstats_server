@@ -48,17 +48,19 @@
  *   laps, splits and sets are left out (split zones are not in seconds on recent watches)
  * - active_sets, total_reps: strength `set` messages of type active
  * - moving_s: time in movement, by a rule per sport (moving_time()), from the records. NULL without
- *   records and for sports without a rule. Since version 2
+ *   records and for sports without a rule. Since version 2; version 3 leaves stops out of trail runs
  * - best_efforts: NULL, not computed yet
  *
  * Bump VERSION when a definition changes: reprocess_activity_metrics.php refills older rows.
  */
 class ActivityMetrics {
 
-    const VERSION = 2;
+    const VERSION = 3;
 
-    /** Moving is at least this fast, in m/s. Cycling: within 1 to 4% of Strava on two rides */
+    /** Moving is at least this fast, in m/s. Cycling: up to 5% below Strava on 26 rides */
     const MOVING_CYCLING = 0.5;
+    /** Trail running: within 2% of Strava on four runs. No vertical rule: it would hide the short stops of a climb */
+    const MOVING_TRAIL = 0.5;
     const MOVING_ON_FOOT = 0.3;
     /** or, on foot, climbs or descends this fast: a steep climb on skis is slow on the map. 3 m in a minute */
     const MOVING_VERTICAL = 0.05;
@@ -416,18 +418,27 @@ class ActivityMetrics {
      * Seconds in movement, or NULL when it can't be said. Garmin's average speed leaves out pauses but not
      * standing still, and no single speed separates the two in every sport:
      * - running: the timer's time, as runners stop their watch
+     * - trail running: faster than MOVING_TRAIL, as they stop on the way without it
      * - cycling: faster than MOVING_CYCLING
      * - hiking, walking, ski touring...: faster than MOVING_ON_FOOT, or climbing or descending
      */
     static function moving_time( array $session, array $columns, array $events, bool $single ) : ?float {
         $sport = strval( $session['sport'] ?? '' );
         $timer = self::num( $session['total_timer_time'] ?? null );
-        if( $sport === 'running' ){
+        $trail = $sport === 'running' && ( $session['sub_sport'] ?? null ) === 'trail';
+        if( $sport === 'running' && ! $trail ){
             return $timer;
         }
         $touring = in_array( $sport, [ 'alpine_skiing', 'snowboarding' ], true ) && ( $session['sub_sport'] ?? null ) === 'backcountry';
         $on_foot = $touring || in_array( $sport, self::ON_FOOT, true );
-        $at_least = $on_foot ? self::MOVING_ON_FOOT : ( in_array( $sport, [ 'cycling', 'e_biking' ], true ) ? self::MOVING_CYCLING : null );
+        $at_least = null;
+        if( $on_foot ){
+            $at_least = self::MOVING_ON_FOOT;
+        }else if( $trail ){
+            $at_least = self::MOVING_TRAIL;
+        }else if( in_array( $sport, [ 'cycling', 'e_biking' ], true ) ){
+            $at_least = self::MOVING_CYCLING;
+        }
         $start = self::num( $session['start_time'] ?? null );
         $times = $columns['timestamp'] ?? [];
         if( $at_least === null || $start === null || count( $times ) < 2 ){

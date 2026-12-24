@@ -148,6 +148,9 @@ $bike = [ 'sport' => 'cycling' ];
 $columns = [ 'timestamp' => [ 1000, 1001, 1005, 1011, 1012 ], 'speed' => [ 0, 5, 0.4, 0.5, null ], 'distance' => [ 0, 5, 7, 10, 14 ] ];
 check( 'cycling: the time of the records that move', moving( $bike, $columns ) == 1 + 6 + 1, json_encode( moving( $bike, $columns ) ) );
 check( 'running: the timer', moving( [ 'sport' => 'running', 'total_timer_time' => 600.5 ], $columns ) == 600.5 );
+$trail = [ 'sport' => 'running', 'sub_sport' => 'trail' ];
+check( 'trail running: the time of the records that move', moving( $trail, $columns ) == 1 + 6 + 1, json_encode( moving( $trail, $columns ) ) );
+check( 'trail running without records: NULL, not the timer', moving( $trail, [] ) === null );
 check( 'no rule for the sport, no record: NULL', moving( [ 'sport' => 'swimming' ], $columns ) === null && moving( $bike, [] ) === null );
 check( 'no speed nor distance: NULL', moving( $bike, [ 'timestamp' => [ 1000, 1001 ], 'speed' => [ null, null ] ] ) === null );
 $columns = [ 'timestamp' => [ 1000, 1010, 1100, 1110 ], 'speed' => [ 5, 5, 5, 5 ], 'distance' => [ 0, 50, 90, 140 ] ];
@@ -160,6 +163,7 @@ $climb = [ 'timestamp' => array_map( function( $t ){ return 1000 + $t; }, $minut
 $tour = [ 'sport' => 'alpine_skiing', 'sub_sport' => 'backcountry' ];
 check( 'ski touring: a steep climb is moving, the rest after it is not', abs( moving( $tour, $climb ) - 600 ) <= 30, json_encode( moving( $tour, $climb ) ) );
 check( 'on a bike it would not be', moving( $bike, $climb ) == 0 );
+check( 'nor on a trail run: a stop in a climb is a stop', moving( $trail, $climb ) == 0 );
 check( 'downhill skiing: lifts, so no rule', moving( [ 'sport' => 'alpine_skiing' ], $climb ) === null );
 
 // What import does with records: a script stands in for fitjson and says how it was called

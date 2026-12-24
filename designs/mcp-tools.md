@@ -60,12 +60,13 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 - HR zones, maximum and threshold HR are presented as in force for that activity.
 - `sources` replaces the single `source` of a list.
 
-**Moving time** isn't in the files, and Garmin's average speed is distance over *timer* time: pauses are out, standing still isn't. Computed from the records and stored in `activity_metrics.moving_s` (`ActivityMetrics::moving_time()`, version 2, issue #65), shown as `moving_time_s`. One threshold doesn't fit all:
+**Moving time** isn't in the files, and Garmin's average speed is distance over *timer* time: pauses are out, standing still isn't. Computed from the records and stored in `activity_metrics.moving_s` (`ActivityMetrics::moving_time()`, since version 2, issue #65), shown as `moving_time_s`. One threshold doesn't fit all:
 - Running: timer time, treadmill and files without records included.
-- Cycling: 0.5 m/s was within 1 to 4% of Strava on two rides.
-- Hiking and ski touring: vertical movement must count too. At 1 m/s, a steady climb of 100 min counts as 14 min. So: 0.3 m/s, or 3 m up or down in a minute. Also walking, mountaineering, snowshoeing and cross-country skiing. **These two limits are chosen, not checked against real tours yet.**
+- Trail running (version 3): 0.5 m/s. People stop on the way without stopping the watch: timer time was 5 to 13% above Strava. At 0.5 m/s, four runs without a pause are within 2%. (With a pause, Strava gives the timer's time, so those runs can't be compared.) The vertical rule below isn't used: it hid short stops in a climb, 3 to 9% above Strava. The step cadence agrees: below 0.3 m/s there were almost no steps, and on 12 runs less than a minute each had steps below 0.5 m/s. No records: no value.
+- Cycling: 0.5 m/s, 0.3 to 5% below Strava on 26 rides (2.4% on average).
+- Hiking and ski touring: vertical movement must count too. At 1 m/s, a steady climb of 100 min counts as 14 min. So: 0.3 m/s, or 3 m up or down in a minute. Also walking, mountaineering, snowshoeing and cross-country skiing. Two ski tours were 0.1% below and 4.6% above Strava. The vertical rule may hide short stops there too, as on trail runs: not checked.
 - Other sports have no rule and no value: on a downhill ski day, lifts would count as moving.
-- Import parses the records for it, for every user: about 2.5 times the parsing (p50 34 ms instead of 14 ms, "Droplet benchmark" in [health-mcp](health-mcp.md)), and 50 MB of PHP memory for a 12-hour file. A file over 8 MB, or one that fails with its records, is imported without them: no moving time (running keeps it), everything else as before. The other values stay the same, checked on 9 files.
+- Import parses the records for it, for every user: about 2.5 times the parsing (p50 34 ms instead of 14 ms, "Droplet benchmark" in [health-mcp](health-mcp.md)), and 50 MB of PHP memory for a 12-hour file. A file over 8 MB, or one that fails with its records, is imported without them: no moving time (running keeps it, except on trails), everything else as before. The other values stay the same, checked on 9 files.
 - **Activities from before have none until they are parsed again**: `reprocess_activity_metrics.php --user=N --execute`. A user who connects for the first time gets it with the conversion of their history; one whose history is done doesn't. The tools leave it out and tell Claude not to take the duration instead.
 
 ## Step 2: inside a session
@@ -147,7 +148,9 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 - Power is the watch's own field. A Stryd's, which is a developer field, isn't read.
 - No cache of the parsed file: each call parses it again.
 
-**Not verified yet**: a file recorded at irregular intervals (only invented ones in the tests), and streams against Strava.
+**Checked against Strava** (2026-12-24, one run with three pauses): laps have the same distance, times within 1 s, average HR within 1 bpm; stream samples are equal, around the pauses too.
+
+**Not verified yet**: a file recorded at irregular intervals (only invented ones in the tests).
 
 ## Step 3: sections
 
@@ -170,7 +173,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 The first and the third need real data on the server: to check there after the deploy and `health.php N --rebuild`.
 
 - Every night equal to the Garmin CSV export, on the values in "Health values" above. Not the HRV average, which is our own calculation.
-- Laps and streams equal to Strava for one run: time, distance and HR. Both can be checked once the reader is deployed.
+- Laps and streams equal to Strava for one run: time, distance and HR. Done 2026-12-24.
 - A long flight west: one row per date, no night missing or twice.
 - An activity-only connection still works after `health:read` exists, and gets no health.
 
