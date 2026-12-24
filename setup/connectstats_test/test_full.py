@@ -11,7 +11,7 @@ import time
 from .client import ConnectStatsClient, Response
 from .config import Config
 from .runner import TestSuite
-from . import test_bugreport, test_mcp_app, test_queue, test_schema
+from . import test_bugreport, test_delete_user, test_mcp_app, test_queue, test_schema
 
 
 # __file__ is setup/connectstats_test/test_full.py → up 2 = setup/, up 3 = project root
@@ -1573,6 +1573,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13g. The app's MCP endpoints over HTTP
     test_mcp_app.run(client, config, suite)
+
+    # Deleting one user
+    test_delete_user.run(client, config, suite, api_dir)
 
     # 14. Run schema checks
     test_schema.run(config, suite)

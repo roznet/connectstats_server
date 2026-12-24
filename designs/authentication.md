@@ -202,6 +202,7 @@ See [oauth2-migration](oauth2-migration.md) for the plan and status. In code:
 - **Server → Garmin:** `Auth::get_url_data_for_user()` uses Bearer when the Garmin user has a `garmin_oauth2` row, otherwise OAuth 1.0. `GarminOAuth2` refreshes access tokens under a per-user `GET_LOCK` (refresh tokens are single use) and removes the user's credentials when Garmin rejects a refresh for good.
 - **Logout:** clears the phone, and ends the user's MCP connections (`mcp_logout`, once the app calls it). `user_disconnect` (Garmin DELETE + clear credentials) exists but the app doesn't call it; Garmin access is removed only for dormant users (`deregister_dormant_users.php`) or on Garmin's deregistration webhook.
 - **MCP connections end with the credentials**: whatever clears an app login (`user_disconnect`, `GarminOAuth2::remove_user()`, `deregister_dormant_users.php`) goes through `McpPairing::sign_out()`, which ends the user's MCP connections in the same transaction. New code that clears `server_token_hash` or a secret must do the same. The app's logout keeps its credentials on the server, so it ends them with a call of its own, `mcp_logout`, from the app version that has it.
+- **Deleting a user** for good, at their request: `delete_user.php` ([user-deletion](user-deletion.md)).
 
 ## MCP
 

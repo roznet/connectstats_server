@@ -50,6 +50,11 @@ Push per new activity through APNs, sent once the FIT file is in, with type, dis
 Garmin history for new users: 3 months requested automatically at first use, in paced 30-day windows (`lib/Backfill.php`). Longer history on request is phase 2.
 → Full doc: backfill.md
 
+### user-deletion
+Deleting everything about one user on request, and disconnecting them from Garmin: `connectstats/delete_user.php`, command line only, with its gates, order, and what it doesn't cover.
+Key exports: `UserDeletion` (`api/lib/UserDeletion.php`)
+→ Full doc: user-deletion.md
+
 ### bugreport
 In-app bug report submission, storage, and admin review.
 → Full doc: bugreport.md
