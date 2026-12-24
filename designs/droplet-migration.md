@@ -99,7 +99,7 @@ Code-level PHP 8 findings and fixes are in [php-upgrade](php-upgrade.md). That d
   - Inactive users (180 days) with `--include-orphans`: 44k activities, 29k fitfiles, 2.8k assets and S3 files
   - New code on master keeps these small: weather rows without data aren't stored, retention in `runmaintenance.php` and `queue.php`. The old box isn't getting it (short-lived)
 - [ ] Weather (pending decision): delete Visual Crossing `"info":"No data available"` placeholders (~450k since Apr 2023) and error rows (~15k Dark Sky errors, ~3k `403`, ~1k `[]`). Dark Sky rows (587k, until 2023-04-01) are real data but large (~2.5 KB each)
-- [ ] Weather placeholders are 40–45% of new rows and each costs a Visual Crossing query: check whether fetching right after upload is too early
+- [x] Weather placeholders are 40–45% of new rows and each costs a Visual Crossing query: check whether fetching right after upload is too early. It was: see [weather-integration](weather-integration.md)
 - [ ] Decide retention (see Decisions)
 - [x] Decide Garmin deregistration: yes, 1 year cutoff, run tracked in [oauth2-migration](oauth2-migration.md)
 

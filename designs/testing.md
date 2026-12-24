@@ -121,7 +121,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (372 tests)
+### `full` — End-to-End Integration (420 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -129,6 +129,7 @@ Destructive — resets the database, then:
 1b. **Push notifications (integration)**: `php setup/test_notifications_db.php`, run from `api/garmin`: database rules against a mock APNs, see [notifications](notifications.md#testing)
 1c. **Backfill (integration)**: `php setup/test_backfill_db.php`, run from `api/garmin`: trigger rules, pacing, Garmin's answers against the backfill mock, see [backfill](backfill.md#testing). The OAuth 2.0 part (12) also checks that the new user's first Bearer search gets their backfill requested
 1d. **Health data**: `php setup/test_health.php` (unit tests of `HealthSummary` on the invented `sample-health-pushes.json`: keys, local dates, replace rules, columns, ranges; also runs alone), then `php setup/test_health_db.php` from `api/garmin` (own rows only): flag, mixed pushes, duplicates, `dailies` growth, tentative then final sleep, objects kept, skipped records without values in `error_health`, 503 on a database failure (by renaming `health_daily`), a forced deadlock retried, rebuild, disable, daily cleanup, health backfill kinds against the mock. Section 13b then goes over HTTP: 400, the keyed URL, `health.php`, logout, deregistration and login keeping the data, the inactive-users cleanup deleting it
+1e. **Weather**: `php setup/test_weather_db.php`, run from `api/garmin`, own rows only: both weather services mocked, see [weather-integration](weather-integration.md#testing)
 2. **Register**: 2 test users via `/api/connectstats/user_register`
 3. **Upload**: POST `sample-backfill-activities.json` (24 activities) and `sample-file-local.json` to Garmin webhook endpoints
 4. **Process**: Wait for queue worker (polls `processed_ts`), fall back to running `runactivities.php` / `runfitfiles.php` directly
