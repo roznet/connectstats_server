@@ -31,6 +31,8 @@ CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 CLAUDE_BACK = "https://claude.ai/api/mcp/auth_callback"
 CODE = "https://claude.ai/oauth/claude-code-client-metadata"
 CODE_BACK = "http://localhost:51234/callback"
+ANTIGRAVITY = "https://antigravity.google/oauth/client-metadata.json"
+ANTIGRAVITY_BACK = "https://antigravity.google/oauth-callback"
 DAY = 86400
 CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0 Safari/537.36"
 
@@ -206,7 +208,7 @@ def invalid(response, error="invalid_grant", status=400):
 # --- what works
 
 @pytest.mark.parametrize("client_id,redirect_uri", [(CLAUDE, CLAUDE_BACK), (CODE, CODE_BACK), (CODE, "http://127.0.0.1:1/callback"),
-                                                    (CODE, "http://localhost/callback")])
+                                                    (CODE, "http://localhost/callback"), (ANTIGRAVITY, ANTIGRAVITY_BACK)])
 def test_the_whole_way(service, client_id, redirect_uri):
     s = SignIn(service, client_id, redirect_uri)
     tokens = s.connect()
@@ -279,6 +281,26 @@ def test_wrong_client_or_redirect_is_never_redirected(service, changes):
 def test_claude_ai_has_no_free_port(service):
     s = SignIn(service, CLAUDE, "https://claude.ai:444/api/mcp/auth_callback")
     assert s.start().status_code == 400
+
+
+@pytest.mark.parametrize("redirect_uri", [
+    CODE_BACK, CLAUDE_BACK, "http://localhost/oauth-callback", "https://antigravity.google:444/oauth-callback",
+    ANTIGRAVITY_BACK + "/", ANTIGRAVITY_BACK + "?x=1", "http://antigravity.google/oauth-callback",
+    "https://antigravity.google.evil.example/oauth-callback", "https://antigravity.google.com/oauth/callback",
+])
+def test_antigravity_only_returns_to_its_page(service, redirect_uri):
+    r = SignIn(service, ANTIGRAVITY, redirect_uri).start()
+    assert r.status_code == 400 and "location" not in r.headers
+
+
+def test_warning_when_the_code_is_copied_by_hand(service):
+    """On every page before the code: someone else may have started the sign-in."""
+    for client_id, back, warns in ((ANTIGRAVITY, ANTIGRAVITY_BACK, True), (CLAUDE, CLAUDE_BACK, False), (CODE, CODE_BACK, False)):
+        s = SignIn(service, client_id, back)
+        s.start()
+        seen = [s.browser.get("/pair"), s.type("AAAA-AAAA"), s.type(service.phone.pair()), s.browser.get("/pair")]
+        assert [r.status_code for r in seen] == [200, 400, 200, 200]
+        assert ["Did someone send you here?" in r.text for r in seen] == [warns] * 4
 
 
 def test_a_repeated_parameter_is_refused(service):
@@ -604,6 +626,15 @@ def test_code_expires(service):
     code = s.code()
     service.db.offset = 61
     invalid(s.exchange(code))
+
+
+def test_a_code_copied_by_hand_has_five_minutes(service):
+    s, late = (SignIn(service, ANTIGRAVITY, ANTIGRAVITY_BACK) for _ in range(2))
+    code, late_code = s.code(), late.code()
+    service.db.offset = 290
+    assert s.exchange(code).status_code == 200
+    service.db.offset = 301
+    invalid(late.exchange(late_code))
 
 
 def test_a_token_only_does_its_own_job(service):

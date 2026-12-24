@@ -8,7 +8,7 @@ The data is health and location data, and the address is public. Rule for every 
 
 | Access | For | Authentication |
 |---|---|---|
-| Public HTTPS | claude.ai (web, desktop, mobile) and Claude Code; Antigravity later | OAuth 2.1, approved in the ConnectStats app |
+| Public HTTPS | claude.ai (web, desktop, mobile), Claude Code and Google Antigravity | OAuth 2.1, approved in the ConnectStats app |
 | stdio over SSH | Us, as a fallback until the public service has proved itself | SSH access to the server. No port opened |
 | Fixed token (`CS_MCP_TOKENS`) | Local development only | **Not accepted on the public address** |
 
@@ -32,19 +32,19 @@ The fixed tokens never expire and have no owner to ask again, the weakest creden
 
 ## Clients: a fixed list, no registration
 
-The clients identify themselves with a *client ID metadata document* (CIMD): the `client_id` is a URL their maker publishes. Checked 2026-12-20:
+The clients identify themselves with a *client ID metadata document* (CIMD): the `client_id` is a URL their maker publishes. Checked 2026-12-20, Antigravity's again on 2026-12-24:
 
 | Client | `client_id` | Redirect | When |
 |---|---|---|---|
 | claude.ai, desktop, mobile | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` | First version |
 | Claude Code | `https://claude.ai/oauth/claude-code-client-metadata` | `http://localhost/callback`, `http://127.0.0.1/callback`, any port | First version |
-| Google Antigravity (app, CLI, IDE 2.6.0 or later) | `https://antigravity.google/oauth/client-metadata.json` | `https://antigravity.google/oauth-callback` | With the first tester |
+| Google Antigravity (app, CLI, IDE 2.6.0 or later) | `https://antigravity.google/oauth/client-metadata.json` | `https://antigravity.google/oauth-callback` | Added 2026-12-24, for our own account first |
 
 - **The enabled clients are written in our code, with their redirects. Any other `client_id` is refused.** No registration endpoint (dynamic registration is open to anyone, and deprecated in the 2026-07-28 spec), no clients table, and we never fetch a URL a caller gave us (no SSRF).
 - If one of the documents changes, logins fail closed until we update the code. A scheduled check can compare them and warn.
 - Redirects match exactly. The only exception is the port, and only for Claude Code's two loopback addresses (RFC 8252).
 - All are public clients: no secret. PKCE (S256, required) protects the code. Nothing stops another program from using Claude Code's `client_id`, but its code can only go to the computer where the pairing code was typed. Someone who follows a stranger's link ends on a dead `localhost` address that holds the code: our page says never to give that address to anyone.
-- **Antigravity's sign-in is the easiest to abuse**, so it comes later: its page shows the authorization code, and the user copies it into Antigravity. Someone could start a sign-in on their own computer, send the link to a user, and ask for the code "to finish the setup". PKCE doesn't help, as the attacker started the sign-in. For this client our page and the app both say: only continue if you started this in Antigravity yourself, and never send the code to anyone.
+- **Antigravity's sign-in is the easiest to abuse**, so it came later: its page shows the authorization code, and the user copies it into Antigravity. Someone could start a sign-in on their own computer, send the link to a user, and ask for the code "to finish the setup". PKCE doesn't help, as the attacker started the sign-in. For this client (`by_hand` in `oauth.py`) both our pages, before and after the pairing code, say to stop if someone sent you there and never to send the code to anyone, and `mcp_pair.php` says it before Allow. The app must say it too, before anyone else uses it: to do in the app.
 - Antigravity's *Remote Agents* run at Google, don't use CIMD and need open registration or fixed credentials: not supported.
 - Adding a client is a code change and a review: who gets the data, where it redirects, how its sign-in can be abused.
 
@@ -310,7 +310,8 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 8. [ ] New tools (health, trends, laps) are then built and tested through this connection
 9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes, **and logout calling `mcp_logout` so that access ends**. The server half is built (issue #57), deploy it first. Released, then our own account paired again from the app
 10. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
-   - Antigravity added to the clients, with its warnings and its own review
+   - [x] Antigravity added to the clients, with the warnings on our pages (2026-12-24)
+   - its sign-in tried on our own account, and the same warning in the app's Allow screen
    - they have the app version of step 9: the command line is never used for anyone else
    - the two accounts tested against each other on the real service: lists, an activity by its ID, totals, health
    - they agree in writing to what is shared, locations included, and that it goes to Google through Antigravity. Activities only at first

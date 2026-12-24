@@ -153,7 +153,7 @@ if ($pairing === false) {
 }
 $id = $pairing['pairing_id'];
 printf("Code for user %d: %s\n", $cs_user_id, $pairing['code']);
-printf("Type it within %d minutes on the page Claude opened. Never give it to anyone.\n", $pairing['expires_in'] / 60);
+printf("Type it within %d minutes on the page your AI client opened. Never give it to anyone.\n", $pairing['expires_in'] / 60);
 
 $wait_for = function (array $states) use ($mcp, $id, $cs_user_id) {
     while (true) {
@@ -175,6 +175,7 @@ if ($state['state'] !== 'typed') {
 }
 printf("\n%s wants to connect, from %s, and returns to %s.\nIt will read: %s (activities include where they took place)\n",
        $safe($state['client']), $safe($state['browser']), $safe($state['returns_to']), implode(', ', $state['scopes']));
+printf("Only allow it if you started this in %s yourself, just now. If its page then shows a code, never send that code to anyone.\n", $safe($state['client']));
 printf("Allow, within %d seconds? Type yes to allow: ", $state['expires_in']);
 $answer = fgets(STDIN);
 if ($answer === false || strtolower(trim($answer)) !== 'yes') {

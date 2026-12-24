@@ -343,7 +343,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 ### MCP server
 
 - Separate service (Python, official MCP SDK / FastMCP) in its own container. It reads the database and FIT assets and never calls Garmin
-- **Auth and security: [mcp-auth](mcp-auth.md)** (built on the local stack, issue #55). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude (Antigravity later), permissions per connection (`activities:read`, `health:read`). The user pairs with a code shown in the ConnectStats app and allows the connection there: no app, no access. Garmin isn't involved
+- **Auth and security: [mcp-auth](mcp-auth.md)** (built on the local stack, issue #55). `https://mcp.connectstats.app/mcp`, OAuth 2.1 with our own authorization server, only the published clients of Claude and Google Antigravity, permissions per connection (`activities:read`, `health:read`). The user pairs with a code shown in the ConnectStats app and allows the connection there: no app, no access. Garmin isn't involved
 - **Tools** (read only): [mcp-tools](mcp-tools.md), which replaces the list that was here (2026-12-22)
 - Responses say where each number comes from (Garmin field vs computed) and keep Garmin's sleep descriptors
 

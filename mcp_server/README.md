@@ -137,6 +137,13 @@ In Claude Code, `/mcp`, then *Authenticate*: the page asks for the code of the l
 then shows what is connecting and asks yes or no. `mcp_pair.php --list` shows the connections,
 `--revoke=<id>`, `--revoke-user=<id>` and `--revoke-all` end them.
 
+In Google Antigravity, `~/.gemini/config/mcp_config.json`, then *Authenticate*. After pairing, Google's page shows a
+code to copy into Antigravity within 5 minutes:
+
+```json
+{"mcpServers": {"connectstats": {"serverUrl": "http://localhost:8090/mcp"}}}
+```
+
 With a fixed token instead: `docker compose run --rm --no-deps mcp token <cs_user_id>`, put the hash
 in `CS_MCP_TOKENS`, empty `CS_MCP_AUTH_DB_PASSWORD`, and add the server with
 `--header "Authorization: Bearer <token>"`.
