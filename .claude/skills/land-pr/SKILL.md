@@ -66,8 +66,8 @@ pending with what already passed locally:
      between the start of the run and the commit. Not sure → it doesn't count.
    - the head contains all of `origin/main` (`git fetch origin`, then
      `git merge-base --is-ancestor origin/main <head-sha>`): CI tests the branch merged with `main`.
-2. **Same tests?** Read `.github/workflows/tests.yml`, it is the list of what CI runs. As of
-   2026-12-24:
+2. **Same tests?** Read `.github/workflows/tests.yml`, it is the list of what CI runs. The table is
+   from 2026-12-24: where the two differ, the workflow is right, and the table gets fixed in Step 4.
 
    | CI | Local equivalent |
    |---|---|
