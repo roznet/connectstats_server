@@ -211,7 +211,7 @@ CREATE TABLE weather (
     file_id BIGINT(20) UNSIGNED PRIMARY KEY,
     cs_user_id BIGINT(20) UNSIGNED,
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    json TEXT                      -- Weather API response (JSON string)
+    json TEXT                      -- {"visualCrossing": {...}} whatever the source, see weather-integration.md
 );
 ```
 

@@ -39,7 +39,7 @@ File storage options (S3, local, MySQL).
 → Full doc: storage.md
 
 ### weather-integration
-Weather API integrations.
+Weather at the start of an activity, asked once at the FIT extract: Visual Crossing Timeline, then Open-Meteo, stored in the one format every app build reads (`lib/Weather.php`).
 → Full doc: weather-integration.md
 
 ### notifications

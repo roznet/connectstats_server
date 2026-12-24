@@ -85,10 +85,11 @@ $api_config = array(
     // OPTIONAL local read cache for S3 files (must exist). Docker: '/var/www/tmp/s3_cache'
     //'s3_cache_local' => '/var/www/tmp/s3_cache',
 
-    // OPTIONAL Key to a weather provider, so weather can be downloaded for
-    // activities
+    // OPTIONAL key to Visual Crossing, to store the weather of recent activities (designs/weather-integration.md)
     //'visualCrossingKey' => '',
-    //'openWeatherMapKey' => '',
+    // OPTIONAL sources, asked in this order until one has data. Default: both with a visualCrossingKey,
+    // none without. Open-Meteo needs no key, but its free service is for non-commercial use, with attribution
+    //'weather_sources' => array( 'visualCrossing', 'openMeteo' ),
 
 
     // OPTIONAL Url to the server to do an incremental backup of
