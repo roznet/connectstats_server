@@ -257,7 +257,7 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     row = rows[0]
 
     # Known values of gearstest.fit
-    expected = {"metrics_version": 2, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
+    expected = {"metrics_version": 3, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
                 "sport_name": "GRAVEL", "device": "edge_530", "hr_source": "strap", "avg_hr": 143, "ascent_m": 238,
                 "aerobic_te": 2.8, "anaerobic_te": 0.3, "training_load": 58.7, "moving_s": 3272.0}
     got = {k: (float(row[k]) if k in ("ascent_m", "aerobic_te", "anaerobic_te", "training_load", "moving_s") and row[k] is not None else row[k])
