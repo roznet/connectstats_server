@@ -153,6 +153,11 @@ check( 'trail running: the time of the records that move', moving( $trail, $colu
 check( 'trail running without records: NULL, not the timer', moving( $trail, [] ) === null );
 check( 'no rule for the sport, no record: NULL', moving( [ 'sport' => 'swimming' ], $columns ) === null && moving( $bike, [] ) === null );
 check( 'no speed nor distance: NULL', moving( $bike, [ 'timestamp' => [ 1000, 1001 ], 'speed' => [ null, null ] ] ) === null );
+$still = [ 'timestamp' => [ 1000, 1001, 1002 ], 'distance' => [ 0, 0, 0 ] ];
+check( 'indoor ride without a sensor, distance 0 all along: NULL, not 0', moving( $bike, $still ) === null, json_encode( moving( $bike, $still ) ) );
+check( 'nor with a speed of 0 all along', moving( $bike, $still + [ 'speed' => [ 0, 0, 0 ] ] ) === null );
+check( 'nor when the distance stays at that of an earlier leg', moving( $bike, [ 'distance' => [ 1500, null, 1500 ] ] + $still ) === null );
+check( 'a distance alone is enough', moving( $bike, [ 'distance' => [ 0, 5, 5 ] ] + $still ) == 1 );
 $columns = [ 'timestamp' => [ 1000, 1010, 1100, 1110 ], 'speed' => [ 5, 5, 5, 5 ], 'distance' => [ 0, 50, 90, 140 ] ];
 check( 'a pause is not moving', moving( $bike, $columns, [ $timer( 1000, 'start' ), $timer( 1015, 'stop_all' ), $timer( 1095, 'start' ), $timer( 1110, 'stop_all' ) ] ) == 30,
        json_encode( moving( $bike, $columns, [ $timer( 1015, 'stop_all' ), $timer( 1095, 'start' ) ] ) ) );
@@ -162,8 +167,8 @@ $climb = [ 'timestamp' => array_map( function( $t ){ return 1000 + $t; }, $minut
            'enhanced_altitude' => array_map( function( $t ){ return 1500 + min( $t, 600 ) * 0.1; }, $minutes ) ];
 $tour = [ 'sport' => 'alpine_skiing', 'sub_sport' => 'backcountry' ];
 check( 'ski touring: a steep climb is moving, the rest after it is not', abs( moving( $tour, $climb ) - 600 ) <= 30, json_encode( moving( $tour, $climb ) ) );
-check( 'on a bike it would not be', moving( $bike, $climb ) == 0 );
-check( 'nor on a trail run: a stop in a climb is a stop', moving( $trail, $climb ) == 0 );
+check( 'on a bike it would not be', moving( $bike, $climb ) === 0.0 );
+check( 'nor on a trail run: a stop in a climb is a stop', moving( $trail, $climb ) === 0.0 );
 check( 'downhill skiing: lifts, so no rule', moving( [ 'sport' => 'alpine_skiing' ], $climb ) === null );
 
 // What import does with records: a script stands in for fitjson and says how it was called
