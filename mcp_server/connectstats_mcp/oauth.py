@@ -50,6 +50,7 @@ class Client:
     name: str
     redirects: tuple[str, ...]
     any_port: bool = False  # RFC 8252: only for a loopback address, on the user's own computer
+    by_hand: bool = False  # its page shows the authorization code, and the user copies it into the client
 
     def accepts(self, redirect_uri: str) -> bool:
         if redirect_uri in self.redirects:
@@ -65,7 +66,11 @@ CLIENTS = {c.client_id: c for c in (
     Client("https://claude.ai/oauth/mcp-oauth-client-metadata", "Claude", ("https://claude.ai/api/mcp/auth_callback",)),
     Client("https://claude.ai/oauth/claude-code-client-metadata", "Claude Code",
            ("http://localhost/callback", "http://127.0.0.1/callback"), any_port=True),
+    # The easiest to abuse: whoever gets the user to send the code they see is connected. Hence `by_hand`
+    Client("https://antigravity.google/oauth/client-metadata.json", "Google Antigravity",
+           ("https://antigravity.google/oauth-callback",), by_hand=True),
 )}
+BY_HAND = frozenset(c.client_id for c in CLIENTS.values() if c.by_hand)
 
 
 def browser_name(user_agent: str) -> str:
@@ -277,7 +282,8 @@ class OAuthService:
 
     def _code_page(self, login: dict, secret: str, wrong: bool = False) -> Response:
         return page(pages.code_page(login["client_name"], urlsplit(login["redirect_uri"]).hostname or "", self.csrf(secret),
-                                    HEALTH in login["scopes"].split(), wrong), 400 if wrong else 200)
+                                    HEALTH in login["scopes"].split(), wrong, login["client_id"] in BY_HAND),
+                    400 if wrong else 200)
 
     async def pair_page(self, request: Request) -> Response:
         if not self.within("polls", self.address(request), self.POLLS):
@@ -285,13 +291,13 @@ class OAuthService:
         secret = self.secret(request)
         if not secret:
             return self._over()
-        step, login, code = await anyio.to_thread.run_sync(self.store.answer, secret)
+        step, login, code = await anyio.to_thread.run_sync(self.store.answer, secret, BY_HAND)
         if login is None or step == "ended":
             return self._over()
         if step == "open":
             return self._code_page(login, secret)
         if step == "wait":
-            return page(pages.waiting_page(login["client_name"]), refresh=3)
+            return page(pages.waiting_page(login["client_name"], login["client_id"] in BY_HAND), refresh=3)
         if step == "code" and code:
             return self._forget(self.back(login["redirect_uri"], code=code, state=login["oauth_state"]))
         return self._forget(self.back(login["redirect_uri"], error="access_denied", state=login["oauth_state"]))
@@ -323,7 +329,8 @@ class OAuthService:
         if result == "typed":
             # A page and not a redirect: `form-action` would also apply to where it leads
             login = await anyio.to_thread.run_sync(self.store.login, secret)
-            return page(pages.waiting_page(login["client_name"] if login else ""), refresh=2)
+            return page(pages.waiting_page(login["client_name"], login["client_id"] in BY_HAND) if login
+                        else pages.waiting_page(""), refresh=2)
         self.limiter.hit("wrong codes", "all", *self.ALL_WRONG_CODES)
         if result == "wrong":
             login = await anyio.to_thread.run_sync(self.store.login, secret)

@@ -15,6 +15,7 @@ input[type=text] { font: 600 1.6rem ui-monospace, monospace; letter-spacing: .08
   width: 100%; box-sizing: border-box; padding: .6rem .75rem; border: 1px solid #8888; border-radius: .5rem; }
 button { font: inherit; font-weight: 600; margin-top: 1rem; width: 100%; padding: .7rem; border: 0;
   border-radius: .5rem; background: #0b63ce; color: #fff; }
+.warning { border: 1px solid #c62828; border-radius: .5rem; padding: .6rem .75rem; }
 .error { color: #c62828; font-weight: 600; } .note { opacity: .75; font-size: .95rem; }
 """
 _STYLE_HASH = base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
@@ -34,13 +35,20 @@ def _page(title: str, body: str) -> str:
             f"<style>{STYLE}</style></head><body><main><h1>{escape(title)}</h1>{body}</main></body></html>\n")
 
 
-def code_page(client: str, returns_to: str, csrf: str, health: bool, wrong: bool = False) -> str:
+def _by_hand(client: str) -> str:
+    """For a client whose code the user copies: someone else may have started the sign-in, to be sent that code."""
+    return (f'<p class="warning"><strong>Did someone send you here? Stop, and close this page.</strong> At the end you get a code to '
+            f"copy into {escape(client)}, on your own computer. Whoever has that code can read your data. Never send it to anyone, "
+            "whatever the reason they give.</p>")
+
+
+def code_page(client: str, returns_to: str, csrf: str, health: bool, wrong: bool = False, by_hand: bool = False) -> str:
     error = '<p class="error" role="alert">That code doesn\'t work. Check it, or create a new one.</p>' if wrong else ""
     asks_health = ", and your health data if you chose that in the app" if health else ""
     return _page(
         f"Connect {client} to ConnectStats",
         f"<p>{escape(client)} asks to read your ConnectStats activities{asks_health}. When you're done, this page returns to "
-        f"<strong>{escape(returns_to)}</strong>.</p>{error}"
+        f"<strong>{escape(returns_to)}</strong>.</p>{_by_hand(client) if by_hand else ''}{error}"
         f'<form method="post" action="/pair"><input type="hidden" name="csrf" value="{escape(csrf)}">'
         '<label for="code">Code from ConnectStats</label>'
         '<input type="text" id="code" name="code" required maxlength="12" autofocus autocomplete="off" '
@@ -50,10 +58,10 @@ def code_page(client: str, returns_to: str, csrf: str, health: bool, wrong: bool
         "Never give anyone the code, nor the address of the page you end on.</p>")
 
 
-def waiting_page(client: str) -> str:
+def waiting_page(client: str, by_hand: bool = False) -> str:
     return _page("Now allow it in ConnectStats",
                  f"<p>ConnectStats shows what is connecting. Allow it there, and this page returns to {escape(client)} "
-                 'by itself.</p><p class="note">Nothing is shared until you do.</p>')
+                 f'by itself.</p>{_by_hand(client) if by_hand else ""}<p class="note">Nothing is shared until you do.</p>')
 
 
 def message_page(title: str, text: str) -> str:

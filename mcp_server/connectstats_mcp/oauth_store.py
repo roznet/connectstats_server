@@ -20,7 +20,7 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Collection, Iterable
 
 from .audit import REFUSED, WRONG_CODE
 from .auth import SCOPES, hash_token
@@ -32,6 +32,7 @@ LOGIN_LIFETIME = 600
 WRONG_CODES = 5
 TYPED_LIFETIME = 120  # to press Allow once the code is typed
 AUTH_CODE_LIFETIME = 60
+BY_HAND_CODE_LIFETIME = 300  # when the user copies the code into the client
 ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 86400  # unused
 RETRY_WINDOW = 60  # a refresh token used again this soon after its replacement is taken for a retry
@@ -157,11 +158,11 @@ class AuthStore:
                 log.info("sign-in %s: code of pairing %s typed", login["login_id"], pairing["pairing_id"])
             return "typed"
 
-    def answer(self, secret: str) -> tuple[str, dict[str, Any] | None, str | None]:
+    def answer(self, secret: str, by_hand: Collection[str] = ()) -> tuple[str, dict[str, Any] | None, str | None]:
         """What the browser should do next: (step, sign-in, authorization code).
 
         step: open (ask for the code), wait, code (go back to the client with it), denied (go back
-        without), or ended (nothing to go back to)."""
+        without), or ended (nothing to go back to). `by_hand`: the clients whose code the user copies."""
         with self._db.transaction() as tx:
             login = self._login(tx, secret, lock=True)
             if login is None or login["step"] not in ("open", "typed"):
@@ -190,7 +191,8 @@ class AuthStore:
                 "VALUES (%s, %s, %s, %s, %s, %s, UNIX_TIMESTAMP(), UNIX_TIMESTAMP() + %s)",
                 [pairing["cs_user_id"], pairing["pairing_id"], login["client_id"], login["client_name"], login["browser"],
                  " ".join(scopes), CONNECTION_LIFETIME])
-            code = self._new_token(tx, "code", connection_id, scopes, AUTH_CODE_LIFETIME, login_id)
+            lifetime = BY_HAND_CODE_LIFETIME if login["client_id"] in by_hand else AUTH_CODE_LIFETIME
+            code = self._new_token(tx, "code", connection_id, scopes, lifetime, login_id)
         log.info("sign-in %s: connection %s created for user %s, %s", login_id, connection_id, pairing["cs_user_id"],
                  login["client_name"])
         return "code", login, code
