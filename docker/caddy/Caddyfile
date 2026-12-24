@@ -3,6 +3,23 @@
 # "connectstats.app, new.connectstats.app" after. Caddy obtains and renews the
 # certificates itself (an ACME contact email is optional; add a global `email` if wanted).
 
+{
+	# Caddy's own messages (failed or interrupted requests, certificates). They carry the request
+	# too, so the same rule as the access logs below: no query strings, headers or webhook keys.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "/api/garmin/(activities|file|deregistration|health)/[0-9A-Za-z]+" "/api/garmin/$1/REDACTED"
+				request>uri regexp \?.* ""
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
 # Other hosts, each switched on by its own compose file (docker-compose.mcp-public.yml). None: nothing.
 import /etc/caddy/sites/*.caddy
 
