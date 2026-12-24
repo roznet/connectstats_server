@@ -102,7 +102,7 @@ $api_config = array(
     // OPTIONAL name of an s3 bucket to backup data from. This is used by backup script in setup
     //'backup_from_s3_bucket' => '',
 
-    // Keys for S3 acccess
+    // Keys for S3 access, and the bucket's region: requests go to that region's host, over https
     's3_access_key' => '',
     's3_secret_key'=> '',
     's3_region'=>'',

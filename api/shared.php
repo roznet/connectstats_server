@@ -2249,12 +2249,15 @@ class GarminProcess {
                         $this->log( "ERROR","Failed repeatedly to get callback data for $cbid, skipping" );
                     }
                 }else{
-                    if( $save_to_s3 ){
-                        if( $this->verbose ){
-                            $this->log( 'S3', 'save %s to bucket %s', $path, $save_to_s3 );
-                        }
-                        $this->save_to_s3_bucket($save_to_s3,$path,$data);
-                        
+                    if( $save_to_s3 && $this->verbose ){
+                        $this->log( 'S3', 'save %s to bucket %s', $path, $save_to_s3 );
+                    }
+                    $saved = $save_to_s3 && $this->save_to_s3_bucket($save_to_s3,$path,$data);
+                    if( $save_to_s3 && ! $saved ){
+                        // Garmin's link expires: keep the file in the database rather than lose it
+                        $this->log( 'ERROR', 'S3 write failed for %s, stored in the database', $path );
+                    }
+                    if( $saved ){
                         $row = array(
                             'tablename' => $table,
                             'file_id' => $cbid,
@@ -2312,6 +2315,14 @@ class GarminProcess {
     }
 
 
+    /** Seconds for one S3 request, connection included, unless set before s3() (FitReader) */
+    const S3_REQUEST_SECONDS = 30;
+
+    /** The bucket's region answers for every bucket name, over https too; the global host only redirects */
+    static function s3_endpoint( $region ){
+        return $region ? sprintf( 's3.%s.amazonaws.com', $region ) : 's3.amazonaws.com';
+    }
+
     function s3(){
         if( isset( $this->s3 ) ){
             return( $this->s3 );
@@ -2319,10 +2330,11 @@ class GarminProcess {
 
         
         if( isset( $this->api_config['s3_access_key'] ) && isset( $this->api_config['s3_secret_key'] ) ){
-            $this->s3 = new S3($this->api_config['s3_access_key'], $this->api_config['s3_secret_key'] );
+            $region = $this->api_config['s3_region'] ?? '';
+            $this->s3 = new S3( $this->api_config['s3_access_key'], $this->api_config['s3_secret_key'], true, self::s3_endpoint( $region ), $region );
             $this->s3->setSignatureVersion('v4');
-            if( isset( $this->api_config['s3_region'] ) ){
-                $this->s3->setRegion($this->api_config['s3_region']);
+            if( ! S3::$timeout ){
+                S3::$timeout = self::S3_REQUEST_SECONDS;
             }
         }else{
             $this->s3 = NULL;
@@ -2381,10 +2393,11 @@ class GarminProcess {
             }
         }
     }
+    /** @return bool whether the file is stored: when not, the caller keeps the data elsewhere */
     function save_to_s3_bucket($bucket,$path,$data){
         if( ! self::is_safe_storage_path( $path ) ){
             $this->status->error( sprintf( 'unsafe storage path %s', substr( (string)$path, 0, 200 ) ) );
-            return;
+            return false;
         }
         if( substr($bucket, 0, 10) == 'localhost:' ){
             $basepath = substr($bucket,10);
@@ -2392,17 +2405,26 @@ class GarminProcess {
                 $basepath = '.';
             }
             $fullpath = sprintf( '%s/%s', $basepath, $path );
-            if( is_dir( dirname( $fullpath ) ) || mkdir( dirname( $fullpath ), 0755, true ) ){
-                file_put_contents( $fullpath, $data );
+            if( is_dir( dirname( $fullpath ) ) || @mkdir( dirname( $fullpath ), 0755, true ) ){
+                return file_put_contents( $fullpath, $data ) === strlen( $data );
             }
+            return false;
         }else{
             $s3 = $this->s3();
             if( $this->sandbox() ){
                 $this->log( 'SANDBOX', 'skipping S3 write of %s', $path );
-            }else if( $s3 ){
-                $s3->putObject( $data, $bucket, $path );
+            }else{
+                $saved = $s3 && $s3->putObject( $data, $bucket, $path );
+                if( $s3 && ! $saved ){
+                    sleep( 1 );
+                    $saved = $s3->putObject( $data, $bucket, $path );
+                }
+                if( ! $saved ){
+                    return false;
+                }
             }
             $this->save_to_s3_cache_if_applicable($path, $data );
+            return true;
         }
     }
 
@@ -2835,10 +2857,9 @@ class GarminProcess {
                 $time = date("Y-m-d", $row['startTimeInSeconds']);
 
                 if( intval($row['startTimeInSeconds']) > $threshold ){
-                    $s3_data = $this->save_to_s3_bucket( $s3_bucket, $s3_path, $row['data']);
-                    
-                          
-                    $this->log( 'INFO', 'Uploading %s. startTimeInSeconds=%s cs_user_id=%d asset_id=%d file_id=%d mysql: %s bytes s3: %s bytes.', $s3_path, $time, $cs_user_id, $row['asset_id'], $row['file_id'], strlen( $row['data'] ), strlen( $s3_data ));
+                    $saved = $this->save_to_s3_bucket( $s3_bucket, $s3_path, $row['data']);
+
+                    $this->log( $saved ? 'INFO' : 'ERROR', 'Uploading %s: %s. startTimeInSeconds=%s cs_user_id=%d asset_id=%d file_id=%d mysql: %s bytes', $s3_path, $saved ? 'ok' : 'failed', $time, $cs_user_id, $row['asset_id'], $row['file_id'], strlen( $row['data'] ) );
 
                 }else{
                     $this->log( 'INFO', 'Skipping %s. startTimeInSeconds=%s cs_user_id=%d asset_id=%d file_id=%d mysql: %s bytes', $s3_path, $time, $cs_user_id, $row['asset_id'], $row['file_id'], strlen( $row['data'] ) );
@@ -2877,7 +2898,11 @@ class GarminProcess {
                         $this->log( 'INFO', 'Uploading %s bytes asset_id=%d file_id=%d', strlen( $row['data'] ), $cache_id, $row['file_id']);
                         $row['path'] = 's3:' . $path;
                         $row['filename'] = basename( $path );
-                        $this->save_to_s3_bucket( $s3_bucket, $path, $row['data'] );
+                        if( ! $this->save_to_s3_bucket( $s3_bucket, $path, $row['data'] ) ){
+                            // The next run starts after the last row of assets_s3: stop before this one
+                            $this->log( 'ERROR', 'Upload failed for asset_id=%d, stopping', $cache_id );
+                            return;
+                        }
                         unset( $row['data'] );
                     }
                 }

@@ -42,13 +42,17 @@ Files are stored with this path structure:
 s3://bucket-name/assets/users/{cs_user_id}/{fileType}/{file_id}.{fileType}
 ```
 
+### Connection
+
+`GarminProcess::s3()` uses https and the region's host, `s3.{s3_region}.amazonaws.com`, with the bucket in the path. Set `s3_region` to the bucket's region. The two other forms don't work for every bucket: a bucket name with dots doesn't match the certificate as a host name, and the global `s3.amazonaws.com` answers a redirect for another region. A request has 30 seconds (`S3_REQUEST_SECONDS`; the FIT reader sets its own).
+
 ### S3 Class Usage
 
 Location: `api/S3.php`
 
 ```php
-// Upload
-$s3 = new S3($config['s3_access_key'], $config['s3_secret_key']);
+// Upload (GarminProcess::s3() builds the client)
+$s3 = new S3($config['s3_access_key'], $config['s3_secret_key'], true, 's3.' . $region . '.amazonaws.com', $region);
 $s3->putObject(
     $fit_file_data,
     $config['save_to_s3_bucket'],
@@ -134,7 +138,7 @@ VALUES (123, 'fitfiles', 'assets/users/1/fit/123.fit'); -- Example local path in
 ### When Used
 
 - No `save_to_s3_bucket` configured
-- Fallback when S3/filesystem fails (though typically one is configured for production)
+- Fallback when the write to S3 or the filesystem fails (S3: after a second try): `save_to_s3_bucket()` returns false, `file_callback_one()` logs an `ERROR` and stores the file in `assets.data`. Reading needs nothing special (`data_from_asset_row()`). To find them: `SELECT COUNT(*) FROM assets WHERE data IS NOT NULL` for recent `asset_id`s
 
 ### Schema
 

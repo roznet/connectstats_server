@@ -1576,3 +1576,10 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 14. Run schema checks
     test_schema.run(config, suite)
+
+    # Last, as its rows take the next token_id and file_id: a FIT file whose write to S3 fails
+    # is kept in the database (own rows only)
+    suite.start_test("storage fallback tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_storage_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=60)
+    suite.check(result.returncode == 0, "storage fallback tests", result.stdout[-3000:] + result.stderr[-500:])
