@@ -311,7 +311,8 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes, **and logout calling `mcp_logout` so that access ends**. The server half is built (issue #57), deploy it first. Released, then our own account paired again from the app
 10. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
    - [x] Antigravity added to the clients, with the warnings on our pages (2026-12-24)
-   - its sign-in tried on our own account, and the same warning in the app's Allow screen
+   - [x] its sign-in tried on our own account, on the real service (2026-12-24)
+   - the same warning in the app's Allow screen, and texts that don't say everything goes to Anthropic (app repository)
    - they have the app version of step 9: the command line is never used for anyone else
    - the two accounts tested against each other on the real service: lists, an activity by its ID, totals, health
    - they agree in writing to what is shared, locations included, and that it goes to Google through Antigravity. Activities only at first
