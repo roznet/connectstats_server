@@ -94,5 +94,29 @@ foreach( array( 'assets/users/5/fit/12.fit' => true, '../x' => false, 'assets/..
     check( GarminProcess::is_safe_storage_path( $path ) === $expected, sprintf( 'storage path %s %s', $path === '' ? '(empty)' : $path, $expected ? 'allowed' : 'refused' ) );
 }
 
+// --- S3: https to the region's host, and a write that fails says so
+
+$p = process_with_config( array( 's3_access_key' => 'test', 's3_secret_key' => 'test', 's3_region' => 'eu-west-2' ) );
+$p->status = new StatusCollector();
+$p->s3();
+check( S3::$useSSL && S3::$useSSLValidation, 'S3 over https, certificate checked' );
+check( S3::$endpoint === 's3.eu-west-2.amazonaws.com' && S3::getRegion() === 'eu-west-2', 'S3 host of the region' );
+check( S3::$timeout === GarminProcess::S3_REQUEST_SECONDS, 'S3 requests have a time limit' );
+check( GarminProcess::s3_endpoint( '' ) === 's3.amazonaws.com', 'S3 host without a region' );
+S3::$endpoint = '127.0.0.1:1'; // nothing listens there
+check( @$p->save_to_s3_bucket( 'test.bucket', 'assets/x.fit', 'data' ) === false, 'S3 write refused: false' );
+$p->api_config['sandbox'] = true;
+ob_start();
+$sandboxed = $p->save_to_s3_bucket( 'test.bucket', 'assets/x.fit', 'data' );
+ob_end_clean();
+check( $sandboxed === true, 'S3 write skipped in the sandbox: true' );
+$dir = sys_get_temp_dir() . '/cs_test_storage_' . getmypid();
+check( $p->save_to_s3_bucket( "localhost:$dir", 'assets/x.fit', 'data' ) === true && file_get_contents( "$dir/assets/x.fit" ) === 'data', 'local write: true' );
+check( @$p->save_to_s3_bucket( "localhost:$dir/assets/x.fit", 'assets/y.fit', 'data' ) === false, 'local write refused: false' );
+check( $p->save_to_s3_bucket( "localhost:$dir", '../x.fit', 'data' ) === false, 'unsafe path: false' );
+unlink( "$dir/assets/x.fit" );
+rmdir( "$dir/assets" );
+rmdir( $dir );
+
 printf( "%d failed".PHP_EOL, $failed );
 exit( $failed > 0 ? 1 : 0 );
