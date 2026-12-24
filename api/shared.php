@@ -2317,6 +2317,8 @@ class GarminProcess {
 
     /** Seconds for one S3 request, connection included, unless set before s3() (FitReader) */
     const S3_REQUEST_SECONDS = 30;
+    /** A write that failed in less than this is tried once more */
+    const S3_RETRY_WITHIN_SECONDS = 10;
 
     /** The bucket's region answers for every bucket name, over https too; the global host only redirects */
     static function s3_endpoint( $region ){
@@ -2414,8 +2416,10 @@ class GarminProcess {
             if( $this->sandbox() ){
                 $this->log( 'SANDBOX', 'skipping S3 write of %s', $path );
             }else{
+                $start = microtime( true );
                 $saved = $s3 && $s3->putObject( $data, $bucket, $path );
-                if( $s3 && ! $saved ){
+                // Again after a quick refusal only: waiting twice for an S3 that hangs would use up the task's time
+                if( $s3 && ! $saved && microtime( true ) - $start < self::S3_RETRY_WITHIN_SECONDS ){
                     sleep( 1 );
                     $saved = $s3->putObject( $data, $bucket, $path );
                 }
