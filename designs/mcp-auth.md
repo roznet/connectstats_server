@@ -52,7 +52,7 @@ The clients identify themselves with a *client ID metadata document* (CIMD): the
 
 ### What the user does
 
-1. **App**: *Connect Claude*. Choose what to share: activities, health (off by default, and only offered when health data is on). Confirm with Face ID or the passcode. The app shows a code such as `K7QF-2MXR`, the address to add in Claude, and a copy button for each.
+1. **App**: *Connect Claude*. Choose what to share: activities, health (only offered when health data is on; on by default from the app version with roznet/connectstats#181, decided 2026-12-24, off before; to check against GDPR consent before other users, issue #6). Confirm with Face ID or the passcode. The app shows a code such as `K7QF-2MXR`, the address to add in Claude, and a copy button for each.
 2. **Claude**: add the connector and connect. Our page opens and asks for the code.
 3. **App**: "Claude wants to connect, from Chrome on a Mac. It will read your activities, including where they took place." Allow or Refuse. Allow asks for Face ID again.
 4. **Browser**: goes back to Claude, connected.
