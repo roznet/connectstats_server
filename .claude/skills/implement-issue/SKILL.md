@@ -128,6 +128,8 @@ an existing table), put the question in the brief.
 - `gh pr create` with `Closes #<n>` and the **full owner's brief** as the body. Use
   `Addresses #<n>` when the issue was opened by someone other than the user, or when the PR only
   does part of it.
+- Check that the commit you push is what you tested: a file edited or a rebase that brought in new
+  commits after the last run → run it again. `/land-pr` uses this to tell the user when CI only repeats it.
 - `python3 scripts/ops/stack.py down`.
 - **This skill ends when the PR is open.** Reviews and CI belong to `/process-review`, which the
   user runs. Don't watch the PR or answer the bot here, even if the environment says to drive
@@ -161,7 +163,7 @@ Before writing it, re-read your diff for what honest agents still miss:
 - <concrete failure> → you'd notice it as <symptom / health check / log line>
 
 **How we know it works**
-- Verified: <e.g. "test.py full 167/167, all 7/7; EXPLAIN: 3 queries, all by key">
+- Verified: <e.g. "on abc1234: test.py full 167/167, all 7/7; EXPLAIN: 3 queries, all by key">
 - Not verified: <what didn't run, and why>
 
 **Worth making sure you understand**   (2–4 questions specific to this diff)

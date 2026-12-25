@@ -52,7 +52,7 @@ The clients identify themselves with a *client ID metadata document* (CIMD): the
 
 ### What the user does
 
-1. **App**: *Connect Claude*. Choose what to share: activities, health (off by default, and only offered when health data is on). Confirm with Face ID or the passcode. The app shows a code such as `K7QF-2MXR`, the address to add in Claude, and a copy button for each.
+1. **App**: *Connect Claude*. Choose what to share: activities, health (only offered when health data is on; on by default from the app version with roznet/connectstats#181, decided 2026-12-24, off before; to check against GDPR consent before other users, issue #6). Confirm with Face ID or the passcode. The app shows a code such as `K7QF-2MXR`, the address to add in Claude, and a copy button for each.
 2. **Claude**: add the connector and connect. Our page opens and asks for the code.
 3. **App**: "Claude wants to connect, from Chrome on a Mac. It will read your activities, including where they took place." Allow or Refuse. Allow asks for Face ID again.
 4. **Browser**: goes back to Claude, connected.
@@ -311,7 +311,8 @@ The [flyfun-common](https://github.com/roznet/flyfun-common) project (its `desig
 9. [ ] App: *Connect Claude*, the Allow screen, the list, the pushes, **and logout calling `mcp_logout` so that access ends**. The server half is built (issue #57), deploy it first. Released, then our own account paired again from the app
 10. [ ] **One tester**, on Antigravity, the first account that isn't ours. Before adding them to the allow-list:
    - [x] Antigravity added to the clients, with the warnings on our pages (2026-12-24)
-   - its sign-in tried on our own account, and the same warning in the app's Allow screen
+   - [x] its sign-in tried on our own account, on the real service (2026-12-24)
+   - the same warning in the app's Allow screen, and texts that don't say everything goes to Anthropic (app repository)
    - they have the app version of step 9: the command line is never used for anyone else
    - the two accounts tested against each other on the real service: lists, an activity by its ID, totals, health
    - they agree in writing to what is shared, locations included, and that it goes to Google through Antigravity. Activities only at first

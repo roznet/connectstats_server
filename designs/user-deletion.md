@@ -30,7 +30,7 @@ Before it: be sure that the person asking owns the account. The report shows the
 4. **Stored FIT files, then their `assets` rows.** A file that can't be deleted keeps its row and stops the run: without the row nobody would find the file.
 5. **All other rows**, `activities` and `fitfiles` last as they lead to the rest.
 6. **`tokens` and `users`**, unless the user logged in again meanwhile. As `users` goes last, a run that failed is simply run again.
-7. **Check**: every table with a `cs_user_id` or `userId` column is searched again, whatever it is. Rows left are listed and the exit code is 1. This is also how a table added later, and forgotten in `UserDeletion::TABLES`, is noticed.
+7. **Check**: every table with a `cs_user_id` or `userId` column is searched again, whatever it is. Rows left are listed and the exit code is 1. Running the command again doesn't clear them, as the `users` row is gone by then ("no such user"): they have to be deleted by hand. This is also how a table added later, and forgotten in `UserDeletion::TABLES`, is noticed.
 
 - **Rows are read first, then deleted by their key.** `fitfiles`, `fitsession` and `weather` have no index on the user: a `DELETE` by user would lock the whole table for the time of the scan, and Garmin's pushes with it. The reads lock nothing, but take minutes on production.
 - **A failed query throws.** `sql_helper`'s reads return an empty list on an error, which here would mean "no files to delete".

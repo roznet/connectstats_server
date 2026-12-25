@@ -42,7 +42,8 @@ When you pause, report what you found with the options (fix on the branch, land 
 1. **State:** `gh pr view <n> --json state,isDraft,mergeStateStatus,headRefOid,headRefName,body,commits,files,comments`.
    Draft → offer `gh pr ready`.
 2. **CI on the head commit:** `gh pr checks <n>`. The `Tests` workflow skips PRs that only touch
-   docs or skills: not missing. Pending → wait in the background (~10 min max), never call it green.
+   docs or skills: not missing. Failed → pause. Pending → start waiting in the background (~10 min
+   max), never call it green, and see "CI still running" below: the user may not need to wait.
 3. **Review bot:** read **every** comment by `claude` whose first line contains "Code Review",
    not just the last. None on the head commit → note it and carry on.
 4. **Triage every open finding:** pause (above) / fix on `main` (docs, comments, tests, small
@@ -53,6 +54,40 @@ When you pause, report what you found with the options (fix on the branch, land 
 6. **Close keywords:** `gh issue view <N> --json author` for each linked issue. An outside
    reporter's issue must be `Addresses #N` in the PR body and every commit: it closes once the
    fix is deployed, not when it's merged.
+
+### CI still running: is it only repeating a local run?
+
+Do 3 to 6 above first, so that CI is the only thing left. Then compare, step by step, what is
+pending with what already passed locally:
+
+1. **Same code?** A local run counts only if it tested the files of the PR's head commit:
+   - the commit it ran on, with a clean tree, has the same content as the head: `git rev-parse <sha>^{tree}`
+     gives the same hash for both. Run before the commit → it counts only if nothing was edited
+     between the start of the run and the commit. Not sure → it doesn't count.
+   - the head contains all of `origin/main` (`git fetch origin`, then
+     `git merge-base --is-ancestor origin/main <head-sha>`): CI tests the branch merged with `main`.
+2. **Same tests?** Read `.github/workflows/tests.yml`, it is the list of what CI runs. The table is
+   from 2026-12-24: where the two differ, the workflow is right, and the table gets fixed in Step 4.
+
+   | CI | Local equivalent |
+   |---|---|
+   | `lint` | `php -l` on the PHP files, `bash -n` on the scripts, `python3 scripts/ops/test_ops.py` |
+   | `mcp` | the two `docker` commands of the job (`pytest` in a venv is close, not the same) |
+   | `full` | `stack.py test` with **each** of `full`, `all`, `mcp` and `mcp-public` |
+
+   Evidence is a result with its count, seen in this session or in the PR's brief with its commit. An
+   exit code alone isn't: a pipe or `; echo` hides a failure.
+3. **Tell the user**, and ask, while the wait goes on:
+   - Everything pending already passed locally on the same code → say that CI only repeats it, with
+     the counts and about how long is left (`gh run list --workflow tests.yml`), and offer to merge now.
+   - A part didn't run locally → name it, and what the PR touches that it would test. Offer: wait, or
+     merge now without it. Recommend waiting if the PR touches that part. Running the missing part
+     locally is an option only when it's faster than what is left.
+
+**Merge before CI is green only when the user says so in answer to this**; running `/land-pr` isn't
+that answer. No answer → keep waiting, and merge when it's green. CI is a clean machine, so a local
+pass is strong evidence, not proof: after an early merge, read `tests.yml` on `main` before the
+summary, and say so at once if it fails. The deploy waits for it.
 
 ## Step 2 — Test what will be on main
 
@@ -125,7 +160,7 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 **What it does:** <one line, user terms>
 **Fixed on main after merge:** <sha — what, and which server files it touches; or "none">
 **Follow-up PR:** <#, what; or "none">
-**Verified:** CI <green on sha> · local <test.py full N/N on the rebased branch | not needed> ·
+**Verified:** CI <green on sha | still running at the merge, user's choice: what had passed locally; on main <result>> · local <test.py full N/N on the rebased branch | not needed> ·
   follow-up <test.py full N/N, CI on main green | tests changed only | none>
 **Deploy will need:** <config key first · schema vX→vY, tables and size · index by hand ·
   command after · worker script to run by hand — or "nothing special">

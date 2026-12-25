@@ -257,7 +257,7 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     row = rows[0]
 
     # Known values of gearstest.fit
-    expected = {"metrics_version": 3, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
+    expected = {"metrics_version": 4, "start_time": 1646136217, "sport": "cycling", "sub_sport": "gravel_cycling",
                 "sport_name": "GRAVEL", "device": "edge_530", "hr_source": "strap", "avg_hr": 143, "ascent_m": 238,
                 "aerobic_te": 2.8, "anaerobic_te": 0.3, "training_load": 58.7, "moving_s": 3272.0}
     got = {k: (float(row[k]) if k in ("ascent_m", "aerobic_te", "anaerobic_te", "training_load", "moving_s") and row[k] is not None else row[k])
@@ -1366,6 +1366,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_health_db.php")],
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "health integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
+    # 1e. Weather: both services mocked, own rows only
+    suite.start_test("weather integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_weather_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "weather integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
     # 2. Register test users
     suite.start_test("register user 1")

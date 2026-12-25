@@ -88,6 +88,7 @@ include_once( 'lib/Backfill.php' );
 include_once( 'lib/ActivityMetrics.php' );
 include_once( 'lib/HealthSummary.php' );
 include_once( 'lib/Health.php' );
+include_once( 'lib/Weather.php' );
 include_once( 'lib/UserDeletion.php' );
 
 class garmin_sql extends sql_helper{
@@ -1853,10 +1854,10 @@ class GarminProcess {
 
     /**
      *  Extract and save information from downloaded fit files
-     *  if a weather provider key exists (visualCrossingKey, openWeatherMapKey), try to download weather
+     *  if a weather source is configured (lib/Weather.php), try to download weather
      *  Note that if the updated activity is older than $max_hours,
      *  the weather won't be uploaded
-     *  $with_weather false: only save the session, never query the weather (a paid call)
+     *  $with_weather false: only save the session, never query the weather (can be a paid call)
      *  Note2: fit_mesgs are passed in as php arrays and assume fit parsing was done before
      *         so that this library does not need to include the fit library.
      *         $fit_mesgs['session'] is one session as field => value: since 6 Dec 2026 the first
@@ -1891,24 +1892,11 @@ class GarminProcess {
                     }
                 }else if( $lat != 0.0 && $lon != 0.0 &&
                     ! $this->ignore_time_threshold( intval($ts), 'ignore_fitextract_hours_threshold', NULL ) ) {
-                    $weather = array();
-                    if( isset( $this->api_config['visualCrossingKey'] ) ){
-                        $visualCrossing = $this->weather_query_visualCrossing( $this->api_config['visualCrossingKey'], $lat, $lon, $st, $ts );
-                        if( $visualCrossing && $this->weather_visualCrossing_has_data( $visualCrossing ) ){
-                            $weather['visualCrossing'] = $visualCrossing;
-                        }
-                    }
-
-                    if( isset( $this->api_config['openWeatherMapKey'] ) ){
-                        $openWeatherMap = $this->weather_query_openWeatherMap( $this->api_config['openWeatherMapKey'], $lat, $lon, $st, $ts );
-                        if( $openWeatherMap ){
-                            $weather['openWeatherMap'] = $openWeatherMap;
-                        }
-                    }
-
-                    // ~40% of Visual Crossing answers are "No data available": don't store empty rows
-                    if( count( $weather ) > 0 ){
-                        $this->sql->insert_or_update('weather', array('cs_user_id' => $cs_user_id, 'file_id' => $file_id, 'json' => json_encode($weather)), array('file_id'));
+                    // Under 'visualCrossing' whatever the source: the only name every app build reads
+                    $weather = ( new Weather( $this->api_config, array( $this, 'log' ) ) )->query( intval( $file_id ), floatval( $lat ), floatval( $lon ), intval( $st ) );
+                    if( $weather &&
+                        ! $this->sql->insert_or_update('weather', array('cs_user_id' => $cs_user_id, 'file_id' => $file_id, 'json' => json_encode( array( Weather::VISUAL_CROSSING => $weather ) )), array('file_id')) ){
+                        $this->log( 'ERROR', 'weather not saved for file_id %d: %s', $file_id, $this->sql->lasterror );
                     }
                 }
             }
@@ -1918,29 +1906,10 @@ class GarminProcess {
             }
         }
     }
-    function weather_query_visualCrossing( $key, $lat, $lon, $st, $ts )
-    {
-        $datefmt = '%Y-%m-%dT%H:%M:%S';
-        $url = sprintf('https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/weatherdata/history?aggregateHours=1&combinationMethod=aggregate&collectStationContributions=false&maxStations=-1&maxDistance=-1&includeNormals=false&contentType=json&unitGroup=metric&locationMode=single&locations=%f,%f&startDateTime=%s&endDateTime=%s&key=%s&iconSet=icons1',
-                       $lat, $lon, $st,  $ts, $key);
-        $weather = array();
 
-        $data = $this->get_url_data($url, NULL, NULL);
-        if ($data === false) {
-            $this->status->error('CURL Failed for weather query'); // get_url_data() logged the curl error; $ch isn't defined here (TypeError on PHP 8)
-        } else {
-            $weather = json_decode($data, true);
-            // Save space, no need to keep name of columns 
-            if( isset( $weather['columns'] ) ){
-                unset( $weather['columns'] );
-            }
-        }
-        return ($weather);
-    }
-    
     /**
-     *  True if a Visual Crossing answer has at least one observation
-     *  (empty answers come back as a single value with info "No data available")
+     *  True if a stored visualCrossing value has at least one observation. For cleanup_weather.php:
+     *  rows of the old history endpoint can be a single value with info "No data available"
      */
     function weather_visualCrossing_has_data( $visualCrossing ){
         if( isset( $visualCrossing['location']['values'] ) && is_array( $visualCrossing['location']['values'] ) ){
@@ -1951,32 +1920,6 @@ class GarminProcess {
             }
         }
         return false;
-    }
-
-    function weather_query_openWeatherMap( $key, $lat, $lon, $st, $ts )
-    {
-        // https://api.openweathermap.org/data/2.5/onecall/timemachine?lat=60.99&lon=30.9&dt=1598373599&appid={KEY}
-        $url = sprintf('https://api.openweathermap.org/data/2.5/onecall/timemachine?lat=%f&lon=%f&dt=%d&appid=%s&units=metric',$lat, $lon, $st,  $key );
-        $weather = array();
-
-        $data = $this->get_url_data($url, NULL, NULL);
-        if ($data === false) {
-            $this->status->error('CURL Failed for weather query'); // get_url_data() logged the curl error; $ch isn't defined here (TypeError on PHP 8)
-        } else {
-            $weather = json_decode($data, true);
-            $keep_hourly = array();
-            if (isset($weather['hourly'])) {
-                foreach ($weather['hourly'] as $one) {
-                    $cur = $one['dt'];
-                    $inside = ($cur > ($st - 3600.0)) && ($cur < ($ts + 3600.0));
-                    if ($inside) {
-                        array_push($keep_hourly, $one);
-                    }
-                }
-                $weather['hourly'] = $keep_hourly;
-            }
-        }
-        return ($weather);
     }
 
     /**

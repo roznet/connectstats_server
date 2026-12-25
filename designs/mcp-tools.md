@@ -21,7 +21,8 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 | `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Built |
 | `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Built |
 | `get_interval_stats(activity_id, intervals)` | `activities:read` | Built |
-| `find_section_efforts(start_latlng, end_latlng, sport, start_date, end_date)` | `activities:read` | Step 3 |
+| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | `activities:read` | Step 3 |
+| `find_section_efforts` (parameters open) | `activities:read` | Step 3 |
 
 **Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.
 
@@ -64,6 +65,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 - Running: timer time, treadmill and files without records included.
 - Trail running (version 3): 0.5 m/s. People stop on the way without stopping the watch: timer time was 5 to 13% above Strava. At 0.5 m/s, four runs without a pause are within 2%. (With a pause, Strava gives the timer's time, so those runs can't be compared.) The vertical rule below isn't used: it hid short stops in a climb, 3 to 9% above Strava. The step cadence agrees: below 0.3 m/s there were almost no steps, and on 12 runs less than a minute each had steps below 0.5 m/s. No records: no value.
 - Cycling: 0.5 m/s, 0.3 to 5% below Strava on 26 rides (2.4% on average).
+- Neither speed nor distance measured (version 4): no value. On an indoor ride without a sensor the watch writes a distance of 0 in every record, and the distance typed in at the end is only in the session, so version 3 gave 0. Not the timer's time either: whether the rider stopped isn't known. The same for a hike or a ski tour recorded without GPS, even when its altitude changes: the vertical rule below would only count the climbs and descents.
 - Hiking and ski touring: vertical movement must count too. At 1 m/s, a steady climb of 100 min counts as 14 min. So: 0.3 m/s, or 3 m up or down in a minute. Also walking, mountaineering, snowshoeing and cross-country skiing. Two ski tours were 0.1% below and 4.6% above Strava. The vertical rule may hide short stops there too, as on trail runs: not checked.
 - Other sports have no rule and no value: on a downhill ski day, lifts would count as moving.
 - Import parses the records for it, for every user: about 2.5 times the parsing (p50 34 ms instead of 14 ms, "Droplet benchmark" in [health-mcp](health-mcp.md)), and 50 MB of PHP memory for a 12-hour file. A file over 8 MB, or one that fails with its records, is imported without them: no moving time (running keeps it, except on trails), everything else as before. The other values stay the same, checked on 9 files.
@@ -152,9 +154,9 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 **Not verified yet**: a file recorded at irregular intervals (only invented ones in the tests).
 
-## Step 3: sections
+## Step 3: best efforts and sections
 
-`find_section_efforts`: every pass over a stretch, in the given direction. Reading thousands of files per question is too slow, so it needs an index: the map cells each track crosses, stored per activity, then the reader for the few candidates. Designed after step 2.
+Designed 2026-12-25, not built: [best-efforts](best-efforts.md). `get_best_efforts` first, then every pass over a point or a section, from a light track per activity rather than the index of map cells planned before.
 
 ## Checked against real data (2026-12-22)
 

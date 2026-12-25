@@ -179,7 +179,7 @@ $api_config = array(
     's3_access_key' => 'aws_key',
     's3_secret_key' => 'aws_secret',
 
-    // Weather (optional)
+    // Weather (optional; 'weather_sources' for the order, see weather-integration.md)
     'visualCrossingKey' => 'weather_key',
 );
 ```
