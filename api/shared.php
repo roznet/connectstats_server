@@ -87,6 +87,7 @@ include_once( 'lib/Apns.php' );
 include_once( 'lib/Backfill.php' );
 include_once( 'lib/ActivityMetrics.php' );
 include_once( 'lib/ActivityEfforts.php' );
+include_once( 'lib/ActivityTrack.php' );
 include_once( 'lib/HealthSummary.php' );
 include_once( 'lib/Health.php' );
 include_once( 'lib/Weather.php' );
@@ -528,7 +529,7 @@ class GarminProcess {
                 'usage', 'users', 'users_usage', 'tokens',
                 'cache_activities', 'cache_activities_map',
                 'cache_fitfiles', 'cache_fitfiles_map',
-                'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics', 'activity_efforts',
+                'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics', 'activity_efforts', 'activity_tracks',
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
                 'health_settings', 'health_summaries', 'health_daily',
                 'mcp_pairings', 'mcp_logins', 'mcp_connections', 'mcp_tokens', 'mcp_history',
@@ -564,7 +565,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 19;
+        $schema_version = 20;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -706,6 +707,8 @@ class GarminProcess {
             'activity_metrics' => ActivityMetrics::COLUMNS,
             // Best efforts, one row per session and metric, for users who connected a client (v19, lib/ActivityEfforts.php)
             'activity_efforts' => ActivityEfforts::COLUMNS,
+            // Light GPS tracks, one row per session, for the same users (v20, lib/ActivityTrack.php)
+            'activity_tracks' => ActivityTrack::COLUMNS,
             // Garmin health data (v14, lib/Health.php, lib/HealthSummary.php): the per-user flag,
             // Garmin's records (latest version only) and one row per user and day
             'health_settings' => Health::SETTINGS_COLUMNS,
@@ -723,6 +726,7 @@ class GarminProcess {
         $keys = array(
             'activity_metrics' => ActivityMetrics::KEYS,
             'activity_efforts' => ActivityEfforts::KEYS,
+            'activity_tracks' => ActivityTrack::KEYS,
             'health_settings' => Health::SETTINGS_KEYS,
             'health_summaries' => HealthSummary::SUMMARY_KEYS,
             'health_daily' => HealthSummary::DAILY_KEYS,
@@ -1870,6 +1874,82 @@ class GarminProcess {
         }
     }
 
+    /**
+     *  Save the light track of each session of a FIT file (lib/ActivityTrack.php), for the same users and in the same way
+     *  as save_activity_efforts(): from the document just parsed, NULL points when nothing is known, which never replace
+     *  a track from an intact copy, of any version. It holds GPS tracks, hence only for these users.
+     *  Never throws: import calls it last, and must keep the rest.
+     *  @return int|false rows saved, or false on a database error
+     */
+    function save_activity_track( $file_id, array $doc, $cs_user_id = NULL, $damaged = false ){
+        $file_id = intval( $file_id );
+        try {
+            if( $cs_user_id === NULL ){
+                $user = $this->sql->query_first_row( sprintf( 'SELECT cs_user_id FROM fitfiles WHERE file_id = %d', $file_id ) );
+                $cs_user_id = $user['cs_user_id'] ?? NULL;
+            }
+            $keeps = $cs_user_id === NULL ? false : $this->keeps_efforts( $cs_user_id );
+            if( $keeps === false ){
+                return 0;
+            }
+            if( $keeps === NULL ){
+                $this->log( 'ERROR', 'activity_tracks not saved for file %d: %s', $file_id, $this->sql->connection->error );
+                return false;
+            }
+            if( $damaged ){
+                unset( $doc['records'] );
+            }
+            try {
+                $rows = ActivityTrack::from_fit( $doc );
+            } catch( \Throwable $e ){
+                $this->log( 'ERROR', 'track of file %d not calculated: %s', $file_id, $e->getMessage() );
+                unset( $doc['records'] );
+                $rows = ActivityTrack::from_fit( $doc );
+            }
+            if( ! isset( $doc['records'] ) && ( $this->track_is_current( $file_id ) || $this->has_track( $file_id ) ) ){
+                return 0;
+            }
+            $db = $this->sql->connection;
+            if( count( $rows ) ){
+                // One statement: all the sessions of a file or none. The binary as hex, whatever the connection's charset
+                $columns = array( 'file_id', 'session_index', 'cs_user_id', 'start_time', 'track_version', 'point_count', 'min_lat', 'max_lat', 'min_lon', 'max_lon', 'points' );
+                $values = array_map( function( $row ) use ( $columns, $file_id, $cs_user_id ){
+                    $row = array( 'file_id' => $file_id, 'cs_user_id' => intval( $cs_user_id ) ) + $row;
+                    return '(' . join( ',', array_map( function( $c ) use ( $row ){
+                        $v = $row[$c];
+                        if( $v === null ){
+                            return 'NULL';
+                        }
+                        return $c == 'points' ? "X'" . bin2hex( $v ) . "'" : ( is_float( $v ) ? sprintf( '%.7F', $v ) : strval( intval( $v ) ) );
+                    }, $columns ) ) . ')';
+                }, $rows );
+                $updates = array_map( function( $c ){ return "`$c` = VALUES(`$c`)"; }, array_slice( $columns, 2 ) );
+                if( ! $db->query( sprintf( 'INSERT INTO activity_tracks (%s) VALUES %s ON DUPLICATE KEY UPDATE %s', join( ',', $columns ), join( ',', $values ), join( ',', $updates ) ) ) ){
+                    $this->log( 'ERROR', 'activity_tracks save failed for file %d: %s', $file_id, $db->error );
+                    return false;
+                }
+            }
+            if( ! $db->query( sprintf( 'DELETE FROM activity_tracks WHERE file_id = %d AND session_index >= %d', $file_id, count( $doc['messages']['session'] ?? array() ) ) ) ){
+                $this->log( 'ERROR', 'activity_tracks cleanup failed for file %d: %s', $file_id, $db->error );
+                return false;
+            }
+            return count( $rows );
+        } catch( \Throwable $e ){
+            $this->log( 'ERROR', 'activity_tracks not saved for file %d: %s', $file_id, $e->getMessage() );
+            return false;
+        }
+    }
+
+    /** Whether an intact copy of the file gave its tracks, of any version, with positions or without */
+    private function has_track( $file_id ){
+        return $this->sql->query_first_row( sprintf( 'SELECT 1 AS found FROM activity_tracks WHERE file_id = %d AND points IS NOT NULL LIMIT 1', $file_id ) ) !== null;
+    }
+
+    private function track_is_current( $file_id ){
+        $row = $this->sql->query_first_row( sprintf( 'SELECT MIN(track_version) AS v FROM activity_tracks WHERE file_id = %d', $file_id ) );
+        return isset( $row['v'] ) && intval( $row['v'] ) >= ActivityTrack::VERSION;
+    }
+
     /** Whether an intact copy of the file gave curves, of any version */
     private function has_efforts( $file_id ){
         return $this->sql->query_first_row( sprintf( 'SELECT 1 AS found FROM activity_efforts WHERE file_id = %d AND points IS NOT NULL LIMIT 1', $file_id ) ) !== null;
@@ -1883,14 +1963,15 @@ class GarminProcess {
     /**
      *  Whether a FIT file needs no reprocessing: activity_metrics has it at the current version and,
      *  $with_fitsession, its fitsession has fitjson's format. phpFITFileAnalysis wrote `sport` as a
-     *  number there, fitjson as a name. $with_efforts, for users whose best efforts are kept: activity_efforts too.
+     *  number there, fitjson as a name. $with_efforts, for users whose best efforts are kept: activity_efforts and
+     *  activity_tracks too.
      */
     function fit_file_is_current( $file_id, $with_fitsession, $with_efforts = false ){
         $current = $this->sql->query_first_row( sprintf( 'SELECT MIN(metrics_version) AS v FROM activity_metrics WHERE file_id = %d', $file_id ) );
         if( ! isset( $current['v'] ) || intval( $current['v'] ) < ActivityMetrics::VERSION ){
             return false;
         }
-        if( $with_efforts && ! $this->efforts_are_current( $file_id ) ){
+        if( $with_efforts && ( ! $this->efforts_are_current( $file_id ) || ! $this->track_is_current( $file_id ) ) ){
             return false;
         }
         if( ! $with_fitsession ){
@@ -1902,7 +1983,7 @@ class GarminProcess {
     }
 
     /**
-     *  Fill activity_metrics from a FIT file already stored, activity_efforts if its user's are kept, and,
+     *  Fill activity_metrics from a FIT file already stored, activity_efforts and activity_tracks if its user's are kept, and,
      *  $with_fitsession, rewrite its fitsession in fitjson's format. Never fetches weather. For reprocess_activity_metrics.php
      *  and McpHistory.
      *  @return array status, rows, sport, message. status: 'parsed', 'no_session', 'no_data',
@@ -1941,7 +2022,8 @@ class GarminProcess {
         if( $with_fitsession && count( $sessions ) > 0 ){
             $this->fit_extract( $file_id, array( 'session' => $sessions[0] ), false );
         }
-        if( $this->save_activity_efforts( $file_id, $doc, $file['cs_user_id'] ) === false ){
+        if( $this->save_activity_efforts( $file_id, $doc, $file['cs_user_id'] ) === false
+            || $this->save_activity_track( $file_id, $doc, $file['cs_user_id'] ) === false ){
             return array( 'status' => 'errors', 'message' => 'database write failed' ) + $rv;
         }
         return array( 'status' => $saved == 0 ? 'no_session' : 'parsed', 'rows' => $saved, 'sport' => $sessions[0]['sport'] ?? NULL, 'message' => '' );

@@ -489,6 +489,40 @@ class ActivityStore:
             rows += self.db.query(select + f"e.file_id IN ({', '.join(['%s'] * len(missing))})", [cs_user_id, metric, *missing])
         return sorted(rows, key=lambda r: (int(r["file_id"]), int(r["session_index"])))
 
+    def tracks(self, cs_user_id: int, activities: list[Activity]) -> list[dict[str, Any]]:
+        """The rows of `activity_tracks` for the files of these activities, without their points, with the HR source of their session.
+
+        Found as the best efforts are (`efforts`): by user and time, the table's index, then by file for the few whose watch
+        had another start than Garmin's."""
+        wanted = {a.file_id for a in activities if a.file_id is not None}
+        if not wanted:
+            return []
+        select = ("SELECT t.file_id, t.session_index, t.start_time, t.track_version, t.point_count, t.min_lat, t.max_lat, t.min_lon, t.max_lon, "
+                  "m.hr_source FROM activity_tracks t "
+                  "LEFT JOIN activity_metrics m ON m.file_id = t.file_id AND m.session_index = t.session_index AND m.cs_user_id = t.cs_user_id "
+                  "WHERE t.cs_user_id = %s AND ")
+        rows: list[dict[str, Any]] = []
+        if len(wanted) > 1:
+            first, last = min(a.start_ts for a in activities), max(a.start_ts for a in activities)
+            rows = self.db.query(select + "t.start_time >= %s AND t.start_time < %s", [cs_user_id, first - 86400, last + 86400])
+        if missing := sorted(wanted - {int(r["file_id"]) for r in rows}):
+            rows += self.db.query(select + f"t.file_id IN ({', '.join(['%s'] * len(missing))})", [cs_user_id, *missing])
+        return sorted(rows, key=lambda r: (int(r["file_id"]), int(r["session_index"])))
+
+    def track_points(self, cs_user_id: int, sessions: list[tuple[int, int]]) -> dict[tuple[int, int], bytes | None]:
+        """The `points` of these sessions of `activity_tracks`, by (file_id, session_index). By primary key, a few hundred at a time."""
+        wanted = set(sessions)
+        out: dict[tuple[int, int], bytes | None] = {}
+        ids = sorted({file_id for file_id, _ in wanted})
+        for at in range(0, len(ids), 500):
+            part = ids[at:at + 500]
+            for row in self.db.query(f"SELECT file_id, session_index, points FROM activity_tracks WHERE file_id IN ({', '.join(['%s'] * len(part))}) "
+                                     "AND cs_user_id = %s", [*part, cs_user_id]):
+                key = (int(row["file_id"]), int(row["session_index"]))
+                if key in wanted:
+                    out[key] = row["points"]
+        return out
+
     def hr_zones(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:
         """Time in HR zones of the file's first session, the one `fit_session` returns."""
         if file_id is None:

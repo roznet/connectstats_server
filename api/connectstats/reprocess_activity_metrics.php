@@ -28,7 +28,7 @@
  * Fill activity_metrics from the FIT files already stored (designs/health-mcp.md, step 8).
  * Import fills it for new files (runfitextract); this does the past ones, and refills rows
  * written by an older ActivityMetrics::VERSION. For users who connected an AI client it does the same
- * with activity_efforts (ActivityEfforts::VERSION).
+ * with activity_efforts and activity_tracks (ActivityEfforts::VERSION, ActivityTrack::VERSION).
  *
  * Usage: php reprocess_activity_metrics.php [options]   (from api/connectstats)
  *

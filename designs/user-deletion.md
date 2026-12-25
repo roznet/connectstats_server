@@ -28,7 +28,7 @@ Before it: be sure that the person asking owns the account. The report shows the
 2. **Logins, Garmin tokens and MCP connections**, in one transaction (`McpPairing::sign_out()`): nothing new comes in, and Claude or Antigravity lose access at once.
 3. **Garmin's raw notifications** (`cache_*`, `error_*`). One notification can hold several users: only this user's entries are taken out of `cache_*`, as the rest may not be processed yet. In `error_*` the whole row goes.
 4. **Stored FIT files, then their `assets` rows.** A file that can't be deleted keeps its row and stops the run: without the row nobody would find the file.
-5. **All other rows**, `activities` and `fitfiles` last as they lead to the rest.
+5. **All other rows**, `activities` and `fitfiles` last as they lead to the rest. What was calculated from the files (`activity_metrics`, `activity_efforts`, `activity_tracks`, which holds GPS tracks) goes by `file_id`, with `fitsession` and `weather`.
 6. **`tokens` and `users`**, unless the user logged in again meanwhile. As `users` goes last, a run that failed is simply run again.
 7. **Check**: every table with a `cs_user_id` or `userId` column is searched again, whatever it is. Rows left are listed and the exit code is 1. Running the command again doesn't clear them, as the `users` row is gone by then ("no such user"): they have to be deleted by hand. This is also how a table added later, and forgotten in `UserDeletion::TABLES`, is noticed.
 

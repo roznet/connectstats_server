@@ -27,7 +27,7 @@
 /**
  * The FIT history of a user who connected Claude (designs/health-mcp.md, "Stats over time").
  *
- * The MCP tools read `fitsession` in fitjson's format, `activity_metrics` and `activity_efforts`. New files are written
+ * The MCP tools read `fitsession` in fitjson's format, `activity_metrics`, `activity_efforts` and `activity_tracks`. New files are written
  * so at import; the user's past ones are converted once, after their first connection. Until it's
  * done the tools say that the history is being prepared (`history_state`, read by the MCP service),
  * so partial data isn't taken for everything there is.

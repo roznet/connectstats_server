@@ -400,6 +400,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
    - [ ] deploy, run the reprocessing on prod (see "Stats over time")
    - [ ] MCP tools on it (`mcp_server/` only reads `hr_zones` from it today, for one activity): trends of load and training effect, climb rate, zones per period
    - [x] best-effort curves and `get_best_efforts` ([best-efforts](best-efforts.md), issue #82)
+   - [x] light tracks and `find_section_efforts`, every pass over a point or a section ([best-efforts](best-efforts.md), issue #86)
 
 **Before opening to users**
 11. [ ] Ask Garmin about license terms for AI / third-party (MCP) access. **Not sent yet, can go now**

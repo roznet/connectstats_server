@@ -113,12 +113,13 @@ $one = function( $s ) use ( $sql ){ return array_values( $sql->query_first_row( 
 function cleanup(){
     global $x;
     $ids = A . ',' . B;
-    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'notifications', 'notifications_devices', 'activities', 'fitfiles', 'fitsession', 'activity_metrics', 'activity_efforts', 'users' ] as $table ){
+    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'notifications', 'notifications_devices', 'activities', 'fitfiles', 'fitsession', 'activity_metrics', 'activity_efforts', 'activity_tracks', 'users' ] as $table ){
         $x( "DELETE FROM `$table` WHERE cs_user_id IN ($ids)" );
     }
     $x( 'DELETE FROM fitsession WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM activity_metrics WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM activity_efforts WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
+    $x( 'DELETE FROM activity_tracks WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM assets WHERE asset_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM mcp_logins WHERE login_id >= 980000000 AND login_id < 990000000' );
 }
@@ -297,6 +298,45 @@ check( $r === [ false, 'errors', 'cycling' ], 'a failed write is an error to try
 $x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );
 check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 0 && $efforts( 3 ) == [] && $p->keeps_efforts( A ) === true && $p->keeps_efforts( B ) === false, 'nothing for a user who never connected a client' );
+$x( 'UPDATE fitfiles SET cs_user_id = ' . A . ' WHERE file_id = ' . ( FILE0 + 3 ) );
+
+// Tracks (api/lib/ActivityTrack.php), saved with the best efforts and in the same way
+$track = function( $n ) use ( $sql ){
+    return $sql->query_first_row( 'SELECT session_index, cs_user_id, track_version, point_count, min_lat, max_lat, min_lon, max_lon, points FROM activity_tracks WHERE file_id = ' . ( FILE0 + $n ) );
+};
+$good = $track( 4 );
+$p->save_activity_efforts( FILE0 + 4, $doc ); // so that only the track can make the file out of date
+$points = ActivityTrack::decode( $good['points'] ?? NULL );
+check( $good['point_count'] > 100 && count( $points ?? [] ) == $good['point_count'] && $good['min_lat'] < $good['max_lat'] && $good['cs_user_id'] == A
+       && $points == ActivityTrack::decode( ActivityTrack::from_fit( $doc )[0]['points'] ) && $track( 1 ) == $good && $track( 2 ) === NULL,
+       'with the track of each file, read back as calculated', $good['point_count'] ?? NULL );
+check( $p->save_activity_track( FILE0 + 4, $summary ) === 0 && $p->save_activity_track( FILE0 + 4, $doc, NULL, true ) === 0 && $track( 4 ) == $good,
+       'without records, or damaged: the track of a good copy stays' );
+$x( 'UPDATE activity_tracks SET track_version = 0 WHERE file_id = ' . ( FILE0 + 4 ) );
+$r = [ $p->save_activity_track( FILE0 + 4, $doc, NULL, true ), $track( 4 )['points'] === $good['points'], $p->fit_file_is_current( FILE0 + 4, true, true ) ];
+check( $r === [ 0, true, false ], 'also one of an older version, still to be calculated again', $r );
+check( $p->save_activity_track( FILE0 + 4, $doc ) === 1 && $track( 4 ) == $good && $p->fit_file_is_current( FILE0 + 4, true, true ), 'and a good copy brings it up to date' );
+$x( 'DELETE FROM activity_tracks WHERE file_id = ' . ( FILE0 + 3 ) );
+$r = $track( 3 );
+check( $p->save_activity_track( FILE0 + 3, $summary ) === 1 && ( $r = $track( 3 ) )['points'] === NULL && $r['point_count'] === NULL && $p->save_activity_track( FILE0 + 3, $summary ) === 0,
+       'else: NULL, which is not "no position", and not tried again', $r );
+check( $p->save_activity_track( FILE0 + 3, $doc ) === 1 && $track( 3 )['points'] === $good['points'], 'until a good copy comes' );
+check( $p->save_activity_track( FILE0 + 3, $two ) === 2 && $p->save_activity_track( FILE0 + 3, $doc ) === 1
+       && $one( 'SELECT COUNT(*) FROM activity_tracks WHERE file_id = ' . ( FILE0 + 3 ) ) == 1, 'a session that the file has no more goes' );
+check( $p->save_activity_track( FILE0 + 3, [ 'messages' => [ 'session' => [ 'broken' ] ], 'records' => [] ] ) === 0 && $track( 3 )['points'] === $good['points'],
+       'a broken document never throws, and changes nothing' );
+$indoor = $doc;
+unset( $indoor['records']['columns']['position_lat'], $indoor['records']['columns']['position_long'] );
+check( $p->save_activity_track( FILE0 + 3, $indoor ) === 1 && $track( 3 )['point_count'] === '0' && $track( 3 )['points'] === '' && $track( 3 )['min_lat'] === NULL,
+       'no position: a row that says so', $track( 3 ) );
+$p->save_activity_track( FILE0 + 3, $doc );
+$x( 'RENAME TABLE activity_tracks TO activity_tracks_gone' );
+$r = [ $p->save_activity_track( FILE0 + 3, $doc ), $p->reprocess_fit_file( FILE0 + 3, true )['status'], $sport( 3 ) ];
+$x( 'RENAME TABLE activity_tracks_gone TO activity_tracks' );
+check( $r === [ false, 'errors', 'cycling' ], 'a failed write is an error to try again', $r );
+$x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );
+$x( 'DELETE FROM activity_tracks WHERE file_id = ' . ( FILE0 + 3 ) );
+check( $p->save_activity_track( FILE0 + 3, $doc ) === 0 && $track( 3 ) === NULL, 'nothing for a user who never connected a client' );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . A . ' WHERE file_id = ' . ( FILE0 + 3 ) );
 $x( 'UPDATE mcp_history SET history_state = \'running\', next_file_id = NULL WHERE cs_user_id = ' . A );
 $x( 'RENAME TABLE activities TO activities_gone' );

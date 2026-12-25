@@ -27,7 +27,7 @@
 /*
  * Go through the FIT history again, of users who connected an AI client and whose history has ended
  * (lib/McpHistory.php). Once by hand after a deploy that calculates something new from the files, such as
- * a new ActivityEfforts::VERSION: a history that is `done` doesn't start again by itself.
+ * a new ActivityEfforts::VERSION or ActivityTrack::VERSION, or the tracks' first deploy: a history that is `done` doesn't start again by itself.
  *
  * Usage (from api/connectstats, in the app or worker container):
  *   php mcp_history_again.php --user=N [--user=M ...] | --all [--execute]

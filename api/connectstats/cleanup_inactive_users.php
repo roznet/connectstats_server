@@ -45,7 +45,7 @@
  *   0. End the MCP connections of every user who hasn't used the app in N days, with data or not
  *   1. Find users who haven't used the app in N days and still have data
  *   2. Delete their FIT files from S3 and their assets rows
- *   3. Delete their activities, weather, fitfiles, fitsession, activity_metrics, activity_efforts records,
+ *   3. Delete their activities, weather, fitfiles, fitsession, activity_metrics, activity_efforts, activity_tracks records,
  *      and their health data (health_summaries, health_daily), turning their health flag off
  *   4. Optionally do the same for orphaned records (NULL cs_user_id)
  *   5. Optionally delete assets left behind by earlier cleanups
@@ -100,9 +100,10 @@ if ($bucket === NULL) {
 // the before/after report always show 0 MB saved.
 $process->sql->execute_query("SET SESSION information_schema_stats_expiry = 0");
 
-// Per-user data tables. activity_metrics comes with schema v13, activity_efforts with v19: skipped until they exist.
+// Per-user data tables. activity_metrics comes with schema v13, activity_efforts with v19, activity_tracks (GPS tracks)
+// with v20: skipped until they exist.
 $data_tables = ['activities', 'weather', 'fitfiles', 'fitsession'];
-foreach (['activity_metrics', 'activity_efforts'] as $table) {
+foreach (['activity_metrics', 'activity_efforts', 'activity_tracks'] as $table) {
     if ($process->sql->table_exists($table)) {
         $data_tables[] = $table;
     }
@@ -198,7 +199,7 @@ function delete_user_data($process, $user_condition, &$deleted_counts) {
     $deleted_counts['assets'] += $deleted['rows'];
 
     // What is calculated from the files first; fitfiles last
-    $order = ['activity_efforts', 'activity_metrics', 'fitsession', 'weather', 'activities', 'fitfiles'];
+    $order = ['activity_tracks', 'activity_efforts', 'activity_metrics', 'fitsession', 'weather', 'activities', 'fitfiles'];
     foreach (array_intersect($order, $data_tables) as $table) {
         $process->sql->execute_query("DELETE FROM `$table` WHERE cs_user_id $user_condition");
         $deleted_counts[$table] += $process->sql->connection->affected_rows;

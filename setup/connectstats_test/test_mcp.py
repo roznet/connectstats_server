@@ -231,7 +231,7 @@ def live(stack: Stack, user: int) -> int:
 
 def _delete(stack: Stack) -> None:
     stack.execute(f"DELETE FROM mcp_tokens WHERE connection_id IN (SELECT connection_id FROM mcp_connections WHERE cs_user_id IN ({IDS}))")
-    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activity_efforts", "activities", "health_settings",
+    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activity_efforts", "activity_tracks", "activities", "health_settings",
                   "health_summaries", "health_daily", "tokens", "users_usage", "users"):
         stack.execute(f"DELETE FROM `{table}` WHERE cs_user_id IN ({IDS})")
     stack.execute("DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-stack-%'")
@@ -435,6 +435,18 @@ def _test_fit_detail(stack: Stack) -> None:
         averages = [i.get("avg_hr_bpm") for i in (stats or {}).get("intervals", [])]
         stack.check("best efforts of a real file, and the same averages from the file itself", len(efforts) == 11
                     and all(abs(e["avg_hr_bpm"] - i) <= 1 for e, i in zip(efforts, averages)) and efforts[0]["hr_source"] == "strap", (bests or why, averages))
+        # Every pass over a stretch of the same ride: its own, found again from its stored track, with the file's averages.
+        # Another user's copy of the track never shows
+        stack.execute("INSERT INTO activity_tracks (file_id, session_index, cs_user_id, start_time, track_version, point_count, min_lat, max_lat, min_lon, max_lon, points) "
+                      "SELECT %s, session_index, %s, start_time, track_version, point_count, min_lat, max_lat, min_lon, max_lon, points FROM activity_tracks WHERE file_id = %s",
+                      (others, OTHER, stored))
+        _, found, why = stack.call(tokens["access_token"], "find_section_efforts", stretch={**ride, "start_km": 2, "end_km": 4})
+        passes = (found or {}).get("passes") or []
+        _, stats, _ = stack.call(tokens["access_token"], "get_interval_stats", **ride, intervals=[{"start_s": p["start_s"], "end_s": p["end_s"]} for p in passes] or [{"start_s": 0, "end_s": 1}])
+        row = ((stats or {}).get("intervals") or [{}])[0]
+        stack.check("every pass over a stretch of a real ride: its own, with the averages of the file", len(passes) >= 1 and {p["activity_id"] for p in passes} == {ride["activity_id"]}
+                    and abs(passes[0]["distance_km"] - 2) < 0.03 and abs(passes[0]["avg_hr_bpm"] - row.get("avg_hr_bpm", 0)) <= 1 and passes[0]["hr_source"] == "strap"
+                    and found["activities"]["with_track"] == 1, (found or why, row))
         _, period, why = stack.call(tokens["access_token"], "get_best_efforts", metric="hr")
         stack.check("over all their activities: never another user's", period is not None and 220 not in [e["avg_hr_bpm"] for e in period["best_efforts"]]
                     and period["activities"]["in_range"] == 2, period or why)
@@ -727,7 +739,8 @@ def _test_mysql_users(stack: Stack) -> None:
         "UPDATE activities SET json = '' WHERE activity_id = 0", "DELETE FROM activities WHERE activity_id = 0", "CREATE TABLE mcp_x (a INT)"])
     stack.check("the tools' MySQL user can read neither sign-ins nor credentials, and write nothing", not tools, tools)
     auth = refused(os.environ.get("CS_MCP_AUTH_DB_USER") or "connectstats_mcp_auth", os.environ["CS_MCP_AUTH_DB_PASSWORD"], [
-        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("activities", "fitsession", "activity_metrics", "tokens", "garmin_oauth2", "users", "health_daily", "health_summaries", "health_settings")),
+        *(f"SELECT 1 FROM {t} LIMIT 1" for t in ("activities", "fitsession", "activity_metrics", "activity_efforts", "activity_tracks", "tokens", "garmin_oauth2", "users",
+                                                  "health_daily", "health_summaries", "health_settings")),
         "SELECT attempts FROM mcp_history LIMIT 1", "UPDATE mcp_history SET history_state = 'done' WHERE cs_user_id = 0",
         "SELECT status FROM users_usage LIMIT 1", "UPDATE users_usage SET last_ts = NOW() WHERE cs_user_id = 0",
         "INSERT INTO mcp_pairings (cs_user_id, code_hash, scopes, created_at, expires_at) VALUES (1, 'x', 'x', 1, 1)",

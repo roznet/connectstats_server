@@ -224,6 +224,31 @@ CREATE TABLE activity_efforts (
 );
 ```
 
+### activity_tracks
+
+A light GPS track, one row per session of a FIT file (schema v20), for the section tool. Only for users with a row
+in `mcp_history`: it holds where they went. Columns and keys are in `api/lib/ActivityTrack.php`; the format of
+`points`, who fills and deletes the rows: designs/best-efforts.md.
+
+```sql
+CREATE TABLE activity_tracks (
+    file_id BIGINT(20) UNSIGNED NOT NULL,
+    session_index SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL,
+    start_time BIGINT(20) UNSIGNED,     -- session start, UTC epoch seconds
+    track_version SMALLINT UNSIGNED NOT NULL,  -- ActivityTrack::VERSION that wrote the row
+    point_count INT UNSIGNED,           -- 0: no position recorded. NULL: records not readable
+    min_lat DOUBLE, max_lat DOUBLE, min_lon DOUBLE, max_lon DOUBLE,  -- the box, NULL without a position
+    points MEDIUMBLOB,                  -- zlib, a point every ~25 m. '': no position. NULL: records not readable
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (file_id, session_index),
+    INDEX user_start (cs_user_id, start_time)
+);
+```
+
+Written as one `INSERT ... ON DUPLICATE KEY UPDATE` per file, the binary as a hex literal so the connection's
+charset never touches it.
+
 ### weather
 
 Stores weather data for activities.
@@ -545,6 +570,7 @@ users (1) ─────────────── (N) tokens
                                     │              ├── (1) fitsession
                                     │              ├── (N) activity_metrics (one per session)
                                     │              ├── (N) activity_efforts (one per session and metric)
+                                    │              ├── (N) activity_tracks (one per session)
                                     │              └── (1) weather
                                     │
                                     └────────────── (N) cache_activities_map
