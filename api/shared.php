@@ -1839,7 +1839,7 @@ class GarminProcess {
                 unset( $doc['records'] );
                 $rows = ActivityEfforts::from_fit( $doc );
             }
-            if( ! isset( $doc['records'] ) && $this->efforts_are_current( $file_id ) ){
+            if( ! isset( $doc['records'] ) && ( $this->efforts_are_current( $file_id ) || $this->has_efforts( $file_id ) ) ){
                 return 0;
             }
             $db = $this->sql->connection;
@@ -1868,6 +1868,11 @@ class GarminProcess {
             $this->log( 'ERROR', 'activity_efforts not saved for file %d: %s', $file_id, $e->getMessage() );
             return false;
         }
+    }
+
+    /** Whether an intact copy of the file gave curves, of any version */
+    private function has_efforts( $file_id ){
+        return $this->sql->query_first_row( sprintf( 'SELECT 1 AS found FROM activity_efforts WHERE file_id = %d AND points IS NOT NULL LIMIT 1', $file_id ) ) !== null;
     }
 
     private function efforts_are_current( $file_id ){

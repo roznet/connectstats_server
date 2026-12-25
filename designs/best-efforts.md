@@ -78,7 +78,7 @@ One row per session of a file (multisport: one per leg) and metric: a curve is o
 
 - **Index (`cs_user_id`, `metric`, `start_time`)**, created with the table: `ensure_schema()` doesn't add one later. A query then reads one user's rows, whatever the size of the table.
 - **Every session has a row for each metric**, with `points` `[]` when it wasn't recorded, is too short, or isn't for that sport. That separates "no power meter" from "not calculated yet", and gives the number of activities with data.
-- **`points` NULL: nothing is known**, because the file is damaged or its records couldn't be read. The tool counts it as not calculated. The file isn't tried again before a new version, and such a row never replaces curves from an intact copy.
+- **`points` NULL: nothing is known**, because the file is damaged or its records couldn't be read. The tool counts it as not calculated. The file isn't tried again before a new version, and such a row never replaces curves from an intact copy, not even those of an older version.
 - Sport and HR source come from `activity_metrics` by its key.
 - **Not one row per point**: about ten times the rows, and a curve is always read whole.
 - **Not a file or a database per user**: more to back up and protect for a few MB each.

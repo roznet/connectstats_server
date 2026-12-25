@@ -278,6 +278,10 @@ check( ! $p->fit_file_is_current( FILE0 + 3, true, true ) && $p->fit_file_is_cur
 $doc = $p->fit_import_document( $fit );
 $summary = $p->fit_activity_summary( $fit );
 check( $p->save_activity_efforts( FILE0 + 4, $summary ) === 0 && $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full, 'without records, or damaged: the curves of a good copy stay' );
+$x( 'UPDATE activity_efforts SET efforts_version = 0 WHERE file_id = ' . ( FILE0 + 4 ) );
+check( $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full && ! $p->fit_file_is_current( FILE0 + 4, true, true ), 'also those of an older version, still to be calculated again', $efforts( 4 ) );
+check( $p->save_activity_efforts( FILE0 + 4, $doc ) === 4 && $efforts( 4 ) == $full && $p->fit_file_is_current( FILE0 + 4, true, true ), 'and a good copy brings them up to date' );
+$x( 'DELETE FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) );
 $nothing = array_fill_keys( array_keys( $full ), NULL );
 check( $p->save_activity_efforts( FILE0 + 3, $summary ) === 4 && $efforts( 3 ) === $nothing && $p->fit_file_is_current( FILE0 + 3, true, true ), 'else: NULL, not empty, and not tried again', $efforts( 3 ) );
 check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full, 'until a good copy comes' );
