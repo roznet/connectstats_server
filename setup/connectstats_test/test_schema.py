@@ -11,7 +11,7 @@ MAIN_TABLES = [
     "cache_fitfiles", "cache_fitfiles_map",
     "activities", "weather", "fitsession", "fitfiles",
     "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
-    "activity_metrics", "health_settings", "health_summaries", "health_daily",
+    "activity_metrics", "activity_efforts", "health_settings", "health_summaries", "health_daily",
     "mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens", "mcp_history",
 ]
 
@@ -28,6 +28,7 @@ KEY_COLUMNS = {
     "backfills": ["backfill_id", "cs_user_id", "kind", "seq", "start_ts", "end_ts", "status"],
     "activity_metrics": ["file_id", "session_index", "cs_user_id", "metrics_version", "start_time", "sport",
                          "hr_source", "training_load", "hr_zones", "moving_s"],
+    "activity_efforts": ["file_id", "session_index", "metric", "cs_user_id", "start_time", "efforts_version", "points", "joined"],
     "health_settings": ["cs_user_id", "userId", "enabled", "source", "enabled_ts", "disabled_ts", "disconnected_ts"],
     "health_summaries": ["cs_user_id", "type", "start_ts", "calendar_date", "duration_s", "summary_id", "data", "received_ts"],
     "health_daily": ["cs_user_id", "calendar_date", "ts", "steps", "resting_hr", "sleep_score", "hrv_avg", "bb_high", "bb_wake", "vo2max",
@@ -41,6 +42,7 @@ KEY_COLUMNS = {
 # Composite keys, created with the table: table -> {index name: columns}
 INDEXES = {
     "activity_metrics": {"PRIMARY": ["file_id", "session_index"], "user_start": ["cs_user_id", "start_time"]},
+    "activity_efforts": {"PRIMARY": ["file_id", "session_index", "metric"], "user_metric_start": ["cs_user_id", "metric", "start_time"]},
     "health_settings": {"PRIMARY": ["cs_user_id"], "userId": ["userId"]},
     "health_summaries": {"PRIMARY": ["cs_user_id", "type", "start_ts"], "user_date_type": ["cs_user_id", "calendar_date", "type"]},
     "health_daily": {"PRIMARY": ["cs_user_id", "calendar_date"], "user_ts": ["cs_user_id", "ts"]},

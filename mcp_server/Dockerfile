@@ -28,6 +28,9 @@ USER root
 COPY mcp_server/requirements-test.txt /app/requirements-test.txt
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /app/requirements-test.txt
 COPY mcp_server/tests /app/tests
+# The cases shared with the calculation in PHP (api/lib/ActivityEfforts.php)
+COPY setup/efforts_cases /app/efforts_cases
+ENV CS_MCP_EFFORTS_CASES=/app/efforts_cases
 USER nobody
 HEALTHCHECK NONE
 ENTRYPOINT ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "/app/tests"]

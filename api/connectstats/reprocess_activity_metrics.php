@@ -27,7 +27,8 @@
 /*
  * Fill activity_metrics from the FIT files already stored (designs/health-mcp.md, step 8).
  * Import fills it for new files (runfitextract); this does the past ones, and refills rows
- * written by an older ActivityMetrics::VERSION.
+ * written by an older ActivityMetrics::VERSION. For users who connected an AI client it does the same
+ * with activity_efforts (ActivityEfforts::VERSION).
  *
  * Usage: php reprocess_activity_metrics.php [options]   (from api/connectstats)
  *
@@ -106,6 +107,7 @@ $start = microtime(true);
 $stop = false;
 
 foreach ($users as $cs_user_id) {
+    $with_efforts = $process->keeps_efforts($cs_user_id) === true;
     // Newest first: the recent files matter most if a run is stopped
     $file_ids = $process->sql->query_as_array(sprintf(
         'SELECT DISTINCT file_id FROM activities WHERE cs_user_id = %d AND file_id IS NOT NULL ORDER BY file_id DESC', $cs_user_id));
@@ -113,7 +115,7 @@ foreach ($users as $cs_user_id) {
         $file_id = intval($f['file_id']);
         $counts['files'] += 1;
 
-        if (!$force && $process->fit_file_is_current($file_id, $with_fitsession)) {
+        if (!$force && $process->fit_file_is_current($file_id, $with_fitsession, $with_efforts)) {
             $counts['current'] += 1;
             continue;
         }

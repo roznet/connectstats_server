@@ -1,0 +1,263 @@
+<?php
+/*
+ * The best efforts of designs/best-efforts.md calculated the slow way: second by second, trying every window.
+ * It shares nothing with api/lib/ActivityEfforts.php but the definition, so it can prove it.
+ *
+ *   php setup/efforts_reference.php --write     make setup/efforts_cases/*.json again (all invented)
+ *
+ * Included by setup/test_activity_efforts.php, which compares both on random activities too.
+ * Simplifications that the cases respect: whole seconds, and standing still from the speed alone.
+ */
+
+const REFERENCE_SECONDS = [ 'power' => [ 5, 15, 30, 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ],
+                            'hr' => [ 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ], 'climb_rate' => [ 600, 1200, 1800, 3600 ] ];
+const REFERENCE_METRES = [ 400, 1000, 1609.344, 5000, 10000, 21097.5 ];
+
+/** The expected curves of one session: metric => [points, joined] */
+function reference_curves( array $session, array $columns, array $events, bool $single ) : array {
+    $start = $session['start_time'];
+    $end = $single ? INF : $start + $session['total_elapsed_time'];
+    $rows = [];
+    foreach( $columns['timestamp'] as $i => $t ){
+        if( $t >= $start && $t < $end ){
+            $rows[] = [ 't' => $t - $start ] + array_map( function( $c ) use ( $i ){ return $c[$i]; }, $columns );
+        }
+    }
+    // The seconds during which the timer ran: when each starts, and the record it belongs to
+    $seconds = [];
+    $stopped = [];
+    foreach( $events as $e ){
+        $stopped[] = [ $e['timestamp'] - $start, $e['event_type'] != 'start' ];
+    }
+    for( $k = 1; $k < count( $rows ); $k++ ){
+        for( $s = $rows[$k-1]['t']; $s < $rows[$k]['t']; $s++ ){
+            $off = false;
+            foreach( $stopped as [ $at, $stop ] ){
+                $off = $at <= $s ? $stop : $off;
+            }
+            if( ! $off ){
+                $seconds[] = [ 'at' => $s, 'row' => $k ];
+            }
+        }
+    }
+    $still = isset( $columns['speed'] ) && max( $columns['speed'] ) > 0
+        ? array_map( function( $s ) use ( $rows, $session ){ return $rows[$s['row']]['speed'] < ( $session['sport'] == 'hiking' ? 0.3 : 0.5 ) ? 1 : 0; }, $seconds ) : null;
+
+    // What each second adds, NULL when not known
+    $adds = function( string $column, callable $valid, bool $level, bool $lost_in_pause = false ) use ( $rows, $seconds ){
+        $known = array_values( array_filter( array_keys( $rows ), function( $k ) use ( $rows, $column, $valid ){
+            return isset( $rows[$k][$column] ) && $valid( $rows[$k][$column] ); } ) );
+        $adds = [];
+        foreach( $seconds as $s ){
+            $next = null;
+            $before = null;
+            foreach( $known as $k ){
+                if( $k >= $s['row'] ){
+                    $next = $k;
+                    break;
+                }
+                $before = $k;
+            }
+            if( $before === null && ! $level ){
+                $before = $next === $s['row'] ? $next - 1 : null;
+            }
+            if( $next === null || $before === null ){
+                $adds[] = null;
+                continue;
+            }
+            $ran = count( array_filter( $seconds, function( $o ) use ( $before, $next ){ return $o['row'] > $before && $o['row'] <= $next; } ) );
+            $paused = $rows[$next]['t'] - $rows[$before]['t'] > $ran;
+            $adds[] = $ran > 30 ? null : ( ! $level ? $rows[$next][$column] : ( $paused && $lost_in_pause ? 0 : ( $rows[$next][$column] - $rows[$before][$column] ) / $ran ) );
+        }
+        return $adds;
+    };
+
+    /** Every window: [value, first second, its start, how many seconds, paused, standing still], the best first */
+    $try = function( array $adds, $size, bool $across, bool $by_distance ) use ( $seconds, $still ){
+        $n = count( $adds );
+        $best = null;
+        $stretch = [];
+        $done = function() use ( &$stretch, &$best, $adds, $size, $by_distance, $seconds, $still ){
+            $m = count( $stretch );
+            $sum = [ 0 ];
+            $stood = [ 0 ];
+            foreach( $stretch as $j => $i ){
+                $sum[] = $sum[$j] + $adds[$i];
+                $stood[] = $stood[$j] + ( $still[$i] ?? 0 );
+            }
+            // Between two whole seconds
+            $between = function( array $a, float $x ){ $i = intval( floor( $x ) ); return $a[$i] + ( $x > $i ? ( $a[$i+1] - $a[$i] ) * ( $x - $i ) : 0 ); };
+            $windows = [];
+            if( ! $by_distance ){
+                for( $a = 0; $a + $size <= $m; $a++ ){
+                    $windows[] = [ $a, $a + $size, ( $sum[$a+$size] - $sum[$a] ) / $size ];
+                }
+            }else{
+                for( $a = 0; $a <= $m; $a++ ){
+                    for( $b = $a + 1; $b <= $m; $b++ ){
+                        if( $sum[$b] - $sum[$a] >= $size - 1e-6 ){
+                            $to = $b - max( 0, $sum[$b] - $sum[$a] - $size ) / ( $sum[$b] - $sum[$b-1] );
+                            $windows[] = [ $a, $to, -( $to - $a ) ];
+                            break;
+                        }
+                    }
+                    for( $b = $a - 1; $b >= 0; $b-- ){
+                        if( $sum[$a] - $sum[$b] >= $size - 1e-6 ){
+                            $from = $b + max( 0, $sum[$a] - $sum[$b] - $size ) / ( $sum[$b+1] - $sum[$b] );
+                            $windows[] = [ $from, $a, -( $a - $from ) ];
+                            break;
+                        }
+                    }
+                }
+            }
+            foreach( $windows as [ $from, $to, $value ] ){
+                $i = intval( floor( $from + 1e-6 ) );
+                $j = intval( ceil( $to - 1e-6 ) ) - 1;
+                $starts = $seconds[$stretch[$i]]['at'] + max( 0, $from - $i );
+                $ends = $seconds[$stretch[$j]]['at'] + min( 1, $to - $j );
+                if( $best === null || $value > $best[0] + 1e-6 || ( $value > $best[0] - 1e-6 && $starts < $best[1] - 1e-6 ) ){
+                    $best = [ $value, $starts, $still === null ? null : $between( $stood, $to ) - $between( $stood, $from ), $ends - $starts - ( $to - $from ) ];
+                }
+            }
+            $stretch = [];
+        };
+        for( $i = 0; $i < $n; $i++ ){
+            if( $adds[$i] === null ){
+                $done();
+                continue;
+            }
+            if( ! $across && count( $stretch ) && $seconds[$i]['at'] != $seconds[$i-1]['at'] + 1 ){
+                $done();
+            }
+            $stretch[] = $i;
+        }
+        $done();
+        return $best;
+    };
+    $tidy = function( $v, $digits ){ $v = round( $v, $digits ); return $v == intval( $v ) ? intval( $v ) : $v; };
+    $curve = function( array $adds, array $sizes, bool $by_distance, float $scale ) use ( $try, $tidy ){
+        $out = [ 'points' => [], 'joined' => [] ];
+        foreach( $sizes as $size ){
+            $point = function( bool $across ) use ( $try, $adds, $size, $by_distance, $scale, $tidy ){
+                $b = $try( $adds, $size, $across, $by_distance );
+                return $b === null || ( $scale != 1 && $b[0] * $scale <= 0 ) ? null
+                    : [ $size, $tidy( abs( $b[0] * $scale ), 1 ), $tidy( $b[1], 1 ), $b[2] === null ? null : $tidy( $b[2], 0 ), $tidy( $b[3], 0 ) ];
+            };
+            $unbroken = $point( false );
+            $joined = $point( true );
+            if( $unbroken ){
+                $out['points'][] = array_slice( $unbroken, 0, 4 );
+            }
+            if( $joined && ( ! $unbroken || ( $by_distance ? $joined[1] < $unbroken[1] : $joined[1] > $unbroken[1] ) ) ){
+                $out['joined'][] = $joined;
+            }
+        }
+        $out['joined'] = $out['joined'] ?: null;
+        return $out;
+    };
+    $nothing = [ 'points' => [], 'joined' => null ];
+    $lifts = $session['sport'] == 'alpine_skiing' && ( $session['sub_sport'] ?? '' ) != 'backcountry';
+    return [
+        'power' => max( $columns['power'] ?? [ 0 ] ) > 0 ? $curve( $adds( 'power', function( $v ){ return $v <= 2500; }, false ), REFERENCE_SECONDS['power'], false, 1 ) : $nothing,
+        'hr' => $curve( $adds( 'heart_rate', function( $v ){ return $v > 0; }, false ), REFERENCE_SECONDS['hr'], false, 1 ),
+        'pace' => in_array( $session['sport'], [ 'running', 'hiking' ] ) ? $curve( $adds( 'distance', function( $v ){ return true; }, true ), REFERENCE_METRES, true, 1 ) : $nothing,
+        'climb_rate' => $lifts ? $nothing : $curve( $adds( 'altitude', function( $v ){ return true; }, true, true ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
+    ];
+}
+
+const CASE_START = 1700000000;
+
+/**
+ * An activity from what it does each second. $second( $t ) gives [power, heart_rate, speed, metres climbed], NULL
+ * for what isn't recorded. $gap( $t ): seconds until the next record. $pauses: [[from, to], ...]
+ */
+function invented( string $sport, int $length, callable $second, callable $gap, array $pauses = [], array $session = [] ) : array {
+    $columns = array_fill_keys( [ 'timestamp', 'power', 'heart_rate', 'speed', 'distance', 'altitude' ], [] );
+    $distance = 0;
+    $altitude = 500;
+    $next = 0;
+    for( $t = 0; $t <= $length; $t++ ){
+        [ $power, $hr, $speed, $climbed ] = $second( $t );
+        $paused = false;
+        foreach( $pauses as [ $from, $to ] ){
+            $paused = $paused || ( $t > $from && $t <= $to );
+        }
+        if( $t > 0 && ! $paused ){
+            $distance += $speed ?? 0;
+        }
+        $altitude += $t > 0 ? $climbed ?? 0 : 0;
+        if( $t < $next && $t < $length ){
+            continue;
+        }
+        $next = $t + $gap( $t );
+        foreach( [ CASE_START + $t, $power, $hr, $speed, $speed === null ? null : round( $distance, 2 ), $climbed === null ? null : round( $altitude, 1 ) ] as $c => $v ){
+            $columns[array_keys( $columns )[$c]][] = $v;
+        }
+    }
+    $events = [ [ 'event' => 'timer', 'event_type' => 'start', 'timestamp' => CASE_START ] ];
+    foreach( $pauses as [ $from, $to ] ){
+        $events[] = [ 'event' => 'timer', 'event_type' => 'stop_all', 'timestamp' => CASE_START + $from ];
+        $events[] = [ 'event' => 'timer', 'event_type' => 'start', 'timestamp' => CASE_START + $to ];
+    }
+    $events[] = [ 'event' => 'timer', 'event_type' => 'stop_all', 'timestamp' => CASE_START + $length ];
+    return [ 'sessions' => [ $session + [ 'sport' => $sport, 'start_time' => CASE_START, 'total_elapsed_time' => $length ] ], 'events' => $events,
+             'columns' => array_filter( $columns, function( $c ){ return count( array_filter( $c, 'is_numeric' ) ) > 0; } ) ];
+}
+
+function reference_cases() : array {
+    mt_srand( 82 );
+    $every = function( int $s ){ return function() use ( $s ){ return $s; }; };
+    $irregular = function(){ return mt_rand( 1, 7 ); };
+    $cases = [
+        'steady_effort' => [ 'The same all along: every point is the same, from the start', invented( 'cycling', 1300, function(){ return [ 200, 140, 8.0, 0 ]; }, $every( 5 ) ) ],
+        'one_hard_interval' => [ '5 min at 300 W in a ride at 150 W: longer points mix both', invented( 'cycling', 1500, function( $t ){
+            return $t > 400 && $t <= 700 ? [ 300, 170, 11.0, 0 ] : [ 150, 130, 7.0, 0 ]; }, $every( 5 ) ) ],
+        'pause' => [ 'A run stopped for 100 s in its fastest part: the joined points are better than the unbroken ones', invented( 'running', 900, function( $t ){
+            return $t > 200 && $t <= 700 ? [ 320, 168, 4.5, 0 ] : [ 240, 145, 3.0, 0 ]; }, $every( 4 ), [ [ 402, 502 ] ] ) ],
+        'standing_still' => [ '40 s at a red light without a pause: 0 W that count, and say so', invented( 'cycling', 900, function( $t ){
+            return $t > 430 && $t <= 470 ? [ 0, 120, 0.0, 0 ] : ( $t > 300 && $t <= 600 ? [ 280, 160, 10.0, 0 ] : [ 140, 130, 7.0, 0 ] ); }, $every( 2 ) ) ],
+        'hole' => [ '45 s without a record in the best part: no point goes over it, not even joined', invented( 'running', 1000, function( $t ){
+            return $t > 300 && $t <= 800 ? [ 310, 165, 4.4, 0 ] : [ 230, 140, 3.0, 0 ]; }, function( $t ){ return $t == 500 ? 45 : 5; } ) ],
+        'irregular_recording' => [ 'A record every 1 to 7 s: each stands for the time since the one before', invented( 'running', 1500, function( $t ){
+            return [ 200 + intdiv( $t * 7919, 13 ) % 160, 130 + intdiv( $t, 40 ) % 30, 2.5 + ( intdiv( $t, 25 ) * 31 % 17 ) / 10, 0 ]; }, $irregular ) ],
+        'power_spike' => [ 'One record at 3000 W, a sensor error: ignored, the next one stands for its time', invented( 'cycling', 700, function( $t ){
+            return [ $t == 300 ? 3000 : ( $t > 200 && $t <= 260 ? 400 : 180 ), 135, 8.0, 0 ]; }, $every( 2 ) ) ],
+        'not_recorded' => [ 'No power, and a heart rate of 0: no contact. Neither has a point', invented( 'cycling', 700, function(){ return [ null, 0, 8.0, null ]; }, $every( 5 ) ) ],
+        'too_short' => [ '4 s: under the shortest duration and distance', invented( 'running', 4, function(){ return [ 300, 150, 4.0, 0 ]; }, $every( 1 ) ) ],
+        'climb_and_cable_car' => [ '600 m/h for 25 min, then down, a pause in a cable car (+400 m, not a climb), and flat', invented( 'hiking', 4200, function( $t ){
+            return [ null, 125, 1.0, $t <= 1500 ? 1 / 6 : ( $t <= 2700 ? -1 / 4 : ( $t <= 3300 ? 2 / 3 : 0.01 ) ) ]; }, $every( 10 ), [ [ 2700, 3300 ] ] ) ],
+        'resort_skiing' => [ 'Lifts climb too: no climb rate', invented( 'alpine_skiing', 1500, function( $t ){
+            return $t <= 800 ? [ null, 100, 2.5, 0.5 ] : [ null, 140, 12.0, -0.6 ]; }, $every( 5 ), [], [ 'sub_sport' => 'generic' ] ) ],
+    ];
+    $both = invented( 'cycling', 1400, function( $t ){ return $t <= 800 ? [ 210, 150, 9.0, 0 ] : [ 330, 165, 4.0, 0 ]; }, $every( 5 ) );
+    $both['sessions'] = [ [ 'sport' => 'cycling', 'start_time' => CASE_START, 'total_elapsed_time' => 800 ],
+                          [ 'sport' => 'running', 'start_time' => CASE_START + 800, 'total_elapsed_time' => 601 ] ];
+    $cases['multisport'] = [ 'A ride, then a run: each its own points, from its own start', $both ];
+    $out = [];
+    foreach( $cases as $name => [ $about, $input ] ){
+        $expected = [];
+        foreach( $input['sessions'] as $session ){
+            $expected[] = reference_curves( $session, $input['columns'], $input['events'], count( $input['sessions'] ) == 1 );
+        }
+        $out[$name] = [ 'about' => $about ] + $input + [ 'expected' => $expected ];
+    }
+    return $out;
+}
+
+if( PHP_SAPI === 'cli' && realpath( $argv[0] ) === __FILE__ ){
+    if( ( $argv[1] ?? '' ) !== '--write' ){
+        fwrite( STDERR, "Usage: php efforts_reference.php --write\n" );
+        exit( 2 );
+    }
+    foreach( reference_cases() as $name => $case ){
+        // One line per column and per curve, to read a change in a diff
+        $lines = [];
+        foreach( $case as $key => $value ){
+            $inner = $key === 'columns' || $key === 'expected' ? implode( ",\n  ", array_map( function( $k, $v ) use ( $key ){
+                return ( $key === 'columns' ? json_encode( $k ) . ': ' : '' ) . json_encode( $v ); }, array_keys( $value ), $value ) ) : null;
+            $lines[] = json_encode( $key ) . ': ' . ( $inner === null ? json_encode( $value ) : ( $key === 'columns' ? "{\n  $inner\n }" : "[\n  $inner\n ]" ) );
+        }
+        file_put_contents( __DIR__ . "/efforts_cases/$name.json", "{\n " . implode( ",\n ", $lines ) . "\n}\n" );
+    }
+    printf( "%d cases written\n", count( reference_cases() ) );
+}
