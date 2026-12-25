@@ -100,6 +100,19 @@ async def test_the_best_three_with_pauses(store, add):
     assert [(e["rank"], e["activity_id"]) for e in only["next_best_across_pauses"]] == [(2, c)]
 
 
+async def test_the_ranking_with_pauses_only_when_it_differs(store, add):
+    """Rank 1 differs: across_pauses says so. Then only rank 3 does."""
+    a = add(1, MAY, {"power": ([[1200, 300, 0, 0]], [[1200, 310, 0, 0, 60]])})
+    b = add(2, MAY + DAY, {"power": ([[1200, 280, 0, 0]], None)})
+    first, = (await call(store, metric="power", top=3))["best_efforts"]
+    assert first["across_pauses"]["activity_id"] == a and "next_best_across_pauses" not in first
+    c = add(3, MAY + 2 * DAY, {"power": ([[1200, 250, 0, 0]], [[1200, 260, 0, 0, 60]])})
+    third, = (await call(store, metric="power", top=3))["best_efforts"]
+    assert [(e["activity_id"], e["avg_power_w"]) for e in third["next_best"]] == [(b, 280), (c, 250)]
+    assert [(e["activity_id"], e["avg_power_w"]) for e in third["next_best_across_pauses"]] == [(b, 280), (c, 260)]
+    assert "read so far" in (await call(store, metric="power"))["note"]
+
+
 async def test_the_heart_rate_says_its_source(store, add):
     add(1, MAY, {"hr": ([[60, 190, 0, 0]], None)}, hr_source="wrist")
     add(2, MAY + DAY, {"hr": ([[60, 175, 0, 0]], None)}, hr_source="strap")

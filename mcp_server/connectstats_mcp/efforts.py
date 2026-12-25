@@ -27,7 +27,7 @@ SOURCES = {m.key: COMPUTED for m in METRICS.values()} | {"avg_pace": COMPUTED, "
 NOTE = ("the best average over each duration, or the shortest time over each distance, from every record of the FIT files. start_s and end_s count "
         "from the start of the activity, pauses included, as in get_interval_stats. standing_still_s: seconds of it without moving but with "
         "the timer running, which count. A point never goes over a pause: across_pauses is a better one that does, with its paused_s. "
-        "A duration or distance that is left out was in no activity")
+        "A duration or distance that is left out was in no activity read so far: the longest may be missing for older ones until their files are read again")
 TOP_NOTE = ("next_best: rank 2 and on, one effort per activity, its best one. Never over a pause. next_best_across_pauses is the same ranking when pauses "
             "are allowed, only shown when it differs: an effort with paused_s went over one. Its rank 1 is across_pauses, or the main one without it")
 METRIC_NOTES = {
