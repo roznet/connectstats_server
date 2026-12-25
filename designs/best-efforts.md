@@ -175,7 +175,7 @@ Tracks, in the cloud: 0.16 s for a 12-hour file. A search over 3,000 tracks of 6
 
 ### `find_section_efforts(point, to_point, stretch, sport, start_date, end_date, within_m=30, limit=50)` (built)
 
-`mcp_server/connectstats_mcp/tracks.py`. Scope `activities:read`. One tool for the three questions, below. Positions given in a question aren't logged, and the answer doesn't repeat them.
+`mcp_server/connectstats_mcp/tracks.py`. Scope `activities:read`. One tool for the three questions, below. Positions given in a question aren't logged, and the answer doesn't repeat them. It still tells whether the user was at a place, and when: see [mcp-tools](mcp-tools.md), "The other tools".
 
 - **`point`**: every pass over a place, newest first, with time and direction.
 - **`point` and `to_point`**: every pass from one to the other, in that order only. The way back is another question.

@@ -184,7 +184,9 @@ async def test_what_is_not_known_is_said(store, db, add):
     stretch = {"start_s": 0, "end_s": 100}
     assert "without GPS" in await call(store, stretch={"activity_id": indoor, **stretch})
     assert "wasn't read yet" in await call(store, stretch={"activity_id": unread, **stretch})
-    assert "can't read its data" in await call(store, stretch={"activity_id": broken, **stretch})
+    assert "track of this activity can't be read" in await call(store, stretch={"activity_id": broken, **stretch})
+    db.execute("UPDATE activity_tracks SET points = '' WHERE file_id = 3")  # a box, but nothing in it
+    assert "track of this activity can't be read" in await call(store, stretch={"activity_id": broken, **stretch})
 
 
 async def test_without_power_it_could_be_an_e_bike(store, db, add):
@@ -204,6 +206,10 @@ async def test_a_leg_and_its_parent(store, db, add):
     assert str(ride) in refused and str(run) in refused
     out = await call(store, stretch={"activity_id": run, "start_s": 100, "end_s": 400}, sport="CYCLING")
     assert [p["activity_id"] for p in out["passes"]] == [ride]
+    # 300 s at 3 m/s: the run's own track, not that of the ride before it in the file
+    assert out["reference"]["distance_km"] == pytest.approx(0.9, abs=0.01)
+    out = await call(store, stretch={"activity_id": run, "start_s": 100, "end_s": 400}, sport="RUNNING")
+    assert [(p["activity_id"], p["rank"]) for p in out["passes"]] == [(run, 1)] and out["passes"][0]["elapsed_s"] == pytest.approx(300, abs=3)
 
 
 async def test_another_users_tracks_never_show(store, db, add):

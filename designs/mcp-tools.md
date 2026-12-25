@@ -59,6 +59,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 - A multisport file has one row per session: a leg gets the one that starts with it (5 s), the parent none.
 - "Not set" is NULL: a heart rate of 0 (measured, resting or threshold) and an altitude of -500 m, FIT's zero. Done when reading, so stored rows need no rewrite. An ascent or a power of 0 is a value.
 - `get_activity` leaves out Garmin's raw summary and every coordinate unless `include` asks for `raw` or `location`. `raw` alone has no coordinates.
+- **`activities:read` includes where the user has been.** `find_section_efforts` returns no coordinates, but a client can ask about any place and learn whether the user passed it, and when. Accepted on purpose: the same scope already gives positions through `location`. That option keeps coordinates out of answers that don't need them, it is not a permission.
 - HR zones, maximum and threshold HR are presented as in force for that activity.
 - `sources` replaces the single `source` of a list.
 
