@@ -167,6 +167,7 @@ $climb = [ 'timestamp' => array_map( function( $t ){ return 1000 + $t; }, $minut
            'enhanced_altitude' => array_map( function( $t ){ return 1500 + min( $t, 600 ) * 0.1; }, $minutes ) ];
 $tour = [ 'sport' => 'alpine_skiing', 'sub_sport' => 'backcountry' ];
 check( 'ski touring: a steep climb is moving, the rest after it is not', abs( moving( $tour, $climb ) - 600 ) <= 30, json_encode( moving( $tour, $climb ) ) );
+check( 'ski touring without GPS, only the altitude changes: NULL, not the climb alone', moving( $tour, [ 'speed' => [], 'distance' => array_fill( 0, count( $minutes ), 0 ) ] + $climb ) === null );
 check( 'on a bike it would not be', moving( $bike, $climb ) === 0.0 );
 check( 'nor on a trail run: a stop in a climb is a stop', moving( $trail, $climb ) === 0.0 );
 check( 'downhill skiing: lifts, so no rule', moving( [ 'sport' => 'alpine_skiing' ], $climb ) === null );

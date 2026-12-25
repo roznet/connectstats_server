@@ -1367,6 +1367,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "health integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
+    # 1e. Weather: both services mocked, own rows only
+    suite.start_test("weather integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_weather_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "weather integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
     # 2. Register test users
     suite.start_test("register user 1")
     resp = client.get("api/connectstats/user_register?userAccessToken=testtoken&userAccessTokenSecret=testsecret")

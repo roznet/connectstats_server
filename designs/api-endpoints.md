@@ -217,13 +217,17 @@ Retrieves JSON data (weather or FIT session info) for an activity.
 {
   "weather": {
     "visualCrossing": {
+      "source": "visualCrossing",
       "location": {
         "latitude": 37.7749,
         "longitude": -122.4194,
         "tz": "America/Los_Angeles",
         "values": [{
+          "datetime": 1765537200000,
           "temp": 18.5,
           "wspd": 12.3,
+          "wdir": 270,
+          "humidity": 62.4,
           "conditions": "Clear"
         }]
       }
@@ -231,6 +235,10 @@ Retrieves JSON data (weather or FIT session info) for an activity.
   }
 }
 ```
+
+The name is `visualCrossing` whatever the source, because app builds only read that one; `source` says which
+(`visualCrossing` or `openMeteo`). Old rows have no `source` and can have `darkSky`. See
+[weather-integration](weather-integration.md).
 
 **Response (fitsession):**
 ```json

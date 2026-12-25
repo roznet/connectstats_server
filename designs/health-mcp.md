@@ -318,7 +318,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 | Resting HR, HRV, sleep trends; HRV baseline band (rolling mean ± SD, our own, not Garmin's) | `health_daily` |
 | Training effect and load over time, own acute/chronic load | `fitsession` / `activity_metrics` |
 | Climb rate per tour, split totals, time in HR zones per period, HR sensor per activity | `activity_metrics` (from FIT at import) |
-| Best efforts / rolling bests (e.g. best 10 min climb rate, best 20 min HR or pace) | Per-activity best-effort curve, computed at import from the streams and stored in `activity_metrics` |
+| Best efforts / rolling bests (e.g. best 10 min climb rate, best 20 min HR or pace) | Per-activity best-effort curve, computed at import, stored in `activity_efforts` ([best-efforts](best-efforts.md)) |
 
 - [x] `activity_metrics` table (schema v13, 6 Dec): one row per **session** of a FIT file (multisport legs get one each), key (`file_id`, `session_index`), index (`cs_user_id`, `start_time`). Filled at import by `runfitextract` from the `fitjson activity` document it already parses (with its records since version 2, for `moving_s`); definitions in `api/lib/ActivityMetrics.php` (pure, unit tested in `setup/test_activity_metrics.php`):
   - sport, sub-sport, profile name, device (creator), local time offset
@@ -329,7 +329,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
   - session time in HR and power zones (bounds, seconds). Lap, split and set zones are left out: split zones are not in seconds on the fenix 9
   - strength: active sets and total reps
   - `metrics_version` (4): bump it when a definition changes, the reprocessing refills older rows. Version 2 added `moving_s`: activities imported before have none until `reprocess_activity_metrics.php --user=N --execute` ran for that user. Version 3 leaves stops out of the `moving_s` of trail runs: older rows keep the timer's time until the same command ran. Version 4 gives NULL instead of a `moving_s` of 0 when neither speed nor distance was measured (an indoor ride without a sensor): same command
-  - [ ] best-effort curve (JSON): column reserved, still NULL. It needs the records, which import parses since version 2
+  - `best_efforts`: reserved, stays NULL. The curves get their own table, for MCP users only ([best-efforts](best-efforts.md), 2026-12-25)
 - [x] One-time reprocessing script, `api/connectstats/reprocess_activity_metrics.php` (dry run by default; `--user`, `--all-users`, default users active in the last 180 days; `--limit`, `--sleep-ms`, `--force`, `--fitsession`). Reaches files through `activities` (indexed on `cs_user_id`), then `fitfiles`/`assets` by key, never filtering `fitfiles`/`fitsession` by user. Resumable: files at the current version are skipped, except with `--fitsession` while their `fitsession` is missing or in the old format. Files that give no row don't count in `--limit`. Files shorter than their header says are skipped ([storage](storage.md), "Damaged FIT files"). Never fetches weather
 - [x] Run it **per user, when they enable MCP**: by hand for our own account (`--user=N --fitsession --execute`), by the first connection for everyone else (below). Only MCP reads the table, and new files are filled at import for everyone. Not for all active users: about 2.2 M files (estimated from 100 random users), several days, and the S3 read cache (`s3_cache_local`, kept 3 days) would grow to about 200 GB and fill the disk
 - [x] With the MCP sign-in ([mcp-auth](mcp-auth.md), issue #57): a user's first connection queues that run (`api/lib/McpHistory.php`, newest files first, in tasks of a minute), and every tool's answer has a `history_notice` until it ends, so partial data isn't read as complete
@@ -399,7 +399,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
    - [x] table filled at import, reprocessing script (6 Dec, local; `full` 151/151)
    - [ ] deploy, run the reprocessing on prod (see "Stats over time")
    - [ ] MCP tools on it (`mcp_server/` only reads `hr_zones` from it today, for one activity): trends of load and training effect, climb rate, zones per period
-   - [ ] best-effort curve
+   - [ ] best-effort curves ([best-efforts](best-efforts.md))
 
 **Before opening to users**
 11. [ ] Ask Garmin about license terms for AI / third-party (MCP) access. **Not sent yet, can go now**
