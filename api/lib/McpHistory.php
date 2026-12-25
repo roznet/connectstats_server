@@ -27,7 +27,7 @@
 /**
  * The FIT history of a user who connected Claude (designs/health-mcp.md, "Stats over time").
  *
- * The MCP tools read `fitsession` in fitjson's format and `activity_metrics`. New files are written
+ * The MCP tools read `fitsession` in fitjson's format, `activity_metrics` and `activity_efforts`. New files are written
  * so at import; the user's past ones are converted once, after their first connection. Until it's
  * done the tools say that the history is being prepared (`history_state`, read by the MCP service),
  * so partial data isn't taken for everything there is.
@@ -60,6 +60,7 @@ class McpHistory {
 
     private $process;
     private $sql;
+    private $started = 0;
 
     /** @param GarminProcess $process */
     function __construct($process) {
@@ -81,6 +82,22 @@ class McpHistory {
             return false;
         }
         return $n === 0 || $this->queue($id);
+    }
+
+    /**
+     * All of it again, for a user whose history has ended: files that are up to date are skipped. After a new
+     * version of what is calculated (ActivityMetrics, ActivityEfforts), by mcp_history_again.php.
+     * @return bool|null NULL if there is nothing to start: no history, or it's still running
+     */
+    function again($cs_user_id) {
+        $id = intval($cs_user_id);
+        $n = $this->change("UPDATE mcp_history SET history_state = 'running', next_file_id = NULL, attempts = 0, started_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP(), finished_at = NULL "
+                           . "WHERE cs_user_id = $id AND history_state IN ('done', 'failed')");
+        if ($n === 0) {
+            return NULL;
+        }
+        // If the queue fails, the daily cleanup finds it without progress and starts it
+        return $n !== false && $this->queue($id);
     }
 
     const STUCK = "(history_state = 'failed' OR (history_state = 'running' AND updated_at + " . self::STALE . ' <= UNIX_TIMESTAMP()))';
@@ -111,7 +128,8 @@ class McpHistory {
         if (!$history) {
             return true;
         }
-        $deadline = microtime(true) + ($seconds ?? $this->task_seconds());
+        $this->started = microtime(true);
+        $deadline = $this->started + ($seconds ?? $this->task_seconds());
         // By cs_user_id, never fitfiles or fitsession by user: they have no such index
         $res = $this->sql->connection->query(sprintf('SELECT DISTINCT file_id FROM activities WHERE cs_user_id = %d AND file_id IS NOT NULL%s ORDER BY file_id DESC',
             $id, $history['next_file_id'] === NULL ? '' : sprintf(' AND file_id < %d', $history['next_file_id'])));
@@ -128,7 +146,7 @@ class McpHistory {
             }
             $last = intval($file_id);
             $status = 'current';
-            if (!$this->process->fit_file_is_current($last, true)) {
+            if (!$this->process->fit_file_is_current($last, true, true)) {
                 if (!$this->move($id, $last)) {
                     return false;
                 }
@@ -142,7 +160,8 @@ class McpHistory {
                 return $this->failed_once($id, $last, intval($history['attempts']) + 1);
             }
         }
-        $this->report($id, $counts, 'done');
+        $res = $this->sql->connection->query("SELECT UNIX_TIMESTAMP() - started_at FROM mcp_history WHERE cs_user_id = $id");
+        $this->report($id, $counts, sprintf('done, %d s after its start', $res ? $res->fetch_row()[0] ?? 0 : 0));
         return $this->change("UPDATE mcp_history SET history_state = 'done', finished_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE cs_user_id = $id") !== false;
     }
 
@@ -187,7 +206,7 @@ class McpHistory {
         foreach ($counts as $status => $n) {
             $parts[] = "$status $n";
         }
-        printf("FIT history of user %d: %s, %s\n", $id, count($parts) ? implode(', ', $parts) : 'no file', $end);
+        printf("FIT history of user %d: %d files (%s) in %.1f s, %s\n", $id, array_sum($counts), count($parts) ? implode(', ', $parts) : 'none', microtime(true) - $this->started, $end);
     }
 
     /** @return int|false affected rows */

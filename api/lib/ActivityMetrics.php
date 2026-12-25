@@ -50,7 +50,7 @@
  * - moving_s: time in movement, by a rule per sport (moving_time()), from the records. NULL without
  *   records and for sports without a rule. Since version 2; version 3 leaves stops out of trail runs,
  *   version 4 gives NULL rather than 0 when neither speed nor distance was measured
- * - best_efforts: NULL, not computed yet
+ * - best_efforts: always NULL. The curves are in `activity_efforts` (ActivityEfforts.php)
  *
  * Bump VERSION when a definition changes: reprocess_activity_metrics.php refills older rows.
  */
@@ -425,59 +425,89 @@ class ActivityMetrics {
      * A session whose records have no speed above 0 and a distance that never changes measured neither: NULL
      */
     static function moving_time( array $session, array $columns, array $events, bool $single ) : ?float {
-        $sport = strval( $session['sport'] ?? '' );
         $timer = self::num( $session['total_timer_time'] ?? null );
-        $trail = $sport === 'running' && ( $session['sub_sport'] ?? null ) === 'trail';
-        if( $sport === 'running' && ! $trail ){
+        $trail = ( $session['sub_sport'] ?? null ) === 'trail';
+        if( ( $session['sport'] ?? null ) === 'running' && ! $trail ){
             return $timer;
         }
-        $touring = in_array( $sport, [ 'alpine_skiing', 'snowboarding' ], true ) && ( $session['sub_sport'] ?? null ) === 'backcountry';
-        $on_foot = $touring || in_array( $sport, self::ON_FOOT, true );
-        $at_least = null;
-        if( $on_foot ){
-            $at_least = self::MOVING_ON_FOOT;
-        }else if( $trail ){
-            $at_least = self::MOVING_TRAIL;
-        }else if( in_array( $sport, [ 'cycling', 'e_biking' ], true ) ){
-            $at_least = self::MOVING_CYCLING;
+        [ $at_least, $climbs ] = self::moving_rule( $session );
+        $records = $at_least === null ? null : self::session_records( $session, $columns, $events, $single );
+        $moves = $records === null ? null : self::moves( $columns, $records, $at_least, $climbs );
+        if( $moves === null ){
+            return null;
         }
+        $moving = 0.0;
+        foreach( $moves as $k => $is_moving ){
+            if( $is_moving ){
+                $moving += $records['active'][$k];
+            }
+        }
+        return $timer === null ? $moving : min( $moving, $timer );
+    }
+
+    /** [the speed from which it is moving, NULL without a rule for the sport; whether going up or down counts too] */
+    static function moving_rule( array $session ) : array {
+        $sport = strval( $session['sport'] ?? '' );
+        if( in_array( $sport, self::ON_FOOT, true ) || ( self::is_skiing( $session ) && ! self::is_resort_skiing( $session ) ) ){
+            return [ self::MOVING_ON_FOOT, true ];
+        }
+        if( $sport === 'running' ){
+            return [ self::MOVING_TRAIL, false ];
+        }
+        return [ in_array( $sport, [ 'cycling', 'e_biking' ], true ) ? self::MOVING_CYCLING : null, false ];
+    }
+
+    private static function is_skiing( array $session ) : bool {
+        return in_array( $session['sport'] ?? null, [ 'alpine_skiing', 'snowboarding' ], true );
+    }
+
+    /** With lifts, which climb too */
+    static function is_resort_skiing( array $session ) : bool {
+        return self::is_skiing( $session ) && ( $session['sub_sport'] ?? null ) !== 'backcountry';
+    }
+
+    /** The first of these columns that has a value, [] without */
+    static function column( array $columns, string ...$names ) : array {
+        foreach( $names as $name ){
+            foreach( $columns[$name] ?? [] as $v ){
+                if( $v !== null ){
+                    return $columns[$name];
+                }
+            }
+        }
+        return [];
+    }
+
+    /**
+     * The records of a session, forward in time only. NULL when it has none.
+     * @return array|null keep: their indexes in the columns; active: the seconds the timer ran since the
+     *         record before; paused: [[from, to], ...] between the two, only for those with a pause
+     */
+    static function session_records( array $session, array $columns, array $events, bool $single ) : ?array {
         $start = self::num( $session['start_time'] ?? null );
         $times = $columns['timestamp'] ?? [];
-        if( $at_least === null || $start === null || count( $times ) < 2 ){
+        if( $start === null || count( $times ) < 2 ){
             return null;
         }
         $end = $single ? INF : $start + ( self::num( $session['total_elapsed_time'] ?? null ) ?? INF );
-        $column = function( string ...$names ) use ( $columns ){
-            foreach( $names as $name ){
-                foreach( $columns[$name] ?? [] as $v ){
-                    if( $v !== null ){
-                        return $columns[$name];
-                    }
-                }
-            }
-            return [];
-        };
-        $speeds = $column( 'enhanced_speed', 'speed' );
-        $distances = $column( 'distance' );
-        $altitudes = $on_foot ? $column( 'enhanced_altitude', 'altitude' ) : [];
-        if( ! $speeds && ! $distances ){
-            return null;
-        }
-        // The records of this session, forward in time only, and the seconds the timer ran before each
         $keep = [];
         $active = [];
+        $paused = [];
         $pauses = self::pauses( $events );
         $p = 0;
         $last = null;
-        $measured = false;
-        $distance = null;
         foreach( $times as $i => $t ){
             if( ! is_numeric( $t ) || $t < $start || $t >= $end || ( $last !== null && $t <= $last ) ){
                 continue;
             }
             $step = $last === null ? 0 : $t - $last;
             while( $last !== null && $p < count( $pauses ) && $pauses[$p][0] < $t ){
-                $step -= max( 0, min( $t, $pauses[$p][1] ) - max( $last, $pauses[$p][0] ) );
+                $from = max( $last, $pauses[$p][0] );
+                $to = min( $t, $pauses[$p][1] );
+                if( $to > $from ){
+                    $step -= $to - $from;
+                    $paused[count( $keep )][] = [ $from, $to ];
+                }
                 if( $pauses[$p][1] > $t ){
                     break;
                 }
@@ -486,13 +516,32 @@ class ActivityMetrics {
             $keep[] = $i;
             $active[] = max( 0, $step );
             $last = $t;
+        }
+        return [ 'keep' => $keep, 'active' => $active, 'paused' => $paused ];
+    }
+
+    /**
+     * For each of session_records(), whether the time since the one before was in movement: at least $at_least
+     * m/s or, with $climbs, going up or down. NULL for one without a speed or a distance.
+     * @return array|null NULL when neither was measured: an indoor ride without a sensor, for which the watch
+     *         writes a distance of 0 in every record
+     */
+    static function moves( array $columns, array $records, float $at_least, bool $climbs ) : ?array {
+        $times = $columns['timestamp'];
+        $speeds = self::column( $columns, 'enhanced_speed', 'speed' );
+        $distances = self::column( $columns, 'distance' );
+        $altitudes = $climbs ? self::column( $columns, 'enhanced_altitude', 'altitude' ) : [];
+        [ 'keep' => $keep, 'active' => $active ] = $records;
+        $measured = false;
+        $distance = null;
+        foreach( $keep as $i ){
             $distance = $distance ?? ( $distances[$i] ?? null );
             $measured = $measured || ( $speeds[$i] ?? 0 ) > 0 || ( $distances[$i] ?? $distance ) != $distance;
         }
         if( ! $measured ){
-            return null; // an indoor ride without a sensor: the watch writes a distance of 0 in every record
+            return null;
         }
-        $moving = 0.0;
+        $moves = [ false ];
         $from = 0;
         $to = 0;
         $n = count( $keep );
@@ -500,13 +549,14 @@ class ActivityMetrics {
             $i = $keep[$k];
             $step = $active[$k];
             if( $step <= 0 ){
+                $moves[] = false;
                 continue;
             }
             $speed = $step <= self::LONGEST_STEP_S ? ( $speeds[$i] ?? null ) : null;
             if( $speed === null && isset( $distances[$i], $distances[$keep[$k-1]] ) ){
                 $speed = ( $distances[$i] - $distances[$keep[$k-1]] ) / $step;
             }
-            $is_moving = $speed !== null && $speed >= $at_least;
+            $is_moving = $speed === null ? null : $speed >= $at_least;
             if( ! $is_moving && $altitudes && $step <= self::LONGEST_STEP_S ){
                 // The height over about a minute around this record
                 $half = self::VERTICAL_WINDOW_S / 2;
@@ -518,14 +568,14 @@ class ActivityMetrics {
                     $to += 1;
                 }
                 $seconds = $times[$keep[$to]] - $times[$keep[$from]];
-                $is_moving = $seconds >= $half && isset( $altitudes[$keep[$to]], $altitudes[$keep[$from]] )
-                    && abs( $altitudes[$keep[$to]] - $altitudes[$keep[$from]] ) / $seconds >= self::MOVING_VERTICAL;
+                if( $seconds >= $half && isset( $altitudes[$keep[$to]], $altitudes[$keep[$from]] )
+                    && abs( $altitudes[$keep[$to]] - $altitudes[$keep[$from]] ) / $seconds >= self::MOVING_VERTICAL ){
+                    $is_moving = true;
+                }
             }
-            if( $is_moving ){
-                $moving += $step;
-            }
+            $moves[] = $is_moving;
         }
-        return $timer === null ? $moving : min( $moving, $timer );
+        return $moves;
     }
 
     /** When the timer was stopped and started again: [[from, to]], in order. */
@@ -566,7 +616,7 @@ class ActivityMetrics {
         return [ 'active_sets' => $active ?: null, 'total_reps' => $has_reps ? $reps : null ];
     }
 
-    private static function num( $v ) : ?float {
+    static function num( $v ) : ?float {
         return is_int( $v ) || is_float( $v ) ? floatval( $v ) : null;
     }
 

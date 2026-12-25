@@ -41,6 +41,7 @@ class UserDeletion {
      *  index on it, and a DELETE that scans locks the whole table, webhooks included. */
     const TABLES = [
         'activity_metrics' => 'file_id',
+        'activity_efforts' => 'file_id',
         'fitsession' => 'file_id',
         'weather' => 'file_id',
         'backfills' => 'backfill_id',
@@ -233,7 +234,7 @@ class UserDeletion {
 
         $files = $this->column('SELECT file_id FROM fitfiles WHERE ' . $this->where(['cs_user_id', 'userId']));
         $activities = $this->column('SELECT activity_id FROM activities WHERE ' . $this->where(['cs_user_id', 'userId']));
-        foreach (['activity_metrics', 'fitsession', 'weather', 'cache_fitfiles_map'] as $table) {
+        foreach (['activity_metrics', 'activity_efforts', 'fitsession', 'weather', 'cache_fitfiles_map'] as $table) {
             $this->delete_by_key($table, 'file_id', $files);
         }
         foreach (['notifications_activities', 'cache_activities_map'] as $table) {

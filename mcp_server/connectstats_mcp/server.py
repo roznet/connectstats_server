@@ -23,6 +23,7 @@ from .auth import ACTIVITIES, HEALTH, SCOPES
 from .data import (ACTIVITY_SOURCES, FIT_SESSION_UNITS, ActivityStore, NotFound, activity_brief, clean_text,
                    fit_session_view, location_view, public_summary, sources_of)
 from .detail import DETAIL, DETAIL_SOURCES, NOT_READ, detail_view
+from .efforts import efforts_view
 from .fit_reader import FitFile, NoReader, Reader
 from .health import DEFAULT_DAYS, MAX_DAYS, HealthStore
 from .limits import Busy, Parallel, RateLimiter
@@ -46,6 +47,8 @@ Read only. Every answer is the signed-in user's data only.
   null with `detail_missing` means they couldn't be read: say so, never that there were none.
 - `get_streams` gives what the watch recorded over time, and `get_interval_stats` averages between two times or
   distances: use that one for the numbers of an interval, never the mean of the points of a stream.
+- `get_best_efforts` gives the best power, heart rate, pace or climb rate, of a period or one activity: never look for
+  them in streams. Two periods are two calls. Compare how many activities had the metric too.
 - `moving_time_s` leaves out standing still, by a rule per sport of ConnectStats. When missing it wasn't computed
   for that activity: don't take the duration for it.
 - `get_activity` leaves out Garmin's raw summary and where the activity took place: ask for them
@@ -110,12 +113,12 @@ FAILED = "ConnectStats can't read its data right now. This says nothing about wh
 # Added to every answer about activities until the FIT files recorded before the first connection are converted
 # (api/lib/McpHistory.php). No state yet: the server starts it a few seconds after the connection.
 PREPARING = ("ConnectStats is still preparing this account's older FIT files, newest first. Until then FIT details "
-             "(has_fit_session, fit_session, hr_zones and their counts) are missing for some activities: don't read "
-             "that as not recorded. Garmin summaries and training totals are complete. Tell the user, and try again later.")
+             "(has_fit_session, fit_session, hr_zones and their counts, best efforts) are missing for some activities: don't read "
+             "that as not recorded, nor a best effort as the best there is. Garmin summaries and training totals are complete. Tell the user, and try again later.")
 HISTORY = {"done": None,
            "failed": "ConnectStats couldn't prepare all of this account's older FIT files yet, and will try again within a day. "
-                     "FIT details (has_fit_session, fit_session, hr_zones and their counts) may be missing for some activities: "
-                     "don't read that as not recorded. Garmin summaries and training totals are complete."}
+                     "FIT details (has_fit_session, fit_session, hr_zones and their counts, best efforts) may be missing for some activities: "
+                     "don't read that as not recorded, nor a best effort as the best there is. Garmin summaries and training totals are complete."}
 CALLS, CONNECTION_CALLS = (120, 60), (60, 60)  # per user, and per connection: calls, seconds
 AT_ONCE = (3, 10, 20)  # per user: calls running (of the 8 database connections), waiting, and for how long
 MAX_ANSWER = 500_000  # bytes. More doesn't fit in a conversation anyway
@@ -215,7 +218,7 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
                  fit_reader: Reader | None = None, **server_kwargs: Any) -> MCPServer:
     """`current_user`: one fixed user with every scope (stdio). By default, whoever the token says."""
     health, fit_reader = health or HealthStore(store.db), fit_reader or NoReader()
-    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.5.0", **server_kwargs)
+    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.6.0", **server_kwargs)
     access = ToolAccess(mcp, caller_from_token if current_user is None
                         else lambda: Caller(current_user(), frozenset(SCOPES)), health.enabled)
 
@@ -370,6 +373,41 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
                 row |= interval_view(track, start, last if end is None else min(end, last))
             rows.append(row)
         return out | {"intervals": rows, "note": INTERVALS_NOTE, "sources": sources_of(rows, INTERVAL_SOURCES)}
+
+    @access.tool(ACTIVITIES)
+    def get_best_efforts(
+        user: int,
+        metric: Annotated[Literal["power", "hr", "pace", "climb_rate"], Field(
+            description="power: 5 s to 90 min. hr: 1 to 90 min. pace, on foot: 400 m to half marathon. climb_rate: 10 to 60 min")],
+        sport: Annotated[str | None, Field(description="Garmin activity type, matched as a substring, e.g. CYCLING")] = None,
+        start_date: Annotated[str | None, Field(description="First local date, YYYY-MM-DD (inclusive). Default: everything")] = None,
+        end_date: Annotated[str | None, Field(description="Last local date, YYYY-MM-DD (inclusive)")] = None,
+        activity_id: Annotated[int | None, Field(description="Only this activity, instead of a sport and dates")] = None,
+        hr_source: Annotated[Literal["strap", "wrist", "unknown"] | None, Field(
+            description="For hr: only this sensor. A wrist sensor can jump and give a false best")] = None,
+    ) -> dict[str, Any]:
+        """Best average power, heart rate or climb rate per duration, or best time per distance, over a period or in one
+        activity: for each, which activity, when in it, and how long standing still. To compare two periods, call twice. A
+        higher heart rate curve isn't better fitness, only a harder effort."""
+        if hr_source and metric != "hr":
+            raise ToolError("hr_source is only for metric hr")
+        if activity_id is not None:
+            if sport or start_date or end_date:
+                raise ToolError("Give activity_id, or a sport and dates, not both")
+            try:
+                a = store.activity(user, activity_id)
+            except NotFound as e:
+                raise ToolError(str(e))
+            if a.is_multisport_parent:
+                legs = ", ".join(str(leg.activity_id) for leg in store.children(user, a.activity_id))
+                raise ToolError(f"A multisport activity has no best efforts of its own: ask for one of its legs ({legs})")
+            return {"metric": metric, "activity_id": a.activity_id} | efforts_view(store, user, metric, [a], hr_source)
+        start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
+        if start and end and start > end:
+            raise ToolError("start_date is after end_date")
+        acts = [a for a in store.activities_between(user, start, end) if matches_sport(a.activity_type, sport) and not a.is_multisport_parent]
+        return {"metric": metric, "sport_filter": sport, "start": start.isoformat() if start else None,
+                "end": end.isoformat() if end else None} | efforts_view(store, user, metric, acts, hr_source)
 
     @access.tool(ACTIVITIES)
     def get_training_summary(

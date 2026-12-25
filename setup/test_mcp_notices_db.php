@@ -48,7 +48,9 @@ class TestProcess extends GarminProcess {
     }
     /** Slow enough for a task to run out of time after one file */
     public $slow = false;
+    public $parsed = 0;
     function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0 ){
+        $this->parsed += 1;
         usleep( $this->slow ? 300000 : 0 );
         return parent::reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms );
     }
@@ -111,11 +113,12 @@ $one = function( $s ) use ( $sql ){ return array_values( $sql->query_first_row( 
 function cleanup(){
     global $x;
     $ids = A . ',' . B;
-    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'notifications', 'notifications_devices', 'activities', 'fitfiles', 'fitsession', 'activity_metrics', 'users' ] as $table ){
+    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'notifications', 'notifications_devices', 'activities', 'fitfiles', 'fitsession', 'activity_metrics', 'activity_efforts', 'users' ] as $table ){
         $x( "DELETE FROM `$table` WHERE cs_user_id IN ($ids)" );
     }
     $x( 'DELETE FROM fitsession WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM activity_metrics WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
+    $x( 'DELETE FROM activity_efforts WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM assets WHERE asset_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM mcp_logins WHERE login_id >= 980000000 AND login_id < 990000000' );
 }
@@ -246,6 +249,51 @@ check( $r == [ false, 1, FILE0 + 4, [ [ $next[0], 120 ] ] ], 'a failed write: th
 check( $history->run( A ) && $p->taken() == [] && $row()['history_state'] == 'done' && $row()['finished_at'] > 0 && $sport( 1 ) == 'cycling' && $sport( 3 ) == 'cycling' && $sport( 2 ) == 2
        && $one( 'SELECT COUNT(*) FROM activity_metrics WHERE cs_user_id = ' . A ) == 3, 'then all of it, an unreadable file included', $row() );
 check( $history->start( A ) && $history->run( A ) && $p->taken() == [], 'done is done' );
+
+// Best efforts (api/lib/ActivityEfforts.php)
+$efforts = function( $n ) use ( $sql ){ return array_column( $sql->query_as_array( 'SELECT metric, points FROM activity_efforts WHERE file_id = ' . ( FILE0 + $n ) . ' ORDER BY metric' ), 'points', 'metric' ); };
+$full = $efforts( 4 );
+check( array_keys( $full ) == [ 'climb_rate', 'hr', 'pace', 'power' ] && $full['power'] === '[]' && json_decode( $full['hr'] )[0][0] == 60 && $efforts( 1 ) == $full && $efforts( 2 ) == [],
+       'with the best efforts of each file', $full );
+// Users from before the best efforts: done, and nothing starts it again but a person
+$x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
+$again = function( ...$args ){ exec( PHP_BINARY . ' ../connectstats/mcp_history_again.php ' . implode( ' ', $args ), $out, $rc ); return [ $rc, implode( "\n", $out ) ]; };
+$cwd = getcwd();
+chdir( __DIR__ . '/../api/connectstats' );
+$r = $again( '--user=' . A );
+check( $r[0] == 0 && strpos( $r[1], 'would start again' ) && $row()['history_state'] == 'done' && $again()[0] == 2 && $again( '--all', '--user=1' )[0] == 2 && $again( '--user=' . B )[0] == 1,
+       'again: a dry run by default, and only who has a history', $r );
+chdir( $cwd );
+check( $history->again( B ) === NULL && $history->again( A ) === true && $p->taken() == [ $next ] && $row()['history_state'] == 'running' && $row()['next_file_id'] === NULL
+       && $row()['finished_at'] === NULL && $history->again( A ) === NULL, 'again: from the newest file, and not twice at once', $row() );
+$parsed = $p->parsed;
+check( $history->run( A ) && $row()['history_state'] == 'done' && $efforts( 1 ) == $full && $efforts( 3 ) == $full && $p->parsed > $parsed, 'it fills what was missing' );
+$history->again( A );
+$p->taken();
+$parsed = $p->parsed;
+check( $history->run( A ) && $p->parsed == $parsed + 1, 'a second time finds nothing to do, but for the file that is unreadable', $p->parsed - $parsed );
+$x( 'UPDATE activity_efforts SET efforts_version = 0 WHERE file_id = ' . ( FILE0 + 3 ) );
+check( ! $p->fit_file_is_current( FILE0 + 3, true, true ) && $p->fit_file_is_current( FILE0 + 3, true ), 'an older version is not current, but for who has no history' );
+
+$doc = $p->fit_import_document( $fit );
+$summary = $p->fit_activity_summary( $fit );
+check( $p->save_activity_efforts( FILE0 + 4, $summary ) === 0 && $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full, 'without records, or damaged: the curves of a good copy stay' );
+$nothing = array_fill_keys( array_keys( $full ), NULL );
+check( $p->save_activity_efforts( FILE0 + 3, $summary ) === 4 && $efforts( 3 ) === $nothing && $p->fit_file_is_current( FILE0 + 3, true, true ), 'else: NULL, not empty, and not tried again', $efforts( 3 ) );
+check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full, 'until a good copy comes' );
+$two = $doc;
+$two['messages']['session'][] = [ 'start_time' => 1 ] + $doc['messages']['session'][0];
+check( $p->save_activity_efforts( FILE0 + 3, $two ) === 8 && $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full
+       && $one( 'SELECT COUNT(*) FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) ) == 4, 'a session that the file has no more goes' );
+check( $p->save_activity_efforts( FILE0 + 3, [ 'messages' => [ 'session' => [ 'broken' ] ], 'records' => [] ] ) === 0 && $efforts( 3 ) == $full, 'a broken document never throws, and changes nothing' );
+$x( 'RENAME TABLE activity_efforts TO activity_efforts_gone' );
+$r = [ $p->save_activity_efforts( FILE0 + 3, $doc ), $p->reprocess_fit_file( FILE0 + 3, true )['status'], $sport( 3 ) ];
+$x( 'RENAME TABLE activity_efforts_gone TO activity_efforts' );
+check( $r === [ false, 'errors', 'cycling' ], 'a failed write is an error to try again', $r );
+$x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
+$x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );
+check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 0 && $efforts( 3 ) == [] && $p->keeps_efforts( A ) === true && $p->keeps_efforts( B ) === false, 'nothing for a user who never connected a client' );
+$x( 'UPDATE fitfiles SET cs_user_id = ' . A . ' WHERE file_id = ' . ( FILE0 + 3 ) );
 $x( 'UPDATE mcp_history SET history_state = \'running\', next_file_id = NULL WHERE cs_user_id = ' . A );
 $x( 'RENAME TABLE activities TO activities_gone' );
 $r = [ $history->run( A ), $row()['history_state'] ];

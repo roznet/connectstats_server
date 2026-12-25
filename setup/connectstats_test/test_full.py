@@ -237,6 +237,10 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     suite.check(_run_php("test_activity_metrics.php", [], SETUP_DIR, verbose=suite.verbose),
                 "ActivityMetrics unit tests (setup/test_activity_metrics.php)")
 
+    suite.start_test("ActivityEfforts unit tests (setup/test_activity_efforts.php)")
+    suite.check(_run_php("test_activity_efforts.php", [], SETUP_DIR, verbose=suite.verbose),
+                "ActivityEfforts unit tests (setup/test_activity_efforts.php)")
+
     suite.start_test("activity_metrics: file to check")
     suite.check(file_id is not None, "activity_metrics: file to check", "gearstest.fit not downloaded")
     if file_id is None:
@@ -278,6 +282,37 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     ok = ({"type": "heart_rate", "manufacturer": "garmin", "product": "hrm_dual"} in sensors and len(sensors) == 4
           and row["power_zones"] is None and row["climb_split_m"] is None and row["best_efforts"] is None)
     suite.check(ok, "activity_metrics: external sensors, nothing that isn't there", f"sensors={sensors}")
+
+    # Best efforts: only for users who connected an AI client, and only from then on
+    def efforts() -> dict:
+        return dict(_db_query(config, "SELECT metric, points FROM activity_efforts WHERE file_id = %s", (file_id,)))
+
+    def extract() -> bool:
+        return _run_php("runfitextract.php", [str(file_id)], os.path.join(api_dir, "garmin"), verbose=suite.verbose)
+
+    suite.start_test("import: no best efforts for a user without an AI client")
+    suite.check(extract() and efforts() == {}, "import: no best efforts for a user without an AI client", f"got {efforts()}")
+    _db_execute(config, "INSERT INTO mcp_history (cs_user_id, history_state, started_at, updated_at) VALUES (%s, 'done', 1, UNIX_TIMESTAMP())", (cs_user_id,))
+    try:
+        ran, got = extract(), efforts()
+        hr = {p[0]: p for p in json.loads(got.get("hr") or "[]")}
+        suite.start_test("import: best efforts for a user with one, also with no live connection")
+        suite.check(ran and got.get("power") == "[]" and got.get("pace") == "[]" and hr.get(3600, [])[1:2] == [144.1] and len(hr) == 11,
+                    "import: best efforts for a user with one, also with no live connection", f"ran={ran}, got {got}")
+        _db_execute(config, "RENAME TABLE activity_efforts TO activity_efforts_gone")
+        try:
+            _db_execute(config, "DELETE FROM fitsession WHERE file_id = %s", (file_id,))
+            _db_execute(config, "DELETE FROM activity_metrics WHERE file_id = %s", (file_id,))
+            extract()
+        finally:
+            _db_execute(config, "RENAME TABLE activity_efforts_gone TO activity_efforts")
+        kept = _db_query(config, "SELECT 1 FROM fitsession WHERE file_id = %s", (file_id,))
+        suite.start_test("import: when saving the best efforts fails, the rest is saved")
+        suite.check(bool(kept) and _metrics_rows(config, file_id) == rows, "import: when saving the best efforts fails, the rest is saved",
+                    f"fitsession={kept}, metrics={_metrics_rows(config, file_id)}")
+    finally:
+        _db_execute(config, "DELETE FROM mcp_history WHERE cs_user_id = %s", (cs_user_id,))
+        _db_execute(config, "DELETE FROM activity_efforts WHERE file_id = %s", (file_id,))
 
     # Reprocessing reaches files through activities: link one to this file for the test
     _db_execute(config, "INSERT INTO activities (cs_user_id, file_id, startTimeInSeconds, summaryId) "
@@ -594,6 +629,18 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"),
                                              ("user_start", "cs_user_id"), ("user_start", "start_time")],
                 "upgrade from v12 creates activity_metrics with its keys", f"got {keys}")
+
+    # From the version before the best efforts (v18, production's now)
+    _db_execute(config, "DROP TABLE activity_efforts")
+    _db_execute(config, "DELETE FROM `schema`")
+    _db_execute(config, "INSERT INTO `schema` (version) VALUES (18)")
+    client.post_json("api/garmin/deregistration", {"deregistrations": []})
+    keys = _db_query(config, "SELECT index_name, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                             "AND table_name = 'activity_efforts' ORDER BY index_name, seq_in_index")
+    suite.start_test("upgrade from v18 creates activity_efforts with its keys")
+    suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"), ("PRIMARY", "metric"),
+                                             ("user_metric_start", "cs_user_id"), ("user_metric_start", "metric"), ("user_metric_start", "start_time")],
+                "upgrade from v18 creates activity_efforts with its keys", f"got {keys}")
 
     # From the version before the MCP sign-in (v14): the request that upgrades is a deregistration,
     # which also ends MCP access, on tables that didn't exist when it started
@@ -1170,6 +1217,8 @@ def _test_health_data(client: ConnectStatsClient, config: Config, suite: TestSui
     active_id = int(active.get("cs_user_id") or 0)
     _run_php("health.php", [str(active_id), "--enable", "--execute"], cs_dir, verbose=suite.verbose)
     client.post_json("api/garmin/health", for_user(dailies, "health-active"))
+    for i, user in enumerate((cs_user_id, active_id)):
+        _db_execute(config, "INSERT INTO activity_efforts (file_id, metric, cs_user_id, efforts_version) VALUES (%s, 'hr', %s, 1)", (990400001 + i, user))
     _db_execute(config, "UPDATE users_usage SET last_ts = DATE_SUB(NOW(), INTERVAL 400 DAY) WHERE cs_user_id = %s", (cs_user_id,))
     suite.start_test("inactive users cleanup deletes health data and turns the flag off")
     ok = _run_php("cleanup_inactive_users.php", ["--days=180", "--skip-optimize"], cs_dir, verbose=suite.verbose)
@@ -1178,6 +1227,10 @@ def _test_health_data(client: ConnectStatsClient, config: Config, suite: TestSui
                 "inactive users cleanup deletes health data and turns the flag off",
                 f"inactive flag={_health_flag(config, cs_user_id)} rows={_health_rows(config, cs_user_id)}, "
                 f"active flag={_health_flag(config, active_id)} rows={_health_rows(config, active_id)}")
+    left = [u for u, in _db_query(config, "SELECT cs_user_id FROM activity_efforts WHERE file_id IN (990400001, 990400002)")]
+    suite.start_test("and their best efforts, not those of active users")
+    suite.check(left == [active_id], "and their best efforts, not those of active users", f"left={left}")
+    _db_execute(config, "DELETE FROM activity_efforts WHERE file_id = 990400002")
 
 
 def _test_health_and_smoke(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: str) -> None:

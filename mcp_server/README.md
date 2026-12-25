@@ -6,7 +6,7 @@ decisions: [designs/health-mcp.md](../designs/health-mcp.md); sign-in and securi
 `docker-compose.mcp-public.yml` is used ([docker/README.md](../docker/README.md), "The public MCP service").
 
 Python, [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x (`MCPServer`),
-PyMySQL. The tools read `activities`, `fitsession`, `activity_metrics` and the health tables through a MySQL user that can
+PyMySQL. The tools read `activities`, `fitsession`, `activity_metrics`, `activity_efforts` and the health tables through a MySQL user that can
 read nothing else, and of these only the columns it needs, and never call Garmin. The sign-in has its own MySQL user, which can't read an activity.
 Laps, splits, strength sets and streams come from the FIT file itself, through `fit-reader` (`docker/fit-reader/`): this service never gets the storage's keys.
 
@@ -19,6 +19,7 @@ Laps, splits, strength sets and streams come from the FIT file itself, through `
 | `get_activity(activity_id, include)` | The same, the FIT `session` message (training effect and load, power, TSS, running dynamics) and time in HR zones when available, multisport legs. `include`: `laps`, `splits`, `sets`, `raw`, `location` | `activities`, `fitsession`, `activity_metrics`, the FIT file |
 | `get_streams(activity_id, metrics, resolution_s, start_s, end_s)` | HR, speed, power, cadence, altitude, distance... over time, 1000 points at most | the FIT file |
 | `get_interval_stats(activity_id, intervals)` | Averages between two times or distances: speed or pace, HR and its drift, power, climb | computed from the FIT file's records |
+| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | Best power, HR or climb rate per duration, best time per distance on foot, over a period or in one activity | `activity_efforts`, computed at import |
 | `get_training_summary(period, start_date, end_date, sport, by_type)` | Totals per week / month / year, by type | computed from Garmin summaries |
 | `get_daily_health(start_date, end_date)` | One row per date: sleep, HRV, resting HR, Body Battery..., 7 and 28-day averages. Needs `health:read` and the user's health flag | `health_daily`, `health_summaries` |
 
@@ -150,7 +151,7 @@ in `CS_MCP_TOKENS`, empty `CS_MCP_AUTH_DB_PASSWORD`, and add the server with
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
 `test.py full` does it), and again on a new database. It grants SELECT on the columns the tools
-read in `activities`, `fitsession`, `activity_metrics` and the health tables only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
+read in `activities`, `fitsession`, `activity_metrics`, `activity_efforts` and the health tables only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
 user, on the four `mcp_*` tables and two columns of `users_usage`, and with `CS_FIT_READER_DB_PASSWORD` the FIT reader's, on a few columns of `fitfiles` and `assets`. When a new version reads one more table or column, run it again
 **before** building the new image: without the grant, the tools that read the table fail. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
@@ -219,6 +220,9 @@ It parses the stored FIT files again, fills `activity_metrics` and rewrites `fit
 `fitjson` format. Give `--fitsession` on the first run: a file that already has metrics is only
 parsed again if its `sport` is a single number, which an old multisport row may not have. Files
 that are missing or unreadable keep their old row, so those activities have the summary only.
+
+For users who connected a client, after a deploy that calculates something new from the files
+(`designs/best-efforts.md`): `php mcp_history_again.php --all`, then with `--execute`. The queue does the work.
 
 ## Layout
 

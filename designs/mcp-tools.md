@@ -1,6 +1,6 @@
 # MCP Tools: Health, Session Detail, Comparisons
 
-> Step 1 (daily health, fixes to the first tools) and step 2 (the FIT reader; laps, splits, sets, streams, interval stats, moving time) are built, step 3 is the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
+> Step 1 (daily health, fixes to the first tools) and step 2 (the FIT reader; laps, splits, sets, streams, interval stats, moving time) are built, and so are the best efforts of step 3. Its sections are the plan. What the MCP server's tools return, checked against real data. Signing in is in [mcp-auth](mcp-auth.md), how the data gets here in [health-mcp](health-mcp.md).
 
 ## Intent
 
@@ -21,7 +21,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 | `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Built |
 | `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Built |
 | `get_interval_stats(activity_id, intervals)` | `activities:read` | Built |
-| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | `activities:read` | Step 3 |
+| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | `activities:read` | Built |
 | `find_section_efforts` (parameters open) | `activities:read` | Step 3 |
 
 **Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.
@@ -156,7 +156,7 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 ## Step 3: best efforts and sections
 
-Designed 2026-12-25, not built: [best-efforts](best-efforts.md). `get_best_efforts` first, then every pass over a point or a section, from a light track per activity rather than the index of map cells planned before.
+[best-efforts](best-efforts.md). `get_best_efforts` is built (issue #82). Next: every pass over a point or a section, from a light track per activity rather than the index of map cells planned before.
 
 ## Checked against real data (2026-12-22)
 

@@ -1,6 +1,6 @@
 # Best Efforts and Sections
 
-> **Plan, nothing built** (decided 2026-12-25). Best power, heart rate, pace and climb rate per activity and over a date range, for the MCP server. Then a light track per activity, to find every pass over a point or a section. The tools' common rules are in [mcp-tools](mcp-tools.md), ingestion in [health-mcp](health-mcp.md).
+> Best power, heart rate, pace and climb rate per activity and over a date range, for the MCP server: **built** (issue #82, schema v19). Then a light track per activity, to find every pass over a point or a section: **plan**. The tools' common rules are in [mcp-tools](mcp-tools.md), ingestion in [health-mcp](health-mcp.md).
 
 ## Intent
 
@@ -12,11 +12,11 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 
 ## The calculation
 
-A pure function, next to `ActivityMetrics::moving_time()`:
+`api/lib/ActivityEfforts.php`: pure functions, from a parsed document to rows. They take the session's records, its pauses and the rule for standing still from `ActivityMetrics`, so moving time and best efforts agree on them.
 
 1. Running total at each record: value x seconds since the record before. A record stands for the time since the one before it, as in `get_interval_stats`.
 2. The best average over `T` is the largest rise of the total over `T`, divided by `T`. The total is made of straight lines, so the best window starts or ends on a record. Checking only those, with two pointers, is exact and linear per duration. No resampling.
-3. Pace is the same with time as a function of distance: the shortest time over a distance. Climb rate uses altitude, whose noise needs care: not designed.
+3. Pace is the same with time as a function of distance: the shortest time over a distance. Climb rate is the same as power, on the change in altitude.
 4. Keep where the best starts, so that the effort can be looked at with `get_interval_stats`.
 
 | Metric | Points |
@@ -35,6 +35,18 @@ A pure function, next to `ActivityMetrics::moving_time()`:
 - **Power above 2,500 W is ignored** as a sensor error. To check on real rides.
 - **Heart rate is calculated for every source**, and each point says `strap`, `wrist` or `unknown`. The tool can filter: a wrist sensor can jump and set false bests.
 - No smoothing, no monotonic correction, no cap at the activity's maximum: an exact curve can rise slightly in places.
+- **Climb rate is net**: altitude at the end minus altitude at the start, per hour. Noise then only counts at the two ends (2 m over 10 min is 12 m/h), where a sum of rises would add up all of it and need a filter with a threshold to choose. The price: a descent inside the window takes away from it, so on rolling ground it is less than the ascent per hour. Windows that don't climb give no point.
+- **What the altitude does in a pause counts for nothing**: a cable car taken with the timer stopped is no climb. Not calculated for resort skiing, whose lifts run with the timer. A lift, a drive or a flight recorded in another sport does give a false best.
+- **Standing still** is the rule of moving time for the sport, and the one for on foot when the sport has none. NULL when the file has neither speed nor distance (a trainer).
+- **Pace** is for running, walking and hiking, on the device's own distance. No limit on speed: a GPS jump can give a false best.
+- A missing value is bridged for up to 30 s. **Power of 0 in every record is a device without a meter**, not an effort of 0 W.
+- Of equal windows, the earliest. Values to 0.1 (W, bpm, s, m/h).
+
+A change to any of this needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again.
+
+### How it is proved
+
+`setup/efforts_cases/*.json`: 12 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
 
 ### Why not the app's algorithm
 
@@ -61,11 +73,12 @@ One row per session of a file (multisport: one per leg) and metric: a curve is o
 | `file_id`, `session_index`, `metric` | primary key |
 | `cs_user_id`, `start_time` | whose, and when (UTC epoch seconds) |
 | `efforts_version` | version of the definition: the history job refills older rows |
-| `points` | JSON, `[[300,168,802,0], ...]`: duration in s (distance in m for pace), value, start in the activity, seconds standing still |
+| `points` | JSON, `[[300,168,802,0], ...]`: duration in s (distance in m for pace), value (seconds for pace), start in the session in s, pauses included, seconds standing still (NULL: unknown) |
 | `joined` | JSON, NULL when no better: the same, with the paused seconds |
 
 - **Index (`cs_user_id`, `metric`, `start_time`)**, created with the table: `ensure_schema()` doesn't add one later. A query then reads one user's rows, whatever the size of the table.
-- **A metric that wasn't recorded has a row with empty `points`**. That separates "no power meter" from "not calculated yet", and gives the number of activities with data.
+- **Every session has a row for each metric**, with `points` `[]` when it wasn't recorded, is too short, or isn't for that sport. That separates "no power meter" from "not calculated yet", and gives the number of activities with data.
+- **`points` NULL: nothing is known**, because the file is damaged or its records couldn't be read. The tool counts it as not calculated. The file isn't tried again before a new version, and such a row never replaces curves from an intact copy.
 - Sport and HR source come from `activity_metrics` by its key.
 - **Not one row per point**: about ten times the rows, and a curve is always read whole.
 - **Not a file or a database per user**: more to back up and protect for a few MB each.
@@ -91,9 +104,10 @@ Everything can be rebuilt from the FIT files.
 
 ## Filling and deleting
 
-- **New files**: at import, for users with a connection.
-- **History**: the job of a first connection (`lib/McpHistory.php`), newest files first. Users whose history is already `done` need it once more. `history_notice` covers the time until it ends.
-- **Also with the user's other data**: `cleanup_inactive_users.php` must delete from both tables, and the MCP's MySQL user needs SELECT on them (`create_db_user.sh`).
+- **New files**: at import, for users with a row in `mcp_history`, so who connected a client once. Not only while a connection is live: the history of a user who comes back doesn't run again, and would have a gap. Saved last, by `GarminProcess::save_activity_efforts()`, which never throws: a failure loses the best efforts of one file, not its import.
+- **History**: the job of a first connection (`lib/McpHistory.php`), newest files first. Each task logs its files and seconds, the last one the time since the start. `history_notice` covers the time until it ends.
+- **Again, by hand**: users whose history is already `done` need it once more after a new version: `mcp_history_again.php --user=N | --all`, dry run without `--execute`. It leaves a `running` history alone, whose newest files can then miss the new version: run it again for that user.
+- **With the user's other data**: `cleanup_inactive_users.php` (by the index) and `delete_user.php` delete the rows. The MCP's MySQL user has SELECT on them (`create_db_user.sh`), so that script runs before the new MCP service starts.
 - **After a disconnect**: rows are kept for a while, so that connecting again is quick. How long is **open, to be measured**: how long the history job takes to fill them again. Fast: 30 days. Slow: much longer. Known so far: 4.6 files/s in the reprocessing of 2,550 files, about 10 min, but not with the queue's own job.
 
 ## Speed
@@ -107,16 +121,19 @@ Measured on a Mac, so slower on the server:
 | Best of 60 stored curves | 0.3 ms |
 | Best of 2,900 stored curves | 11 ms |
 
-The last two are without the database's read, not measured yet.
+The last two are without the database's read, not measured yet. All four metrics of a 12-hour file with pauses, in the cloud: 0.38 s and 19 MB of memory; a 1-hour ride: 9 ms.
 
 ## Tools
 
-### `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)`
+### `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` (built)
 
-Scope `activities:read`. For a date range, or for one activity.
+`mcp_server/connectstats_mcp/efforts.py`. Scope `activities:read`. For a date range, or for one activity.
 
 - Per point: value, activity, date, start in the activity, seconds standing still, and for heart rate the source.
-- How many activities were in the range, and how many had the metric: weeks without the power meter must not read as lost fitness.
+- How many activities were in the range, how many had the metric, and how many aren't calculated: weeks without the power meter must not read as lost fitness.
+- A better value across pauses is next to the unbroken one, in `across_pauses`.
+- Dates and sport are the activity's (`activities`), as in the other tools. Rows are found by the index, then by `file_id` for the few activities whose Garmin start time isn't the file's.
+- Without a sport, power on foot and on a bike are mixed: the answer says to ask for one sport.
 - Two periods are two calls.
 - A higher heart rate curve isn't better fitness, only a harder effort. The tool's description says so.
 
@@ -131,7 +148,7 @@ Replaces the index of map cells planned before: searching one user's tracks, mos
 
 ## Order
 
-1. [ ] `activity_efforts`, the calculation with its shared test files, import and history job, `get_best_efforts`
+1. [x] `activity_efforts`, the calculation with its shared test files, import and history job, `get_best_efforts`
 2. [ ] Measure the history job, then set the delay after a disconnect
 3. [ ] `activity_tracks` and the section tool
 4. [ ] The app: roznet/connectstats#186
@@ -139,8 +156,11 @@ Replaces the index of map cells planned before: searching one user's tracks, mos
 
 ## Acceptance tests
 
+In the test suites:
 - Equal to a brute-force calculation on the test files.
 - `get_interval_stats` on the window of a best gives the same average.
 - A file with a pause: unbroken and joined values both right.
+
+To check on real data, after the deploy:
 - Best times of a few runs close to Strava's.
 - The 2,500 W limit and the share of standing still, looked at on real rides.

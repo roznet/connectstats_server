@@ -231,7 +231,7 @@ def live(stack: Stack, user: int) -> int:
 
 def _delete(stack: Stack) -> None:
     stack.execute(f"DELETE FROM mcp_tokens WHERE connection_id IN (SELECT connection_id FROM mcp_connections WHERE cs_user_id IN ({IDS}))")
-    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activities", "health_settings",
+    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activity_efforts", "activities", "health_settings",
                   "health_summaries", "health_daily", "tokens", "users_usage", "users"):
         stack.execute(f"DELETE FROM `{table}` WHERE cs_user_id IN ({IDS})")
     stack.execute("DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-stack-%'")
@@ -425,6 +425,19 @@ def _test_fit_detail(stack: Stack) -> None:
         row, by_distance = ((stats or {}).get("intervals") or [{}, {}])[:2]
         stack.check("an interval as long as the lap has the lap's numbers", (row.get("distance_km"), row.get("avg_hr_bpm"), row.get("max_hr_bpm")) == (16.867, 143, 171)
                     and by_distance.get("distance_km") == 5, stats or why)
+        stack.execute("INSERT IGNORE INTO mcp_history (cs_user_id, history_state, started_at, updated_at) VALUES (%s, 'done', 1, UNIX_TIMESTAMP())", (MAIN,))
+        stack.php("reprocess_activity_metrics.php", f"--user={MAIN}", "--execute")
+        stack.execute("INSERT INTO activity_efforts (file_id, metric, cs_user_id, start_time, efforts_version, points) VALUES (%s, 'hr', %s, 1790172800, 1, '[[60,220,0,0]]')", (others, OTHER))
+        _, bests, why = stack.call(tokens["access_token"], "get_best_efforts", metric="hr", activity_id=ids["mcp-stack-0"])
+        efforts = (bests or {}).get("best_efforts") or []
+        windows = [{"start_s": e["start_s"], "end_s": e["end_s"]} for e in efforts]
+        _, stats, _ = stack.call(tokens["access_token"], "get_interval_stats", **ride, intervals=windows or [{"start_s": 0, "end_s": 1}])
+        averages = [i.get("avg_hr_bpm") for i in (stats or {}).get("intervals", [])]
+        stack.check("best efforts of a real file, and the same averages from the file itself", len(efforts) == 11
+                    and all(abs(e["avg_hr_bpm"] - i) <= 1 for e, i in zip(efforts, averages)) and efforts[0]["hr_source"] == "strap", (bests or why, averages))
+        _, period, why = stack.call(tokens["access_token"], "get_best_efforts", metric="hr")
+        stack.check("over all their activities: never another user's", period is not None and 220 not in [e["avg_hr_bpm"] for e in period["best_efforts"]]
+                    and period["activities"]["in_range"] == 2, period or why)
         got = detail(stored)
         stack.check("no split or set in it: empty lists", got.get("splits") == [] and got.get("sets") == [] and "detail_missing" not in got, got)
         for name, file_id, says in (("another user's file", others, "no FIT file"), ("a damaged file", damaged, "is damaged"), ("a file that isn't FIT", garbage, "can't be read"),

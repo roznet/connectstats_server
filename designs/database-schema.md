@@ -4,7 +4,7 @@
 
 The server uses MySQL with automatic schema management. Tables are created/altered automatically when the API is first accessed. Schema version is tracked in the `schema` table.
 
-**Current Schema Version:** 15 (for main database tables) / 2 (for queue database tables)
+**Current Schema Version:** 19 (for main database tables) / 2 (for queue database tables)
 
 ## Core Tables
 
@@ -201,6 +201,28 @@ The keys (`ActivityMetrics::KEYS`) are part of the `CREATE TABLE`, through the `
 `create_or_alter()`; it ignores them when the table exists. Rows are written with one prepared `INSERT ... ON DUPLICATE KEY UPDATE`
 (`GarminProcess::save_activity_metrics()`), because `insert_or_update()` writes NULL as `''`,
 which strict mode rejects for DECIMAL columns.
+
+### activity_efforts
+
+Best power, heart rate, pace and climb rate, one row per session of a FIT file and metric (schema v19).
+Only for users with a row in `mcp_history`. Columns and keys are in `api/lib/ActivityEfforts.php`; what the
+values mean, who fills and deletes them: designs/best-efforts.md.
+
+```sql
+CREATE TABLE activity_efforts (
+    file_id BIGINT(20) UNSIGNED NOT NULL,
+    session_index SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    metric VARCHAR(16) NOT NULL,        -- power | hr | pace | climb_rate
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL,
+    start_time BIGINT(20) UNSIGNED,     -- session start, UTC epoch seconds
+    efforts_version SMALLINT UNSIGNED NOT NULL,  -- ActivityEfforts::VERSION that wrote the row
+    points TEXT,                        -- JSON. []: not recorded or too short. NULL: records not readable
+    joined TEXT,                        -- JSON, better values across pauses, or NULL
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (file_id, session_index, metric),
+    INDEX user_metric_start (cs_user_id, metric, start_time)
+);
+```
 
 ### weather
 
@@ -522,6 +544,7 @@ users (1) ─────────────── (N) tokens
                                     │              ├── (1) assets / assets_s3 (NOTE: assets_s3 schema identical to assets in code)
                                     │              ├── (1) fitsession
                                     │              ├── (N) activity_metrics (one per session)
+                                    │              ├── (N) activity_efforts (one per session and metric)
                                     │              └── (1) weather
                                     │
                                     └────────────── (N) cache_activities_map

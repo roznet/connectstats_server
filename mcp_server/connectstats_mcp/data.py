@@ -469,6 +469,26 @@ class ActivityStore:
                 out.setdefault(int(row["file_id"]), []).append(row)
         return out
 
+    def efforts(self, cs_user_id: int, metric: str, activities: list[Activity]) -> list[dict[str, Any]]:
+        """The rows of `activity_efforts` of one metric for the files of these activities, with the HR source of their session.
+
+        By user, metric and time, the table's index. Then by file for those not found: a watch whose clock was wrong
+        writes another start than Garmin's, and one activity needs no more. A day more on both sides: every leg of a
+        multisport file must be there to tell which one is whose."""
+        wanted = {a.file_id for a in activities if a.file_id is not None}
+        if not wanted:
+            return []
+        select = ("SELECT e.file_id, e.session_index, e.start_time, e.points, e.joined, m.hr_source FROM activity_efforts e "
+                  "LEFT JOIN activity_metrics m ON m.file_id = e.file_id AND m.session_index = e.session_index AND m.cs_user_id = e.cs_user_id "
+                  "WHERE e.cs_user_id = %s AND e.metric = %s AND ")
+        rows: list[dict[str, Any]] = []
+        if len(wanted) > 1:
+            first, last = min(a.start_ts for a in activities), max(a.start_ts for a in activities)
+            rows = self.db.query(select + "e.start_time >= %s AND e.start_time < %s", [cs_user_id, metric, first - 86400, last + 86400])
+        if missing := sorted(wanted - {int(r["file_id"]) for r in rows}):
+            rows += self.db.query(select + f"e.file_id IN ({', '.join(['%s'] * len(missing))})", [cs_user_id, metric, *missing])
+        return sorted(rows, key=lambda r: (int(r["file_id"]), int(r["session_index"])))
+
     def hr_zones(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:
         """Time in HR zones of the file's first session, the one `fit_session` returns."""
         if file_id is None:

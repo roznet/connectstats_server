@@ -333,7 +333,7 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 - [x] One-time reprocessing script, `api/connectstats/reprocess_activity_metrics.php` (dry run by default; `--user`, `--all-users`, default users active in the last 180 days; `--limit`, `--sleep-ms`, `--force`, `--fitsession`). Reaches files through `activities` (indexed on `cs_user_id`), then `fitfiles`/`assets` by key, never filtering `fitfiles`/`fitsession` by user. Resumable: files at the current version are skipped, except with `--fitsession` while their `fitsession` is missing or in the old format. Files that give no row don't count in `--limit`. Files shorter than their header says are skipped ([storage](storage.md), "Damaged FIT files"). Never fetches weather
 - [x] Run it **per user, when they enable MCP**: by hand for our own account (`--user=N --fitsession --execute`), by the first connection for everyone else (below). Only MCP reads the table, and new files are filled at import for everyone. Not for all active users: about 2.2 M files (estimated from 100 random users), several days, and the S3 read cache (`s3_cache_local`, kept 3 days) would grow to about 200 GB and fill the disk
 - [x] With the MCP sign-in ([mcp-auth](mcp-auth.md), issue #57): a user's first connection queues that run (`api/lib/McpHistory.php`, newest files first, in tasks of a minute), and every tool's answer has a `history_notice` until it ends, so partial data isn't read as complete
-- [ ] Stats tools: `get_trends(metric, period, group_by)`, `get_bands(metric, window)`, `get_best_efforts(metric, sport, range)`
+- [ ] Stats tools: `get_trends(metric, period, group_by)`, `get_bands(metric, window)`. Built: `get_best_efforts` ([best-efforts](best-efforts.md))
 - [ ] Don't port the app's stats code (tied to its Objective-C/Swift frameworks). Where results should match the app (best-effort definitions, band widths), write the definitions here and reimplement them
 
 - [ ] `fitjson` executable target in FitFileParser (`activity` and `dump` modes), built as a static Linux binary
@@ -399,7 +399,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
    - [x] table filled at import, reprocessing script (6 Dec, local; `full` 151/151)
    - [ ] deploy, run the reprocessing on prod (see "Stats over time")
    - [ ] MCP tools on it (`mcp_server/` only reads `hr_zones` from it today, for one activity): trends of load and training effect, climb rate, zones per period
-   - [ ] best-effort curves ([best-efforts](best-efforts.md))
+   - [x] best-effort curves and `get_best_efforts` ([best-efforts](best-efforts.md), issue #82)
 
 **Before opening to users**
 11. [ ] Ask Garmin about license terms for AI / third-party (MCP) access. **Not sent yet, can go now**
