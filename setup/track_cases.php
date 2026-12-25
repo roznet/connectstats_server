@@ -217,6 +217,8 @@ function stored_tracks( array $input ) : array {
     }, $rows );
 }
 
+// Write with the server's PHP (8.4 or later): round() changed in 8.4, so an older PHP can round a value
+// that is exactly half a step the other way.
 if( in_array( '--write', $argv ?? [], true ) ){
     foreach( track_cases() as $name => $case ){
         $case['version'] = ActivityTrack::VERSION;
