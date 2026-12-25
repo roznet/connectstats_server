@@ -396,6 +396,7 @@ How to sync:
 ```
 - **On** is the user's consent, recorded with its time. The answer is `on` or `needs_permission`: then offer a Garmin login, with health and historical data ticked. The last month is asked from Garmin at that login, or at once if it's granted already.
 - **Off deletes all the user's health data on the server**, and Claude can't read it any more either. Ask before: Garmin gives a month back at most, and may refuse a period it has already sent.
+- After off and on again, Claude's connections keep activities and no longer have health: the user connects Claude again to share it. Say so when they turn it on.
 - It's one switch for the user, not for the device.
 
 ---

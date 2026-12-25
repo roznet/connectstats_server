@@ -362,7 +362,7 @@ Server half built (issue #85): `connectstats/health_days`, `health_day`, `health
 - A change needs a login with a `server_token`: an OAuth 1.0 signature doesn't cover the fields of a POST. Granting health takes a new login anyway.
 - `needs_permission` trusts the permissions read at the last login, under the name in `health_permission`. With a wrong name everybody would be asked to log in again for nothing: check it with `health.php <user>` before adding users.
 - **The history starts by itself** (`Backfill::maybe_start_health`) at a login that grants health and historical data, or when the switch is turned on with both granted. Each login tries again what failed.
-- Turning health off and on again makes an existing Claude connection with `health:read` work again: the scope belongs to the connection. While off it reads nothing.
+- **Off and on again, Claude has to be allowed health again** (Brice, 2026-12-25). While off it reads nothing. Turning it on takes `health:read` out of the user's connections and codes in progress, in the same transaction (`McpPairing::forget_health`): a yes given before the deletion isn't one for the new data. Activities stay. A connection that had health only is ended. To get health back the user connects Claude again. Done when turning on, not off, so that no way of turning off can miss it.
 - **Apple Health** stays a separate source (the app reads steps, HR, distance and weight from it): don't count a day twice.
 - Resting HR can then feed the app's training zones (`designs/training-zones.md` in the app repository).
 

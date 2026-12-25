@@ -446,6 +446,34 @@ class McpPairing {
         return true;
     }
 
+    /**
+     * Take health out of what the user allowed so far: they are turning health data on again, and
+     * a yes from before they turned it off doesn't count for the new data. Connections keep the
+     * rest, and get health by connecting again. One that had health only is ended.
+     * In the caller's transaction (Health::enable()), so that health is never on without it.
+     * @return bool false if the database failed
+     */
+    function forget_health($cs_user_id) {
+        $has = "FIND_IN_SET('" . self::HEALTH_SCOPE . "', REPLACE(scopes, ' ', ','))";
+        $without = "TRIM(REPLACE(CONCAT(' ', scopes, ' '), ' " . self::HEALTH_SCOPE . " ', ' '))";
+        // Pairings first, as in end_access()
+        if ($this->change("UPDATE mcp_pairings SET scopes = $without WHERE cs_user_id = ? AND pairing_state IN ('waiting', 'typed', 'allowed') AND $has",
+                          'i', $cs_user_id) === false) {
+            // Not created yet: nothing was allowed
+            return $this->errno == self::NO_SUCH_TABLE;
+        }
+        $only = $this->change("UPDATE mcp_connections SET revoked_at = UNIX_TIMESTAMP(), revoked_why = 'health_off' "
+                              . "WHERE cs_user_id = ? AND revoked_at IS NULL AND scopes = '" . self::HEALTH_SCOPE . "'", 'i', $cs_user_id);
+        $n = $only === false ? false : $this->change("UPDATE mcp_connections SET scopes = $without WHERE cs_user_id = ? AND revoked_at IS NULL AND $has", 'i', $cs_user_id);
+        if ($n === false) {
+            return false;
+        }
+        if ($n + $only > 0) {
+            error_log(sprintf('mcp: health taken out of %d connection(s), %d ended', $n, $only));
+        }
+        return true;
+    }
+
     /** Everything, for everyone. @return bool */
     function revoke_all($why) {
         $ok = $this->transaction(function () use ($why) { return $this->end_access(NULL, $why); });

@@ -88,7 +88,8 @@ class Health {
     }
 
     /**
-     * Turn the flag on. Data that Garmin sends from then on is stored.
+     * Turn the flag on. Data that Garmin sends from then on is stored. When it was off, Claude's
+     * connections lose the health they were allowed before: the user has to allow it again.
      * @return bool false if the user has no Garmin userId or the write failed
      */
     function enable($cs_user_id, $source = 'admin') {
@@ -96,17 +97,26 @@ class Health {
         if (!$user || empty($user['userId'])) {
             return false;
         }
-        $stmt = $this->sql->connection->prepare(
-            'INSERT INTO health_settings (cs_user_id, userId, enabled, source, enabled_ts, disabled_ts, disconnected_ts) VALUES (?, ?, 1, ?, NOW(), NULL, NULL) '
-            . 'ON DUPLICATE KEY UPDATE userId = VALUES(userId), enabled = 1, source = VALUES(source), enabled_ts = NOW(), disabled_ts = NULL, disconnected_ts = NULL');
-        if (!$stmt) {
+        $settings = $this->settings($cs_user_id);
+        $conn = $this->sql->connection;
+        if (!$conn->begin_transaction()) {
             return false;
         }
-        $id = intval($user['cs_user_id']);
-        $stmt->bind_param('iss', $id, $user['userId'], $source);
-        $ok = $stmt->execute();
-        $stmt->close();
-        return $ok;
+        $ok = ($settings && intval($settings['enabled'])) || $this->process->mcp()->forget_health(intval($user['cs_user_id']));
+        $stmt = $ok ? $conn->prepare(
+            'INSERT INTO health_settings (cs_user_id, userId, enabled, source, enabled_ts, disabled_ts, disconnected_ts) VALUES (?, ?, 1, ?, NOW(), NULL, NULL) '
+            . 'ON DUPLICATE KEY UPDATE userId = VALUES(userId), enabled = 1, source = VALUES(source), enabled_ts = NOW(), disabled_ts = NULL, disconnected_ts = NULL') : false;
+        if ($stmt) {
+            $id = intval($user['cs_user_id']);
+            $stmt->bind_param('iss', $id, $user['userId'], $source);
+            $ok = $stmt->execute();
+            $stmt->close();
+        }
+        if (!$stmt || !$ok || !$conn->commit()) {
+            $conn->rollback();
+            return false;
+        }
+        return true;
     }
 
     /**

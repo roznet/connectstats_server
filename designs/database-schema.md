@@ -457,7 +457,7 @@ Connections of AI clients to a user's data (schema v15; design in [mcp-auth](mcp
 |---|---|---|
 | `mcp_pairings` | code | `pairing_id`, `cs_user_id`, `token_id` (app login that asked, NULL for the command line), `code_hash`, `scopes`, `pairing_state` (waiting, typed, allowed, used, refused), `login_id` (sign-in whose browser typed it), `created_at`, `typed_at`, `expires_at` |
 | `mcp_logins` | sign-in in a browser | `login_id`, `browser_hash` (cookie), `step` (open, typed, done, failed), `client_id`, `client_name`, `browser`, `redirect_uri`, `oauth_state`, `code_challenge`, `scopes`, `wrong_codes`, `created_at`, `expires_at` |
-| `mcp_connections` | user, client and approval | `connection_id`, `cs_user_id`, `pairing_id`, `client_id`, `client_name`, `browser`, `scopes`, `created_at`, `last_used_at`, `expires_at`, `revoked_at`, `revoked_why` (user, logout, deregistered, refresh_refused, dormant, inactive, admin, code_reused, refresh_reused) |
+| `mcp_connections` | user, client and approval | `connection_id`, `cs_user_id`, `pairing_id`, `client_id`, `client_name`, `browser`, `scopes`, `created_at`, `last_used_at`, `expires_at`, `revoked_at`, `revoked_why` (user, logout, deregistered, health_off, refresh_refused, dormant, inactive, admin, code_reused, refresh_reused) |
 | `mcp_tokens` | authorization code, access or refresh token | `token_hash`, `kind`, `connection_id`, `login_id` (codes), `scopes`, `resource`, `created_at`, `expires_at`, `used_at` |
 | `mcp_history` (v16) | user who connected once | `cs_user_id`, `history_state` (running, done, failed), `next_file_id` (files from this one up were tried), `attempts` (of the next file), `started_at`, `updated_at`, `finished_at`. Written by PHP only (`api/lib/McpHistory.php`) |
 

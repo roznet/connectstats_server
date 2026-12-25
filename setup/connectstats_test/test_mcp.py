@@ -384,6 +384,13 @@ def _test_health(stack: Stack) -> None:
     off = stack.call(tokens["access_token"], "get_daily_health", **day)
     stack.check("the flag turned off ends it at the next call, activities stay", off[1] is None and "turned off" in off[2]
                 and stack.call(tokens["access_token"])[1] is not None, off)
+    r = phone.post("health_switch", enabled=1)
+    again = stack.call(tokens["access_token"], "get_daily_health", **day)
+    stack.check("on again: the old connection has to be allowed health again, activities stay", r.status == 200 and again[1] is None
+                and "permission health:read" in again[2] and stack.call(tokens["access_token"])[1] is not None, (r.body, again))
+    _, tokens = connect(stack, scope=both)
+    stack.check("and has it once the user allowed it", tokens["scope"] == both
+                and stack.call(tokens["access_token"], "get_daily_health", **day)[1] is not None, tokens["scope"])
     for user in (MAIN, OTHER):
         stack.php("mcp_pair.php", f"--revoke-user={user}")
 
