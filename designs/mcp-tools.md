@@ -21,7 +21,7 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 | `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Built |
 | `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Built |
 | `get_interval_stats(activity_id, intervals)` | `activities:read` | Built |
-| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | `activities:read` | Built |
+| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source, top)` | `activities:read` | Built |
 | `find_section_efforts(point, to_point, stretch, sport, start_date, end_date, within_m, limit)` | `activities:read` | Built |
 
 **Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.

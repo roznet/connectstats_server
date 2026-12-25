@@ -72,6 +72,34 @@ async def test_pace_is_a_time_and_a_pace(store, add):
     assert (mile["distance"], mile["distance_km"], mile["avg_pace"]) == ("1 mile", 1.609, "4:09 /km")
 
 
+async def test_the_best_three(store, add):
+    a, b, c, d = (add(i + 1, MAY + i * DAY, {"power": ([[1200, w, 0, 0]], None)}) for i, w in enumerate((250, 270, 250, 260)))
+    one, = (await call(store, metric="power"))["best_efforts"]
+    assert one["activity_id"] == b and "next_best" not in one
+    out = await call(store, metric="power", top=3)
+    three, = out["best_efforts"]
+    assert {k: v for k, v in three.items() if k != "next_best"} == one and "top_note" in out
+    assert [(e["rank"], e["activity_id"], e["avg_power_w"]) for e in three["next_best"]] == [(2, d, 260), (3, a, 250)]  # of two equal ones, the older
+    assert "next_best_across_pauses" not in three
+    assert [e["activity_id"] for e in (await call(store, metric="power", top=10))["best_efforts"][0]["next_best"]] == [d, a, c]
+    assert "top ranks" in await call(store, metric="power", activity_id=a, top=3)
+    assert "top" in await call(store, metric="power", top=11)
+
+
+async def test_the_best_three_with_pauses(store, add):
+    """A marathon with a stop is only in the ranking that allows pauses."""
+    a = add(1, MAY, {"pace": ([[42195, 12000, 0, 0]], None)}, "RUNNING")
+    b = add(2, MAY + DAY, {"pace": ([], [[42195, 12500, 0, 0, 60]])}, "RUNNING")
+    c = add(3, MAY + 2 * DAY, {"pace": ([[42195, 13000, 0, 0]], [[42195, 12800, 0, 0, 30]])}, "RUNNING")
+    best, = (await call(store, metric="pace", top=3))["best_efforts"]
+    assert (best["distance"], best["activity_id"], best["time_s"]) == ("marathon", a, 12000) and "across_pauses" not in best
+    assert [(e["rank"], e["activity_id"], e["time_s"]) for e in best["next_best"]] == [(2, c, 13000)]
+    assert [(e["rank"], e["activity_id"], e["time_s"], e["paused_s"]) for e in best["next_best_across_pauses"]] == [(2, b, 12500, 60), (3, c, 12800, 30)]
+    only, = (await call(store, metric="pace", top=3, start_date="2026-05-02"))["best_efforts"]
+    assert only["across_pauses"]["activity_id"] == b and only["activity_id"] == c and "next_best" not in only
+    assert [(e["rank"], e["activity_id"]) for e in only["next_best_across_pauses"]] == [(2, c)]
+
+
 async def test_the_heart_rate_says_its_source(store, add):
     add(1, MAY, {"hr": ([[60, 190, 0, 0]], None)}, hr_source="wrist")
     add(2, MAY + DAY, {"hr": ([[60, 175, 0, 0]], None)}, hr_source="strap")
@@ -137,7 +165,7 @@ async def test_another_users_never_show(store, add):
 CASES = Path(os.environ.get("CS_MCP_EFFORTS_CASES") or Path(__file__).resolve().parents[2] / "setup" / "efforts_cases")
 
 
-@pytest.mark.parametrize("name", ["steady_effort", "one_hard_interval", "pause", "standing_still", "irregular_recording", "climb_and_cable_car"])
+@pytest.mark.parametrize("name", ["steady_effort", "one_hard_interval", "pause", "standing_still", "irregular_recording", "climb_and_cable_car", "marathon"])
 def test_an_interval_over_a_best_has_the_same_average(name):
     """Of the shared cases of the calculation: what get_interval_stats says of the window of each point."""
     case = json.loads((CASES / f"{name}.json").read_text())
