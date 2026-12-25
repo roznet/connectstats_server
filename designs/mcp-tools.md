@@ -21,7 +21,8 @@ An AI coach should be able to check recovery before a hard session, analyse a se
 | `get_activity(activity_id, include=[laps, splits, sets, raw, location])` | `activities:read` | Built |
 | `get_streams(activity_id, metrics, resolution_s=10, start_s, end_s)` | `activities:read` | Built |
 | `get_interval_stats(activity_id, intervals)` | `activities:read` | Built |
-| `find_section_efforts(start_latlng, end_latlng, sport, start_date, end_date)` | `activities:read` | Step 3 |
+| `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | `activities:read` | Step 3 |
+| `find_section_efforts` (parameters open) | `activities:read` | Step 3 |
 
 **Laps, splits and sets are part of `get_activity`, not tools of their own** (decided 2026-12-22): they are read together with the activity, and each extra tool costs context in every conversation. Streams are separate: large, with their own parameters.
 
@@ -152,9 +153,9 @@ mcp ──(internal network mcp-fit)──> fit-reader ──> MySQL (whose file
 
 **Not verified yet**: a file recorded at irregular intervals (only invented ones in the tests).
 
-## Step 3: sections
+## Step 3: best efforts and sections
 
-`find_section_efforts`: every pass over a stretch, in the given direction. Reading thousands of files per question is too slow, so it needs an index: the map cells each track crosses, stored per activity, then the reader for the few candidates. Designed after step 2.
+Designed 2026-12-25, not built: [best-efforts](best-efforts.md). `get_best_efforts` first, then every pass over a point or a section, from a light track per activity rather than the index of map cells planned before.
 
 ## Checked against real data (2026-12-22)
 
