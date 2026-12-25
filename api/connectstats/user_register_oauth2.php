@@ -29,7 +29,8 @@
  *
  * POST code, code_verifier, redirect_uri (form fields, so they stay out of URLs and logs).
  * Returns {token_id, cs_user_id, userId, server_token, permissions, activity_export}, and
- * "backfill": "needs_permission" when the user's history needs the historical data permission.
+ * "backfill": "needs_permission" when the user's history needs the historical data permission, and
+ * "health" when the user is offered Garmin health (GarminProcess::health_for_app).
  * The app then authenticates with `Authorization: Bearer <server_token>` and token_id.
  *
  * Off (503) until oauth2ClientId and oauth2ClientSecret are in the config.

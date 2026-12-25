@@ -193,7 +193,7 @@ Our flag and Garmin's permission are separate, and both are needed:
 | Our flag | Garmin permission | Result |
 |---|---|---|
 | Off | Either | What Garmin sends is dropped before anything is stored |
-| On | Missing | Nothing arrives. The app will be told `"health": "needs_permission"` (app step) |
+| On | Missing | Nothing arrives. The app is told `"health": "needs_permission"` |
 | On | Granted | Stored |
 
 - Off + granted will happen: once health is enabled in the portal, anyone logging in may be offered the permission and accept it.
@@ -248,7 +248,7 @@ Per user and day, raw JSON: `dailies` up to ~60 KB (HR every 15 s, up to 5,760 v
 
 #### Backfill
 
-Reuse `Backfill` ([backfill](backfill.md)) with one `kind` per health type. Started by hand at first, with a command for one user; automatic after the login that grants the permission once we know how it behaves (app step).
+Reuse `Backfill` ([backfill](backfill.md)) with one `kind` per health type. By hand with a command for one user, and by itself at the login that grants the permission or when health is turned on ("App").
 
 - URL `https://apis.garmin.com/wellness-api/rest/backfill/<name>`. The name is the push name for all the types we store. (It differs for two we don't: `pulseOx`, `respiration`.)
 - **A month back at most**: Garmin refuses (400) a window that starts more than 31 days ago (seen on 2026-12-22). See [backfill](backfill.md), "Health backfill". A second run must add the older windows, not skip because the kind exists.
@@ -349,15 +349,24 @@ The app computes its stats on the device. For MCP, stats over time (monthly tota
 
 ### App
 
-Not designed in detail yet (2026-12-20). After the MCP tools, as using those will show which metrics deserve a screen.
+Server half built (issue #85): `connectstats/health_days`, `health_day`, `health_switch`, `lib/HealthApp.php`. The calls are in [api-endpoints](api-endpoints.md), "Garmin health"; the app half is connectstats#188.
 
-- **Sync**: one endpoint returns the `health_daily` rows changed since the last sync, because Garmin revises past days; another returns the detail of one day or night from `health_summaries`. Stored in the app for offline use.
-- **Switch and permission**: a setting turns the flag on and off (off deletes the data on the server, say so). On without the permission: `"health": "needs_permission"` in the login and search answers, and the app offers to log in again, like the historical data prompt it already has. After that login the backfill starts by itself.
-- **Screens**: last night, today against the baseline, trends. Later, sleep and HRV next to training load.
+- **The cursor reads `(ts, calendar_date)`, through the `user_ts` key.** `ts` alone isn't enough: a rebuild gives a year of rows the same second.
+- **It never passes a push that hasn't committed.** A row's `ts` is the time of its statement, not of its commit. So the last page's cursor goes back to 10 minutes (`OVERLAP_S`) before the *first* page was read, however long the paging took. A row may come twice, and replaces itself. Nothing is sent again once it is older than that.
+- **The cursor holds the consent's time (`enabled_ts`) and a version.** Off and on again, on any device, gives another consent: every phone is told `reset` and drops the deleted days. Change `CURSOR_VERSION` when a field is added to the days, and the apps read them all again.
+- **`night` and `day_complete` go with every answer for the last 35 days** (`recent`), as they change while the row doesn't: when a later day arrives, or a night doesn't. 35 covers the month of a backfill, whose days arrive in any order. Leaving them to the app would have meant a third copy of the rules, and sending it Garmin's `dailies` records.
+- **One definition, two copies** (PHP here, Python in the MCP service), held together by the same cases, `setup/health_cases/`.
+- The flag and the days are read in one snapshot. A request that crosses "turn off" says off, never "on, and nothing stored", which a phone would take for a finished sync.
+- The app gets the fields of the MCP tool, not all of `health_daily`: what it doesn't show isn't sent.
+- **The switch** is offered to `health_allowed_users` only, until the checks before opening (below) are done. A user whose flag is on sees it whatever the list says, so that off always works.
+- A change needs a login with a `server_token`: an OAuth 1.0 signature doesn't cover the fields of a POST. Granting health takes a new login anyway.
+- `needs_permission` trusts the permissions read at the last login, under the name in `health_permission`. With a wrong name everybody would be asked to log in again for nothing: check it with `health.php <user>` before adding users.
+- **The history starts by itself** (`Backfill::maybe_start_health`) at a login that grants health and historical data, or when the switch is turned on with both granted. Each login tries again what failed.
+- Turning health off and on again makes an existing Claude connection with `health:read` work again: the scope belongs to the connection. While off it reads nothing.
 - **Apple Health** stays a separate source (the app reads steps, HR, distance and weight from it): don't count a day twice.
 - Resting HR can then feed the app's training zones (`designs/training-zones.md` in the app repository).
 
-**Who computes the HRV and resting HR baselines** (proposed, not settled): the server, once, shown by both the app and MCP. The app computes its own activity stats (decided 2 Dec 2026, `designs/stats-graphs-modernization.md` in the app repository) because Strava and Apple Health data never reach the server. Garmin health data always does, so the reason doesn't apply here. Labelled as ours, not as Garmin's HRV status.
+**Who computes the 7 and 28-day averages of HRV and resting HR** (issue #85, 2026-12-25): the app for itself, the MCP service for Claude. The server was proposed first, so that both show the same. But when Garmin corrects one day, the averages of the next 27 change while their rows don't, so averages sent with the rows would go stale on the phone. It's a plain mean: the values present in the 7 or 28 days ending that day, with their number. `setup/health_cases/averages.json` is for both sides' tests. Labelled as ours, not as Garmin's HRV status.
 
 ### Testing and environments
 
@@ -376,7 +385,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 3. [ ] **Portal**: enable Daily Health Stats and Historical Data for the stored types, all with the one keyed URL. Check the URLs stay saved, and leave the types we don't store disabled. New users may then see a health option on Garmin's consent screen before the app uses it, so don't leave a long gap before step 6
 4. [ ] **Our account**: turn on the flag, log out and in, tick health and historical data. Check the permission's real name, then backfill 30 days, as far as Garmin goes
 5. [ ] **Watch it for a week or two**: compare with Garmin Connect, measure rows and bytes per day and how often a day is re-sent. Meanwhile the MCP health tools: `get_daily_summary`, `get_sleep`, `get_hrv`, HRV and resting HR baselines. Usable in Claude Code with the fixed token. The MCP's MySQL user needs SELECT on the health tables
-6. [ ] **App**: see "App"
+6. [ ] **App**: see "App". Server half built (issue #85), app half in connectstats#188
 
 **MCP, in parallel**
 7. [ ] MCP service skeleton (proof of concept in [`mcp_server/`](../mcp_server/README.md), local only; issue #1):
@@ -412,7 +421,7 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - [x] How the MCP service reads FIT files: an internal reader service, so it never holds the S3 keys ([mcp-tools](mcp-tools.md), 2026-12-22)
 - [x] Opt-in per user, with a flag in `health_settings` (2026-12-20)
 - [x] `health_daily` columns: in "Health ingestion" (2026-12-20)
-- [ ] Who computes the HRV and resting HR baselines: the server is proposed, see "App"
+- [x] Who computes the HRV and resting HR baselines: the app for itself, the MCP service for Claude, see "App" (2026-12-25)
 - [x] No `garmin_dev` route for health: local replay of spec samples, then prod with only our own flag on (2026-11-29)
 - [x] MCP testing in Claude Code with a fixed token first; OAuth before claude.ai (2026-11-29)
 
@@ -437,3 +446,4 @@ Server, then MCP, then app (2026-12-20). MCP comes before the app because it nee
 - 2026-12-22: Server half of the app's *Connect Claude* built on the local stack (issue #57): endpoints, logout call, pushes, conversion of the history at the first connection. Not deployed.
 - 2026-12-22: Next MCP tools designed and checked against real data ([mcp-tools](mcp-tools.md)). Laps, splits and sets go into `get_activity`; FIT files are read on demand, not copied into the database.
 - 2026-12-23: `fit-reader` and `get_activity(include=[laps, splits, sets])` built on the local stack (first half of issue #65). Streams, interval stats and moving time (schema v18, `activity_metrics` version 2) built the same day. Not deployed.
+- 2026-12-25: Server half of health in the app built on the local stack (issue #85): sync, day detail, switch, history at the login that grants it. Averages stay with the app. Not deployed.

@@ -26,6 +26,7 @@ import urllib3
 from .client import ConnectStatsClient
 from .config import Config
 from .runner import TestSuite
+from .test_mcp_app import App
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 API = os.path.join(PROJECT_ROOT, "api", "connectstats")
@@ -377,7 +378,9 @@ def _test_health(stack: Stack) -> None:
     first = next((a for a in (listed[1] or {}).get("activities", []) if "hr_source" in a), {})
     stack.check("the list has what the FIT file says", {k: first.get(k) for k in ("device", "hr_source", "sensors", "aerobic_training_effect", "training_load")}
                 == {"device": "fr965", "hr_source": "strap", "sensors": ["heart_rate"], "aerobic_training_effect": 3.1, "training_load": 120.5}, listed)
-    stack.execute("UPDATE health_settings SET enabled = 0 WHERE cs_user_id = %s", (MAIN,))
+    phone = App(stack.app, stack.config, MAIN, "health-switch")
+    r = phone.post("health_switch", enabled=0, confirm="delete")
+    stack.check("the user turns health off in the app", (r.status, r.json_data) == (200, {"health": "off"}), r.body)
     off = stack.call(tokens["access_token"], "get_daily_health", **day)
     stack.check("the flag turned off ends it at the next call, activities stay", off[1] is None and "turned off" in off[2]
                 and stack.call(tokens["access_token"])[1] is not None, off)

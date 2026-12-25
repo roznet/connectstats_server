@@ -1,0 +1,15 @@
+{
+ "about": "The sleep arrives before the record of its day",
+ "now": 1797595200,
+ "days": [
+  {"date": "2026-12-17", "steps": 100},
+  {"date": "2026-12-18", "sleep_s": 26400, "sleep_utc_offset_s": 3600}
+ ],
+ "dailies": [
+  {"date": "2026-12-17", "start_ts": 1797462000, "duration_s": 72000}
+ ],
+ "expected": [
+  {"date": "2026-12-17", "night": "no_data", "day_complete": false},
+  {"date": "2026-12-18", "night": "recorded", "day_complete": false}
+ ]
+}

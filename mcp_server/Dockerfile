@@ -31,6 +31,9 @@ COPY mcp_server/tests /app/tests
 # The cases shared with the calculation in PHP (api/lib/ActivityEfforts.php)
 COPY setup/efforts_cases /app/efforts_cases
 ENV CS_MCP_EFFORTS_CASES=/app/efforts_cases
+# Those of the days' states and averages, shared with the app's API and the app (setup/health_cases/README.md)
+COPY setup/health_cases /app/health_cases
+ENV CS_MCP_HEALTH_CASES=/app/health_cases
 USER nobody
 HEALTHCHECK NONE
 ENTRYPOINT ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "/app/tests"]

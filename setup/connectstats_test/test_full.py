@@ -11,7 +11,7 @@ import time
 from .client import ConnectStatsClient, Response
 from .config import Config
 from .runner import TestSuite
-from . import test_bugreport, test_delete_user, test_mcp_app, test_queue, test_schema
+from . import test_bugreport, test_delete_user, test_health_app, test_mcp_app, test_queue, test_schema
 
 
 # __file__ is setup/connectstats_test/test_full.py → up 2 = setup/, up 3 = project root
@@ -1420,6 +1420,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "health integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
+    # Health data as the app gets it, and its switch
+    suite.start_test("health for the app integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_health_app_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "health for the app integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
     # 1e. Weather: both services mocked, own rows only
     suite.start_test("weather integration tests")
     result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_weather_db.php")],
@@ -1632,6 +1638,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
     # 13g. The app's MCP endpoints over HTTP
     test_mcp_app.run(client, config, suite)
+
+    # 13h. The app's health endpoints over HTTP
+    test_health_app.run(client, config, suite)
 
     # Deleting one user
     test_delete_user.run(client, config, suite, api_dir)

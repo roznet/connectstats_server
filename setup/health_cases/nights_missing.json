@@ -1,0 +1,23 @@
+{
+ "about": "A night the watch never recorded, one of a day it only sent in part, and the last ones, which may still come",
+ "now": 1797681600,
+ "days": [
+  {"date": "2026-12-15", "sleep_s": 26400, "sleep_utc_offset_s": 3600},
+  {"date": "2026-12-16", "steps": 0},
+  {"date": "2026-12-17", "steps": 100},
+  {"date": "2026-12-18", "steps": 200}
+ ],
+ "dailies": [
+  {"date": "2026-12-15", "start_ts": 1797289200, "duration_s": 86400},
+  {"date": "2026-12-16", "start_ts": 1797375600, "duration_s": 86400},
+  {"date": "2026-12-17", "start_ts": 1797462000, "duration_s": 36000},
+  {"date": "2026-12-18", "start_ts": 1797548400, "duration_s": 28800}
+ ],
+ "expected": [
+  {"date": "2026-12-15", "night": "recorded", "day_complete": true},
+  {"date": "2026-12-16", "night": "no_data", "day_complete": true},
+  {"date": "2026-12-17", "night": "no_data", "day_complete": false},
+  {"date": "2026-12-18", "night": "not_synced", "day_complete": false},
+  {"date": "2026-12-19", "night": "not_synced", "day_complete": false}
+ ]
+}

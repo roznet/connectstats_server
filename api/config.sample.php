@@ -129,8 +129,12 @@ $api_config = array(
     // Garmin health data (designs/health-mcp.md, "Health ingestion"). Stored only for users whose
     // flag is on (health_settings, connectstats/health.php). Name of Garmin's health permission
     // in /user/permissions (default HEALTH_EXPORT, our mock's guess: check it after the first
-    // real login). Only shown for now: storing depends on the flag alone.
+    // real login). Storing depends on the flag alone; without this permission the app is told
+    // 'needs_permission' and no health history is asked for.
     //'health_permission' => 'HEALTH_EXPORT',
+    // Who is offered the health switch in the app: a list of cs_user_id, as numbers. Default: nobody.
+    // A user whose flag is on sees it anyway, so that they can turn it off.
+    //'health_allowed_users' => array( ),
     // Garmin's health backfill endpoint, the type's name is appended (default below)
     //'url_oauth2_backfill_health' => 'https://apis.garmin.com/wellness-api/rest/backfill/',
 

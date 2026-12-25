@@ -46,6 +46,8 @@ $api_config = array(
     // users of the MCP tests (setup/test_mcp_db.php, setup/connectstats_test/test_mcp.py). Differs from CS_MCP_ALLOWED_USERS
     // in .env.sample on purpose: 990304 is only here and 990303 only there, to test each list alone
     'mcp_allowed_users' => array( 990207, 990301, 990302, 990304 ),
+    // Who is offered the health switch: the users of setup/connectstats_test/test_health_app.py, and test_mcp.py's
+    'health_allowed_users' => array( 990306, 990307, 990301 ),
     'mcp_url' => 'http://localhost:8090/mcp',
 
     'tmp' => '/var/www/tmp',
