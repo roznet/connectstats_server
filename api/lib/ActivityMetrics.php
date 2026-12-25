@@ -48,14 +48,15 @@
  *   laps, splits and sets are left out (split zones are not in seconds on recent watches)
  * - active_sets, total_reps: strength `set` messages of type active
  * - moving_s: time in movement, by a rule per sport (moving_time()), from the records. NULL without
- *   records and for sports without a rule. Since version 2; version 3 leaves stops out of trail runs
+ *   records and for sports without a rule. Since version 2; version 3 leaves stops out of trail runs,
+ *   version 4 gives NULL rather than 0 when neither speed nor distance was measured
  * - best_efforts: NULL, not computed yet
  *
  * Bump VERSION when a definition changes: reprocess_activity_metrics.php refills older rows.
  */
 class ActivityMetrics {
 
-    const VERSION = 3;
+    const VERSION = 4;
 
     /** Moving is at least this fast, in m/s. Cycling: up to 5% below Strava on 26 rides */
     const MOVING_CYCLING = 0.5;
@@ -421,6 +422,7 @@ class ActivityMetrics {
      * - trail running: faster than MOVING_TRAIL, as they stop on the way without it
      * - cycling: faster than MOVING_CYCLING
      * - hiking, walking, ski touring...: faster than MOVING_ON_FOOT, or climbing or descending
+     * A session whose records have no speed above 0 and a distance that never changes measured neither: NULL
      */
     static function moving_time( array $session, array $columns, array $events, bool $single ) : ?float {
         $sport = strval( $session['sport'] ?? '' );
@@ -459,7 +461,7 @@ class ActivityMetrics {
         $distances = $column( 'distance' );
         $altitudes = $on_foot ? $column( 'enhanced_altitude', 'altitude' ) : [];
         if( ! $speeds && ! $distances ){
-            return null; // an indoor ride without a sensor
+            return null;
         }
         // The records of this session, forward in time only, and the seconds the timer ran before each
         $keep = [];
@@ -467,6 +469,8 @@ class ActivityMetrics {
         $pauses = self::pauses( $events );
         $p = 0;
         $last = null;
+        $measured = false;
+        $distance = null;
         foreach( $times as $i => $t ){
             if( ! is_numeric( $t ) || $t < $start || $t >= $end || ( $last !== null && $t <= $last ) ){
                 continue;
@@ -482,6 +486,11 @@ class ActivityMetrics {
             $keep[] = $i;
             $active[] = max( 0, $step );
             $last = $t;
+            $distance = $distance ?? ( $distances[$i] ?? null );
+            $measured = $measured || ( $speeds[$i] ?? 0 ) > 0 || ( $distances[$i] ?? $distance ) != $distance;
+        }
+        if( ! $measured ){
+            return null; // an indoor ride without a sensor: the watch writes a distance of 0 in every record
         }
         $moving = 0.0;
         $from = 0;
