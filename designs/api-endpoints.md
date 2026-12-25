@@ -62,6 +62,8 @@ Login with Garmin OAuth 2.0 (PKCE). The app gets the authorization code from Gar
 
 `"backfill": "needs_permission"` is added when the user's past activities can't be loaded because they didn't allow historical data (`HISTORICAL_DATA_EXPORT`) at Garmin; absent otherwise. Logging in again and allowing it starts the backfill ([backfill](backfill.md)).
 
+`"health"` is added for a user who is offered Garmin health: see "Garmin health" below. This login starts the health history if it grants it.
+
 Errors: 400 bad fields, 401 Garmin refused the code, 405 not POST, 502 no Garmin user id.
 
 Afterwards the app authenticates with `Authorization: Bearer <server_token>` and `token_id`, on every endpoint that takes `token_id`.
@@ -112,6 +114,8 @@ Authorization: OAuth oauth_consumer_key="...", oauth_token="...",
 - `{"status": "login_needed"}` alone: the user may, but this login is an OAuth 1.0 one. Offer a new login.
 - Absent: not available for this user, or the database failed. Show nothing, or what was last known. A user taken off the allow-list has no field but may still have connections, so **always call `mcp_logout` at logout**, whatever this says.
 
+`health` is there for a user who is offered Garmin health: see "Garmin health" below.
+
 ---
 
 ### Search Activities
@@ -158,6 +162,8 @@ Returns the authenticated user's activities. Two paging styles: offset paging (a
 Entries are the stored Garmin summary JSON plus `cs_activity_id` and, for a linked multisport child, `cs_parent_activity_id` (both JSON strings). Ordered by `startTimeInSeconds` descending. `paging.max_activity_id` is the user's highest `activity_id` (all rows, 0 if none): it tells the app the server supports the cursor and seeds it.
 
 `"backfill": "needs_permission"` is added at the top level, in both paging modes, while the user's history is waiting for Garmin's historical data permission (same as in the OAuth 2.0 login answer). Absent otherwise.
+
+`"health"` is added in the same place for a user who is offered Garmin health: see "Garmin health" below.
 
 #### Sync cursor (`after_activity_id`)
 
@@ -256,7 +262,7 @@ The name is `visualCrossing` whatever the source, because app builds only read t
 
 ### Connect Claude (MCP)
 
-Six endpoints for pairing Claude with the app and managing the connections. Why it works this way: [mcp-auth](mcp-auth.md). Code: `api/lib/McpEndpoint.php` (common part), `McpPairing.php` (rules).
+Six endpoints for pairing Claude with the app and managing the connections. Why it works this way: [mcp-auth](mcp-auth.md). Code: `api/lib/AppEndpoint.php` and `McpEndpoint.php` (common part), `McpPairing.php` (rules).
 
 **All of them**
 - `Authorization: Bearer <server_token>` and `token_id`, as a form field for POST and in the query for GET. POST fields are `application/x-www-form-urlencoded`, and their query is ignored.
@@ -321,6 +327,76 @@ or `{ "state": "refused" }`. Refusing also works before the code is typed (Cance
 { "status": 1, "ended": 1 }
 ```
 `ended: 0` means there was nothing to end, and is a success. Without network, or on a 503, keep the token and send it again later with `seconds_ago`: how long ago the user logged out. What was paired after that stays, unless its code was created before. On `login_needed` stop: such a login can't have paired. On 401 stop too: the server has already forgotten this login, and whatever did that ended the connections with it, unless the user has another login.
+
+---
+
+### Garmin health
+
+Three endpoints for the user's own Garmin health days and the switch. Code: `api/lib/AppEndpoint.php` (common part, shared with the MCP endpoints), `HealthEndpoint.php`, `HealthApp.php` (rules). Why: [health-mcp](health-mcp.md), "App".
+
+**The `health` field.** `validateuser`, `search` (both paging modes) and the OAuth 2.0 login answer carry it at the top level:
+
+| `health` | |
+|---|---|
+| absent | Not offered to this user, or the database failed. Show nothing, or what was last known |
+| `"off"` | Offered, turned off |
+| `"on"` | On. Garmin sends the data by itself |
+| `"needs_permission"` | On, but the last Garmin login didn't grant health (or there is none): nothing arrives. Offer a new login |
+
+Treat any other value as absent. It is offered to the users listed in the config key `health_allowed_users`; one whose switch is on has the field anyway, so that they can turn it off.
+
+**All of them**
+- `Authorization` and `token_id` as everywhere. Reading also works with an OAuth 1.0 login; the switch needs `Bearer <server_token>`.
+- Errors are `{"error": "<value>"}`: 400 `bad_request`, 400 `confirmation_needed`, 403 `health_off`, 403 `not_allowed`, 403 `login_needed` (an OAuth 1.0 login: offer a new one, it's not a sign-out), 405 `method_not_allowed`, 503 `database` (nothing is known: try again). 401 has an empty body, as elsewhere.
+- **`health_off`**: the switch is off, so the server has nothing. It's checked at every call. Delete the health data on the phone: the user may have turned it off on another device.
+- `null` is a value that wasn't measured, never 0. Units are in the names, times are epoch seconds.
+
+**`GET /api/connectstats/health_days`**: the days that changed since the last sync. `since` is the `cursor` of the last answer (absent the first time), `limit` the days per page (default and max 200).
+```json
+{ "reset": false,
+  "days": [
+    { "date": "2026-12-18", "night": "recorded", "day_complete": true,
+      "sleep_start_ts": 1797546600, "sleep_end_ts": 1797573600, "sleep_utc_offset_s": 3600,
+      "sleep_s": 26400, "deep_s": 5400, "light_s": 15600, "rem_s": 5400, "awake_s": 600, "nap_s": 0,
+      "sleep_score": 84, "sleep_quality": "GOOD", "hrv_ms": 52, "respiration_brpm": 14.2,
+      "skin_temp_deviation_c": -0.4, "spo2_avg_pct": 94, "spo2_min_pct": 93, "resting_hr_bpm": 49,
+      "steps": 9120, "stress_avg": 28, "body_battery_high": 80, "body_battery_low": 20, "body_battery_at_wake": 78 } ],
+  "recent": [ { "date": "2026-12-18", "night": "recorded", "day_complete": true },
+              { "date": "2026-12-19", "night": "not_synced", "day_complete": false } ],
+  "data_since": "2026-11-20", "watch_synced_until_ts": 1797634800,
+  "cursor": "1.1790000000.1797635000.20261218.0", "more": false }
+```
+How to sync:
+1. `reset: true` → delete the health days on the phone first. It comes when there is no cursor, or one the server can't continue from: health was turned off and on again, or the fields of a day have changed.
+2. Store `days` by `date`, each replacing the whole earlier one. They come in the order they changed, not by date, and a day can come twice.
+3. For each entry of `recent`, replace `night` and `day_complete` of the day stored for that date. **They can change without the day being sent again**: they depend on what the watch has sent since. `recent` covers the last 35 days up to today, days without any data included, so it also says that last night isn't synced yet.
+4. Store `cursor` with that page, and ask again while `more` is true. The cursor is opaque.
+
+- `date` is the day of waking up. A night belongs to it as a whole.
+- `sleep_utc_offset_s` is the time zone of the night: show its times with it, wherever the phone is now.
+- `sleep_s` leaves out the time awake. `sleep_quality` is Garmin's word (`EXCELLENT`, `GOOD`, `FAIR`, `POOR`): show it as Garmin's.
+- `night`: `recorded`, `not_synced` (the watch may still send it) or `no_data`. `day_complete`: the watch has sent the whole day, its values won't grow any more.
+- `data_since` is the first day we have. Say it before turning off: older days than a month don't come back.
+- Averages are the app's own: see `setup/health_cases/README.md` for the definition and the cases to test it with.
+- A day whose only record moved to another date (a weight whose time was corrected) disappears here without notice.
+
+**`GET /api/connectstats/health_day`**: one day in detail, for its screen. `date` is `YYYY-MM-DD`.
+```json
+{ "day": { "date": "2026-12-18", "night": "recorded", "...": "as in health_days" },
+  "day_start_ts": 1797548400, "day_utc_offset_s": 3600, "day_data_until_ts": 1797634800,
+  "sleep_stages": [ { "stage": "deep", "start_ts": 1797546600, "end_ts": 1797552000 } ],
+  "body_battery": [ [1797546600, 38], [1797546780, 39] ],
+  "hrv_ms": [ [1797546900, 48], [1797547200, 55] ] }
+```
+`stage` is `deep`, `light`, `rem`, `awake` or `unmeasurable`. Curves are `[time, value]` in time order, with gaps where nothing was measured: don't draw a line across a long one. Body Battery starts with the night, so on the evening before. A date without data has the same shape, with nulls and empty lists.
+
+**`POST /api/connectstats/health_switch`**: fields `enabled`, exactly `1` or `0`, and with `0` also `confirm=delete`.
+```json
+{ "health": "needs_permission" }
+```
+- **On** is the user's consent, recorded with its time. The answer is `on` or `needs_permission`: then offer a Garmin login, with health and historical data ticked. The last month is asked from Garmin at that login, or at once if it's granted already.
+- **Off deletes all the user's health data on the server**, and Claude can't read it any more either. Ask before: Garmin gives a month back at most, and may refuse a period it has already sent.
+- It's one switch for the user, not for the device.
 
 ---
 
@@ -419,7 +495,7 @@ Called when a user revokes app access.
 
 ### Health Callback
 
-`POST /api/garmin/health` (or `/api/garmin/health/<key>`), Garmin health push for every stored type. Body `{"<type>": [{userId, ...}]}`. Empty answer: 200 stored or dropped (user without the health flag, type not stored), 400 not a JSON object, 403 bad webhook key, 503 database failure. See garmin-integration.md. Nothing in the app API changes yet.
+`POST /api/garmin/health` (or `/api/garmin/health/<key>`), Garmin health push for every stored type. Body `{"<type>": [{userId, ...}]}`. Empty answer: 200 stored or dropped (user without the health flag, type not stored), 400 not a JSON object, 403 bad webhook key, 503 database failure. See garmin-integration.md.
 
 ## Status Endpoints
 

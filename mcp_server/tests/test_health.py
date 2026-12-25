@@ -1,7 +1,9 @@
 """get_daily_health: what each day says, and what a gap means. Invented values."""
 
 import json
+import os
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from mcp import Client
@@ -169,6 +171,31 @@ def test_only_the_users_own(db, watch):
     assert list(days) == ["2026-12-18"] and days["2026-12-18"]["resting_hr_7d_avg_bpm"] == 49.0
 
 
+CASES = Path(os.environ.get("CS_MCP_HEALTH_CASES") or Path(__file__).resolve().parents[2] / "setup" / "health_cases")
+CASE_COLUMNS = {"sleep_utc_offset_s": "sleep_offset_s", "hrv_ms": "hrv_avg", "resting_hr_bpm": "resting_hr"}
+
+
+@pytest.mark.parametrize("name", ["nights_missing", "sleep_before_its_day", "trip", "nap_only", "scale_only", "averages"])
+def test_the_cases_shared_with_the_app(db, watch, name):
+    case = json.loads((CASES / f"{name}.json").read_text())
+    assert len(list(CASES.glob("*.json"))) == 6
+    for r in case["days"]:
+        watch.row(date.fromisoformat(r["date"]), **{CASE_COLUMNS.get(k, k): v for k, v in r.items() if k != "date"})
+    for r in case["dailies"]:
+        db.execute("INSERT INTO health_summaries (cs_user_id, type, start_ts, calendar_date, duration_s, received_ts) VALUES (1, 'dailies', %s, %s, %s, 0)",
+                   [r["start_ts"], r["date"], r["duration_s"]])
+    dates = [date.fromisoformat(r["date"]) for r in case["expected"]]
+    days = days_of(db, min(dates), max(dates), now=datetime.fromtimestamp(case["now"], timezone.utc))[1]
+    assert [{k: days[r["date"]][k] for k in r} for r in case["expected"]] == case["expected"]
+
+
+def test_a_later_sleep_counts_when_not_asked_for(db, watch):
+    watch.day(D18 - timedelta(days=3), hours=10)
+    watch.night(D18)
+    d = D18 - timedelta(days=2)
+    assert days_of(db, d, d)[1][d.isoformat()]["night"] == days_of(db, d, D18)[1][d.isoformat()]["night"] == "no_data"
+
+
 async def test_the_tool(db, watch):
     out = await call(db)
     assert out["days"] == [] and "no health data" in out["note"]
@@ -187,7 +214,6 @@ async def test_the_tool(db, watch):
 
 def test_the_mysql_user_may_read_every_column():
     """A column the tool reads and the script doesn't grant fails on a server only."""
-    from pathlib import Path
     script = Path(__file__).resolve().parents[1] / "create_db_user.sh"
     if not script.exists():
         pytest.skip("not in the image")

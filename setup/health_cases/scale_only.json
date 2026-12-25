@@ -1,0 +1,11 @@
+{
+ "about": "A weight, say: it tells nothing about the watch",
+ "now": 1797595200,
+ "days": [
+  {"date": "2026-12-18"}
+ ],
+ "dailies": [],
+ "expected": [
+  {"date": "2026-12-18", "night": "not_synced", "day_complete": false}
+ ]
+}

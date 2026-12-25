@@ -1,0 +1,19 @@
+{
+ "about": "A day of 23 h, one of 33 h (a flight west), one still going on. A day is complete when the next one starts where it ends",
+ "now": 1797595200,
+ "days": [
+  {"date": "2026-12-16", "sleep_s": 26400, "sleep_utc_offset_s": 3600},
+  {"date": "2026-12-17", "sleep_s": 26400, "sleep_utc_offset_s": 3600},
+  {"date": "2026-12-18", "sleep_s": 26400, "sleep_utc_offset_s": -28800}
+ ],
+ "dailies": [
+  {"date": "2026-12-16", "start_ts": 1797375600, "duration_s": 82800},
+  {"date": "2026-12-17", "start_ts": 1797458400, "duration_s": 118800},
+  {"date": "2026-12-18", "start_ts": 1797577200, "duration_s": 18000}
+ ],
+ "expected": [
+  {"date": "2026-12-16", "night": "recorded", "day_complete": true},
+  {"date": "2026-12-17", "night": "recorded", "day_complete": true},
+  {"date": "2026-12-18", "night": "recorded", "day_complete": false}
+ ]
+}

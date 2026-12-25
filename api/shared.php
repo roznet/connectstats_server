@@ -81,6 +81,7 @@ include_once( 'lib/Auth.php' );
 include_once( 'lib/McpPairing.php' );
 include_once( 'lib/McpHistory.php' );
 include_once( 'lib/McpNotices.php' );
+include_once( 'lib/AppEndpoint.php' );
 include_once( 'lib/McpEndpoint.php' );
 include_once( 'lib/GarminOAuth2.php' );
 include_once( 'lib/Apns.php' );
@@ -89,6 +90,8 @@ include_once( 'lib/ActivityMetrics.php' );
 include_once( 'lib/ActivityEfforts.php' );
 include_once( 'lib/HealthSummary.php' );
 include_once( 'lib/Health.php' );
+include_once( 'lib/HealthApp.php' );
+include_once( 'lib/HealthEndpoint.php' );
 include_once( 'lib/Weather.php' );
 include_once( 'lib/UserDeletion.php' );
 
@@ -972,6 +975,7 @@ class GarminProcess {
         // can arrive before the first search
         $this->record_daily_use( $cs_user_id );
         $this->maybe_start_initial_backfill( $cs_user_id, true );
+        $this->maybe_start_health_backfill( $cs_user_id );
 
         return array( 200, array(
             'token_id' => $token_id,
@@ -981,7 +985,7 @@ class GarminProcess {
             'permissions' => $permissions,
             // Unknown permissions: don't warn the user about something we couldn't check
             'activity_export' => $permissions === NULL || in_array( 'ACTIVITY_EXPORT', $permissions ),
-        ) + $this->backfill_for_app( $cs_user_id ) );
+        ) + $this->backfill_for_app( $cs_user_id ) + $this->health_for_app( $cs_user_id ) );
     }
 
     /**
@@ -3236,7 +3240,8 @@ class GarminProcess {
         $json = $this->query_activities_json($query);
         $count = $paging->activities_total_count();
 
-        $rv = array( 'activityList' => $json, 'paging' => $paging->json() ) + $this->backfill_for_app( $paging->cs_user_id ?? 0 );
+        $rv = array( 'activityList' => $json, 'paging' => $paging->json() ) + $this->backfill_for_app( $paging->cs_user_id ?? 0 )
+            + $this->health_for_app( $paging->cs_user_id ?? 0 );
         
         print( json_encode( $rv ) );
 
@@ -3361,7 +3366,8 @@ class GarminProcess {
         $paging->max_activity_id = $max_activity_id;
         $paging->more = $more;
 
-        $rv = array( 'activityList' => $this->activities_rows_json( $rows ), 'paging' => $paging->json() ) + $this->backfill_for_app( $paging->cs_user_id ?? 0 );
+        $rv = array( 'activityList' => $this->activities_rows_json( $rows ), 'paging' => $paging->json() ) + $this->backfill_for_app( $paging->cs_user_id ?? 0 )
+            + $this->health_for_app( $paging->cs_user_id ?? 0 );
         print( json_encode( $rv ) );
         return $rv;
     }
@@ -3426,6 +3432,7 @@ class GarminProcess {
 
     private $backfill = NULL;
     private $health = NULL;
+    private $health_app = NULL;
     private $mcp = NULL;
     private $mcp_history = NULL;
     private $mcp_notices = NULL;
@@ -3436,6 +3443,14 @@ class GarminProcess {
             $this->health = new Health( $this );
         }
         return $this->health;
+    }
+
+    /** Health data as the app gets it, and its switch (lib/HealthApp.php) */
+    function health_app(){
+        if( $this->health_app === NULL ){
+            $this->health_app = new HealthApp( $this );
+        }
+        return $this->health_app;
     }
 
     /** Pairing with the MCP service, its connections, and ending them (lib/McpPairing.php) */
@@ -3509,15 +3524,33 @@ class GarminProcess {
     }
 
     /**
-     *  Queue the initial Garmin backfill of a new user (designs/backfill.md). Never fails the
-     *  request it runs in: the user is waiting for their activity list. log() prints, which
-     *  would end up in the JSON answer, so the output goes to the error log instead.
+     *  Queue the initial Garmin backfill of a new user (designs/backfill.md).
      */
     function maybe_start_initial_backfill( $cs_user_id, $at_login = false ){
+        return $this->start_backfill_quietly( $cs_user_id, function() use ( $cs_user_id, $at_login ){
+            return $this->backfill()->maybe_start_initial( $cs_user_id, $at_login );
+        } );
+    }
+
+    /**
+     *  Ask Garmin for the month of health history it gives, for a user who turned health on and
+     *  granted it: at each login, and when they turn it on. Nothing when it was asked already.
+     */
+    function maybe_start_health_backfill( $cs_user_id ){
+        return $this->start_backfill_quietly( $cs_user_id, function() use ( $cs_user_id ){
+            return $this->backfill()->maybe_start_health( $cs_user_id );
+        } );
+    }
+
+    /**
+     *  Never fails the request it runs in: the user is waiting for their login or activity list.
+     *  log() prints, which would end up in the JSON answer, so the output goes to the error log instead.
+     */
+    private function start_backfill_quietly( $cs_user_id, callable $start ){
         ob_start();
         try {
             $this->ensure_schema();
-            return $this->backfill()->maybe_start_initial( $cs_user_id, $at_login );
+            return $start();
         } catch( \Throwable $e ){
             error_log( sprintf( 'backfill start failed for cs_user_id %d: %s', $cs_user_id, $e->getMessage() ) );
             return 0;
@@ -3538,6 +3571,16 @@ class GarminProcess {
             return array( 'backfill' => Backfill::APP_NEEDS_PERMISSION );
         }
         return array();
+    }
+
+    /**
+     *  Extra field of the login, search and validateuser answers, only there for a user who is offered
+     *  health or has it on: array( 'health' => 'off' ), 'on' or 'needs_permission' (HealthApp::state()).
+     *  Left out when the database fails: the app then keeps what it last knew.
+     */
+    function health_for_app( $cs_user_id ){
+        $state = intval( $cs_user_id ) > 0 ? $this->health_app()->state( $cs_user_id ) : NULL;
+        return $state ? array( 'health' => $state ) : array();
     }
 
     function create_notification_table(){

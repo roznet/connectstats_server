@@ -1,0 +1,16 @@
+{
+ "about": "A nap and steps, but no night",
+ "now": 1797634800,
+ "days": [
+  {"date": "2026-12-17", "sleep_s": 26400, "sleep_utc_offset_s": 3600},
+  {"date": "2026-12-18", "nap_s": 1800, "steps": 4000}
+ ],
+ "dailies": [
+  {"date": "2026-12-17", "start_ts": 1797462000, "duration_s": 86400},
+  {"date": "2026-12-18", "start_ts": 1797548400, "duration_s": 86400}
+ ],
+ "expected": [
+  {"date": "2026-12-17", "night": "recorded", "day_complete": true},
+  {"date": "2026-12-18", "night": "no_data", "day_complete": true}
+ ]
+}

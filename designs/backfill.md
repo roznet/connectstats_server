@@ -17,7 +17,7 @@ Two phases (roznet/connectstats_server#15, parent roznet/connectstats#149):
 
 Code: `api/lib/Backfill.php`, called from `GarminProcess` (`api/shared.php`).
 
-Health data uses the same windows and tasks, by hand for now (see "Health backfill" below).
+Health data uses the same windows and tasks (see "Health backfill" below).
 
 ## Initial backfill
 
@@ -176,6 +176,11 @@ One `kind` per health type (`Backfill::HEALTH_KINDS`, short names for the `VARCH
 `h_bodycomp`, `h_bloodpress`. Each is sent to `url_oauth2_backfill_health` + Garmin's name
 (the push name for every type we store), the data comes back through `api/garmin/health`, and
 is only stored while the user's health flag is on.
+
+It starts by itself, a month back, for a user whose flag is on (`maybe_start_health`): at a login that
+grants both health and historical data, or when they turn health on with both granted. Every later login
+asks again only what failed or was refused. The time between a logout and the next login isn't asked for.
+By hand:
 
 ```bash
 php health.php <cs_user_id> --backfill=30 --execute   # 30 more days of every type

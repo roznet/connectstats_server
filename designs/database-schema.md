@@ -411,7 +411,7 @@ CREATE TABLE health_settings (
     cs_user_id BIGINT(20) UNSIGNED NOT NULL PRIMARY KEY,
     userId VARCHAR(128) NOT NULL,    -- Garmin userId: pushes find the user by it
     enabled TINYINT NOT NULL DEFAULT 0,
-    source VARCHAR(16),              -- 'admin' (health.php) or 'app' (later)
+    source VARCHAR(16),              -- 'admin' (health.php) or 'app' (health_switch.php)
     enabled_ts DATETIME,
     disabled_ts DATETIME,
     disconnected_ts DATETIME,        -- set by the daily cleanup while no garmin_oauth2 row
@@ -441,7 +441,7 @@ CREATE TABLE health_summaries (
 
 ### health_daily
 
-One row per user and day, typed columns, NULL = not measured. Every column is recomputed from `health_summaries`, so `health.php --rebuild` refills it after a definition changes. `ts` changes only when a value does: "days changed since" for the app's sync later.
+One row per user and day, typed columns, NULL = not measured. Every column is recomputed from `health_summaries`, so `health.php --rebuild` refills it after a definition changes. `ts` changes only when a value does: "days changed since" for the app's sync (`HealthApp::days()`).
 
 Columns by type (`HealthSummary::TYPE_COLUMNS`): `dailies` day_duration_s, steps, distance_m, active_kcal, bmr_kcal, floors, moderate_s, vigorous_s, min_hr, max_hr, resting_hr, avg_stress, max_stress, stress_qualifier, bb_charged, bb_drained; `sleeps` sleep_start_ts, sleep_end_ts, sleep_offset_s, sleep_s, deep_s, light_s, rem_s, awake_s, nap_s, sleep_score, sleep_qualifier, sleep_validation, sleep_respiration, sleep_spo2, sleep_spo2_min; `hrv` hrv_avg, hrv_5min_high; `stressDetails` bb_high, bb_low; `sleeps` and `stressDetails` together (`DERIVED_COLUMNS`, v17) bb_wake, Body Battery at the end of the sleep; `userMetrics` vo2max, vo2max_cycling, fitness_age; `skinTemp` skin_temp_dev_c; `breathingVariations` breathing_variation; `bodyComps` weight_g, body_fat_pct, muscle_mass_g; `bloodPressures` bp_systolic, bp_diastolic, bp_pulse.
 

@@ -48,7 +48,8 @@
  * Phase 1 is the automatic initial backfill of a new user ('initial', backfill_initial_days).
  *
  * Health data (designs/health-mcp.md, "Backfill"): one kind per health type (HEALTH_KINDS),
- * started by hand with connectstats/health.php. Each run adds older windows before the oldest
+ * started when the user turns health on or by the login that grants it (maybe_start_health), or by
+ * hand with connectstats/health.php. Each run adds older windows before the oldest
  * one already requested, back to Garmin's limit of a month (HEALTH_MAX_DAYS). Two differences
  * with activities: a health backfill doesn't silence activity notifications
  * (backfill_end_for_users), and its 412 only removes the historical data permission when
@@ -385,6 +386,29 @@ class Backfill {
             $rv[$kind] = count($ranges) ? [end($ranges)[0], $ranges[0][1], $n] : [$limit, $limit, 0];
         }
         return $rv;
+    }
+
+    /**
+     * The health history of a user whose flag is on, once Garmin may send it: the month Garmin
+     * gives, for the types not asked yet. Called when they turn health on and at each login, which
+     * is what grants the permissions: a login that can't grant it leaves nothing behind, and the
+     * next one asks. Permissions that couldn't be read: asked, Garmin's answer will tell (412).
+     * @return int number of windows queued
+     * @throws RuntimeException if the queue can't be reached
+     */
+    function maybe_start_health($cs_user_id) {
+        $health = $this->process->health();
+        $settings = $health->settings($cs_user_id);
+        if (!$settings || !intval($settings['enabled'])) {
+            return 0;
+        }
+        $userId = $settings['userId'];
+        if (!$this->process->oauth2->has_credentials($userId)
+            || $this->process->oauth2->has_permission($userId, $health->permission_name()) === false
+            || $this->process->oauth2->has_permission($userId, self::PERMISSION) === false) {
+            return 0;
+        }
+        return array_sum(array_column($this->start_health($cs_user_id, $userId, self::HEALTH_MAX_DAYS), 2));
     }
 
     /**

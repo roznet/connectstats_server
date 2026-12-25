@@ -18,6 +18,8 @@ if( isset( $_GET['token_id'] ) ){
     if( $rv ){
         // Whether the app can offer Connect Claude (designs/api-endpoints.md)
         $rv += $process->mcp_for_app( $token_id );
+        // Garmin health: off, on, or on without Garmin's permission. Absent: not offered
+        $rv += $process->health_for_app( $rv['cs_user_id'] ?? 0 );
     }
 
     print( json_encode( $rv ) );

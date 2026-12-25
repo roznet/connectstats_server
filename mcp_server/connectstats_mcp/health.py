@@ -6,6 +6,9 @@
   `no_data`. What the watch has sent is read from the `dailies` records: each covers its day
   from midnight, for as long as the watch had data at its last sync.
 
+The app's API has the same definitions of `night` and `day_complete` (api/lib/HealthApp.php) and the
+app the same averages: all run setup/health_cases/*.json.
+
 Every query is scoped by `cs_user_id`, on a key that starts with it.
 """
 
@@ -103,8 +106,10 @@ class HealthStore:
             f"SELECT {', '.join(COLUMNS)} FROM health_daily WHERE cs_user_id = %s AND calendar_date >= %s AND calendar_date <= %s",
             [cs_user_id, before.isoformat(), end.isoformat()])}
         covered = self._covered(cs_user_id, start, end)
-        # A sleep can arrive before its day's `dailies`
-        seen = max([d for d, r in rows.items() if r["sleep_s"] is not None] + ([latest["date"]] if latest else []), default=first)
+        # A sleep can arrive before its day's `dailies`. The last one of all, not only of the days asked for
+        slept = self.db.query("SELECT calendar_date FROM health_daily WHERE cs_user_id = %s AND sleep_s IS NOT NULL "
+                              "ORDER BY calendar_date DESC LIMIT 1", [cs_user_id])
+        seen = max([_date(r["calendar_date"]) for r in slept] + ([latest["date"]] if latest else []), default=first)
 
         days = []
         d = start
