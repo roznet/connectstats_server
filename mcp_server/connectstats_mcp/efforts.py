@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .data import COMPUTED, MEASURED, SAME_START_S, Activity, ActivityStore, clean_text, format_pace
+from .data import COMPUTED, MEASURED, Activity, ActivityStore, by_activity, clean_text, format_pace
 from .detail import scaled
 
 
@@ -53,27 +53,13 @@ def decoded(raw: str | None) -> list[list[Any]] | None:
 
 
 def curves(activities: Iterable[Activity], rows: list[dict[str, Any]]) -> tuple[list[Curve], int]:
-    """(the curve of each activity, how many activities have a file but no curve). A leg of a multisport file has the
-    session that starts with it. A session is used once, also when two activities point to its file."""
-    by_file: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_file.setdefault(int(row["file_id"]), []).append(row)
-    used: set[tuple[int, int]] = set()
+    """(the curve of each activity, how many activities have a file but no curve)."""
     found, missing = [], 0
-    for a in activities:
-        if a.file_id is None:
-            continue
-        sessions = by_file.get(a.file_id, [])
-        own = sessions[0] if len(sessions) == 1 else next(
-            (r for r in sessions if r["start_time"] is not None and abs(int(r["start_time"]) - a.start_ts) <= SAME_START_S), None)
+    for a, own in by_activity(activities, rows):
         points = decoded(own["points"]) if own else None
         if own is None or points is None:
             missing += 1
             continue
-        session = (a.file_id, int(own["session_index"]))
-        if session in used:
-            continue
-        used.add(session)
         found.append(Curve(a, points, decoded(own["joined"]) or [], str(own["hr_source"]) if own.get("hr_source") else None))
     return found, missing
 

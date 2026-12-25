@@ -29,6 +29,7 @@ from .health import DEFAULT_DAYS, MAX_DAYS, HealthStore
 from .limits import Busy, Parallel, RateLimiter
 from .stats import matches_sport, training_summary
 from .streams import INTERVAL_SOURCES, INTERVALS_NOTE, MAX_INTERVALS, Track, interval_view, streams_view
+from .tracks import CantRead, Place, known_section, point_passes, section_passes
 
 log = logging.getLogger("connectstats_mcp.audit")
 
@@ -49,6 +50,8 @@ Read only. Every answer is the signed-in user's data only.
   distances: use that one for the numbers of an interval, never the mean of the points of a stream.
 - `get_best_efforts` gives the best power, heart rate, pace or climb rate, of a period or one activity: never look for
   them in streams. Two periods are two calls. Compare how many activities had the metric too.
+- `find_section_efforts` gives every time the user passed a point, or rode or ran a section, over their whole history: for "every time
+  I climbed this road". Never look for it in the streams of one activity after the other. Say it when the pass has no power data.
 - `moving_time_s` leaves out standing still, by a rule per sport of ConnectStats. When missing it wasn't computed
   for that activity: don't take the duration for it.
 - `get_activity` leaves out Garmin's raw summary and where the activity took place: ask for them
@@ -113,12 +116,12 @@ FAILED = "ConnectStats can't read its data right now. This says nothing about wh
 # Added to every answer about activities until the FIT files recorded before the first connection are converted
 # (api/lib/McpHistory.php). No state yet: the server starts it a few seconds after the connection.
 PREPARING = ("ConnectStats is still preparing this account's older FIT files, newest first. Until then FIT details "
-             "(has_fit_session, fit_session, hr_zones and their counts, best efforts) are missing for some activities: don't read "
-             "that as not recorded, nor a best effort as the best there is. Garmin summaries and training totals are complete. Tell the user, and try again later.")
+             "(has_fit_session, fit_session, hr_zones and their counts, best efforts, passes over a section) are missing for some activities: don't read "
+             "that as not recorded, nor a best effort as the best there is, nor passes as all of them. Garmin summaries and training totals are complete. Tell the user, and try again later.")
 HISTORY = {"done": None,
            "failed": "ConnectStats couldn't prepare all of this account's older FIT files yet, and will try again within a day. "
-                     "FIT details (has_fit_session, fit_session, hr_zones and their counts, best efforts) may be missing for some activities: "
-                     "don't read that as not recorded, nor a best effort as the best there is. Garmin summaries and training totals are complete."}
+                     "FIT details (has_fit_session, fit_session, hr_zones and their counts, best efforts, passes over a section) may be missing for some activities: "
+                     "don't read that as not recorded, nor a best effort as the best there is, nor passes as all of them. Garmin summaries and training totals are complete."}
 CALLS, CONNECTION_CALLS = (120, 60), (60, 60)  # per user, and per connection: calls, seconds
 AT_ONCE = (3, 10, 20)  # per user: calls running (of the 8 database connections), waiting, and for how long
 MAX_ANSWER = 500_000  # bytes. More doesn't fit in a conversation anyway
@@ -131,6 +134,28 @@ class Interval(BaseModel):
     end_s: float | None = Field(None, ge=0)
     start_km: float | None = Field(None, ge=0)
     end_km: float | None = Field(None, ge=0)
+
+
+class Point(BaseModel):
+    """A place, in degrees."""
+
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class Stretch(Interval):
+    """Part of one activity, by time or by distance."""
+
+    activity_id: int
+
+
+def by_time_or_distance(wanted: Interval, name: str) -> tuple[str, float, float]:
+    """(t or distance, start, end) of a complete interval, in seconds or metres."""
+    by_time, by_distance = (wanted.start_s, wanted.end_s), (wanted.start_km, wanted.end_km)
+    start, end = by_time if by_distance == (None, None) else by_distance if by_time == (None, None) else (None, None)
+    if start is None or end is None or start >= end:
+        raise ToolError(f"{name} needs start_s and end_s, or start_km and end_km, the start before the end")
+    return ("t", start, end) if wanted.start_s is not None else ("distance", start * 1000, end * 1000)
 
 
 class ToolAccess:
@@ -218,7 +243,7 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
                  fit_reader: Reader | None = None, **server_kwargs: Any) -> MCPServer:
     """`current_user`: one fixed user with every scope (stdio). By default, whoever the token says."""
     health, fit_reader = health or HealthStore(store.db), fit_reader or NoReader()
-    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.6.0", **server_kwargs)
+    mcp = MCPServer("ConnectStats", instructions=INSTRUCTIONS, version="0.7.0", **server_kwargs)
     access = ToolAccess(mcp, caller_from_token if current_user is None
                         else lambda: Caller(current_user(), frozenset(SCOPES)), health.enabled)
 
@@ -349,10 +374,7 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
         the two halves, power, cadence, climb. Each interval is by time (start_s, end_s: seconds from the start of the
         activity, pauses included, as start_offset_s of a lap) or by distance (start_km, end_km)."""
         for i, wanted in enumerate(intervals, 1):
-            by_time, by_distance = (wanted.start_s, wanted.end_s), (wanted.start_km, wanted.end_km)
-            given = by_time if by_distance == (None, None) else by_distance if by_time == (None, None) else (None, None)
-            if None in given or given[0] >= given[1]:
-                raise ToolError(f"Interval {i} needs start_s and end_s, or start_km and end_km, the start before the end")
+            by_time_or_distance(wanted, f"Interval {i}")
         track, out = track_of(user, activity_id)
         if track is None:
             return {**out, "intervals": None}
@@ -408,6 +430,50 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
         acts = [a for a in store.activities_between(user, start, end) if matches_sport(a.activity_type, sport) and not a.is_multisport_parent]
         return {"metric": metric, "sport_filter": sport, "start": start.isoformat() if start else None,
                 "end": end.isoformat() if end else None} | efforts_view(store, user, metric, acts, hr_source)
+
+    @access.tool(ACTIVITIES)
+    def find_section_efforts(
+        user: int,
+        point: Annotated[Point | None, Field(description="Every pass over this place. With to_point: from here to there")] = None,
+        to_point: Annotated[Point | None, Field(description="The end of the section. Only passes in this order")] = None,
+        stretch: Annotated[Stretch | None, Field(
+            description="Instead of points: a part of an activity, such as one climb of it, by start_s and end_s (from the start of the activity, "
+                        "pauses included, as in laps, splits and best efforts) or by start_km and end_km")] = None,
+        sport: Annotated[str | None, Field(description="Garmin activity type, matched as a substring, e.g. CYCLING")] = None,
+        start_date: Annotated[str | None, Field(description="First local date, YYYY-MM-DD (inclusive). Default: everything")] = None,
+        end_date: Annotated[str | None, Field(description="Last local date, YYYY-MM-DD (inclusive)")] = None,
+        within_m: Annotated[float, Field(ge=10, le=100, description="How close counts as passing")] = 30,
+        limit: Annotated[int, Field(ge=1, le=200)] = 50,
+    ) -> dict[str, Any]:
+        """Every time the user passed a point, or rode, ran or walked a section, over their whole history: "every time I climbed
+        this road, how did I do?". Give a point, two points in order, or a stretch of an activity. Sections are ranked by elapsed
+        time, each with moving time, distance, heart rate and power, and where it is in its activity for get_interval_stats."""
+        if (point is None) == (stretch is None) or (to_point and not point):
+            raise ToolError("Give a point, or point and to_point, or a stretch of an activity")
+        start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
+        if start and end and start > end:
+            raise ToolError("start_date is after end_date")
+        known = None
+        if stretch is not None:
+            interval = by_time_or_distance(stretch, "stretch")
+            try:
+                a = store.activity(user, stretch.activity_id)
+                if a.is_multisport_parent:
+                    legs = ", ".join(str(leg.activity_id) for leg in store.children(user, a.activity_id))
+                    raise ToolError(f"A multisport activity has no track of its own: give one of its legs ({legs})")
+                known = known_section(store, user, a, *interval)
+            except (NotFound, CantRead) as e:
+                raise ToolError(str(e))
+        acts = [a for a in store.activities_between(user, start, end) if matches_sport(a.activity_type, sport) and not a.is_multisport_parent]
+        # Not the points: an answer doesn't say where the user goes
+        out = {"sport_filter": sport, "start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "within_m": within_m}
+        if known:
+            return out | section_passes(store, user, acts, known.start, known.end, within_m, limit, known)
+        assert point is not None
+        here = Place(point.lat, point.lon)
+        if to_point:
+            return out | section_passes(store, user, acts, here, Place(to_point.lat, to_point.lon), within_m, limit)
+        return out | point_passes(store, user, acts, here, within_m, limit)
 
     @access.tool(ACTIVITIES)
     def get_training_summary(

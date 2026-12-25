@@ -1,6 +1,6 @@
 # Best Efforts and Sections
 
-> Best power, heart rate, pace and climb rate per activity and over a date range, for the MCP server: **built** (issue #82, schema v19). Then a light track per activity, to find every pass over a point or a section: **plan**. The tools' common rules are in [mcp-tools](mcp-tools.md), ingestion in [health-mcp](health-mcp.md).
+> Best power, heart rate, pace and climb rate per activity and over a date range, for the MCP server (issue #82, schema v19), and a light track per activity, to find every pass over a point or a section (issue #86, schema v20). Both **built**. The tools' common rules are in [mcp-tools](mcp-tools.md), ingestion in [health-mcp](health-mcp.md).
 
 ## Intent
 
@@ -109,29 +109,39 @@ One row per session of a file (multisport: one per leg) and metric: a curve is o
 - **No stored monthly or all-time bests**: calculated from the rows when asked, so a deleted or corrected activity needs no rebuild.
 - It replaces the reserved `activity_metrics.best_efforts`, which stays NULL. That table is filled for every user, and has one version for all its columns.
 
-### `activity_tracks` (with the section tool)
+### `activity_tracks`
 
-One row per session: `file_id`, `session_index` (primary key), `cs_user_id`, `start_time` (indexed), version, the box around the track (`min_lat`, `max_lat`, `min_lon`, `max_lon`), and `points`: compressed binary, about one every 25 m, with time, position, distance, and running totals of heart rate and power.
+One row per session (schema v20). `api/lib/ActivityTracks.php` has the columns.
+
+| Column | |
+|---|---|
+| `file_id`, `session_index` | primary key |
+| `cs_user_id`, `start_time` | whose, and when. Index `user_start` |
+| `tracks_version` | version of the calculation |
+| `min_lat`, `max_lat`, `min_lon`, `max_lon` | the box around the track, to skip it without reading it. NULL without a position |
+| `points` | the compressed track. Empty: no position was recorded. NULL: nothing is known, as for `activity_efforts` |
+
+Both tables are written by `GarminProcess::save_from_records()`, with the same rules: same users, NULL rows, versions, and an intact copy never replaced by a damaged one.
 
 It puts GPS tracks in the database, hence MCP users only.
 
 ### Size
 
-Estimated from sample files, before the database's overhead:
+From sample files, before the database's overhead:
 
 | | Per activity | 3,000 activities | If it were every user, per year (~580,000 activities) |
 |---|---|---|---|
 | Efforts | ~0.6 KB | ~2 MB | ~0.35 GB |
-| Track | 1 to 2.5 KB | 3 to 7 MB | ~1 GB |
+| Track | ~0.2 KB per km: 2 KB for a 10 km run, 8 KB for a 40 km ride | 6 to 25 MB | 1 to 4 GB |
 
 Everything can be rebuilt from the FIT files.
 
 ## Filling and deleting
 
-- **New files**: at import, for users with a row in `mcp_history`, so who connected a client once. Not only while a connection is live: the history of a user who comes back doesn't run again, and would have a gap. Saved last, by `GarminProcess::save_activity_efforts()`, which never throws: a failure loses the best efforts of one file, not its import.
+- **New files**: at import, for users with a row in `mcp_history`, so who connected a client once. Not only while a connection is live: the history of a user who comes back doesn't run again, and would have a gap. Saved last, by `GarminProcess::save_activity_efforts()` and `save_activity_tracks()`, which never throw: a failure loses the best efforts or the track of one file, not its import.
 - **History**: the job of a first connection (`lib/McpHistory.php`), newest files first. Each task logs its files and seconds, the last one the time since the start. `history_notice` covers the time until it ends.
 - **Again, by hand**: users whose history is already `done` need it once more after a new version: `mcp_history_again.php --user=N | --all`, dry run without `--execute`. It leaves a `running` history alone, whose newest files can then miss the new version: run it again for that user.
-- **With the user's other data**: `cleanup_inactive_users.php` (by the index) and `delete_user.php` delete the rows. The MCP's MySQL user has SELECT on them (`create_db_user.sh`), so that script runs before the new MCP service starts.
+- **With the user's other data**: `cleanup_inactive_users.php` (by the index) and `delete_user.php` delete the rows. The MCP's MySQL user has SELECT on them (`create_db_user.sh`), so that script runs before the new MCP service starts. It refuses to run before the newest table is there.
 - **After a disconnect**: rows are deleted 30 days later (decided 2026-12-25, **not built**). Connecting again before that is quick, and after it the history job fills them again in minutes: 608 s for 2,697 files on production, 4.4 per second.
 
 ## Speed
@@ -147,6 +157,8 @@ Measured on a Mac, so slower on the server:
 
 The last two are without the database's read, not measured yet. All four metrics of a 12-hour file with pauses, in the cloud: 0.38 s and 19 MB of memory; a 1-hour ride: 9 ms.
 
+Tracks, in the cloud: 0.16 s for a 12-hour file. A search over 3,000 tracks of 6.5 KB with the database's read, on one CPU: 0.1 s when none is near, **5 to 13 s when all of them pass the place**, such as home. About 2 to 4 ms per track near it, mostly decoding.
+
 ## Tools
 
 ### `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` (built)
@@ -161,21 +173,51 @@ The last two are without the database's read, not measured yet. All four metrics
 - Two periods are two calls.
 - A higher heart rate curve isn't better fitness, only a harder effort. The tool's description says so.
 
-### Sections
+### `find_section_efforts(point, to_point, stretch, sport, start_date, end_date, within_m=30, limit=50)` (built)
 
-Replaces the index of map cells planned before: searching one user's tracks, most of them skipped by their box, needs no index, and reading the FIT file of every candidate would be hundreds of files on a daily route.
+`mcp_server/connectstats_mcp/tracks.py`. Scope `activities:read`. One tool for the three questions, below. Positions given in a question aren't logged, and the answer doesn't repeat them.
 
-- **A point**: every activity that passed it, with time and direction.
-- **Two points**: every pass in that order, with time, distance, heart rate and power. A pass of another length is flagged: it probably took another way.
-- **Or a stretch of a known activity** (activity, start and end), easier than coordinates.
-- Open: how close counts as passing, several passes in one activity, one tool or two.
+- **`point`**: every pass over a place, newest first, with time and direction.
+- **`point` and `to_point`**: every pass from one to the other, in that order only. The way back is another question.
+- **`stretch`** of a known activity, by seconds or by km, 100 m at least: easier than coordinates.
+- Sections are ranked by elapsed time. Each has its start and end for `get_interval_stats`, direction, distance, elapsed, moving and paused time, speed, heart rate with its source, and power.
+- `has_power: false` on a bike could be an e-bike ride filed as cycling: the answer says not to present it as fitness.
+- Activities in the range, with a track, without a position, and not calculated: passes are never presented as all of them when files are missing.
+
+## Sections
+
+It replaces the index of map cells planned before: one user's tracks, most of them skipped by their box, need no index, and reading the FIT file of every candidate would be hundreds of files on a daily route.
+
+### The track
+
+`api/lib/ActivityTracks.php`, pure functions like `ActivityEfforts`. A point about every 25 m, and more where the line needs them: **every record left out is within 5 m north and east of the line at its own time**. So corners stay, and so does the moment when someone stops, which a point every 25 m alone would lose. One look at each record, however long the stop.
+
+- **No line over a hole**: more than 50 m after more than 30 s without a position (tunnel, train in a pause), or faster than 100 m/s (a jump). A place in the middle wasn't seen passed. The totals go on, so a section over a tunnel still counts.
+- Distance is the device's, or along the line without one. Heart rate and power weigh 30 s at most per record, as in the streams. Power over 2,500 W is ignored, 0 W everywhere is no meter.
+- Longitudes go on past 180 when the track crosses that meridian.
+
+`points` is zlib over: format and flags, the first point, then column by column the differences with the point before (`encoded()` has the order). Python reads it in `Trail`. A new layout needs a new `FORMAT` read next to the old one: the service and the history don't change at the same instant.
+
+### What is a pass
+
+- **Within 30 m of the line between two points**, not of a recorded point: a bike at 50 km/h has one every 14 m or more.
+- **A new pass only after going 1.5 times that distance away.** With the same distance for both, a GPS that wavers around the edge makes several passes of one.
+- Its moment is the nearest one. **Waiting at the start or at the end isn't part of a section**: it goes from the last time near the start to the first time near the end (as near as the nearest, give or take 5 m).
+- **Of several starts before an end, the last one.** When the length is known (a stretch), a pair that fits it goes first: a section can cross its own start.
+- Both places within 1.5 times the distance of each other are a **loop**: from leaving the place to coming back.
+- **Another way**: a length more than 10% from the reference is shown, flagged `other_way`, last and without a rank. The reference is the length of the stretch. For two points it is **the length that most passes share** within 10%, of equals the shortest. Not the median, which can fall between two ways that nobody took, and not the shortest, which one shortcut would change.
+- 30 m is wide enough for a parallel path or the other side of a road: the length is what tells them apart, so a parallel road of the same length counts as the same.
+
+### How it is proved
+
+`setup/tracks_cases/*.json`: 11 invented activities with the questions and expected passes: hill repeats, laps, a detour, a parallel road, waits, a pause and a red light, a tunnel, multisport, the 180° meridian, irregular recording, no position. `setup/tracks_reference.py` finds them the slow way, along every record half a metre at a time, and shares nothing with the real code; `--write` makes the files again, with the stored track. `setup/test_activity_tracks.php` checks the tracks, `mcp_server/tests/test_tracks.py` asks the questions.
 
 ## Order
 
 1. [x] `activity_efforts`, the calculation with its shared test files, import and history job, `get_best_efforts`
 2. [x] Measure the history job, then set the delay after a disconnect: 30 days
    - [ ] Delete the rows 30 days after a disconnect
-3. [ ] `activity_tracks` and the section tool
+3. [x] `activity_tracks` and the section tool (issue #86)
 4. [ ] The app: roznet/connectstats#186
 5. [ ] Later: threshold heart rate and critical power from the curves, by the rules of the app's `training-zones.md`
 
@@ -189,4 +231,6 @@ In the test suites:
 To check on real data, after the deploy:
 - Best times of a few runs close to Strava's.
 - No best 1 km on foot under 2:50 (from version 2).
+- A frequent climb: no pass missed, none false, with 30 m and 10%. Elapsed times against Strava's segments.
+- The time of a search over a whole history, and the size of `activity_tracks`.
 - The 2,500 W limit and the share of standing still, looked at on real rides.

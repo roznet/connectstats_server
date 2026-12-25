@@ -36,7 +36,8 @@
  *                              extract the first session into the table fitsession
  *                            - if gps coordinate exist fetch weather information
  *                            - save one row per session in activity_metrics (lib/ActivityMetrics.php)
- *                            - for users who connected an AI client, their best efforts (lib/ActivityEfforts.php)
+ *                            - for users who connected an AI client, their best efforts (lib/ActivityEfforts.php) and a light
+ *                              track (lib/ActivityTracks.php)
  */
 
 
@@ -79,8 +80,9 @@ if( isset( $argv[1] ) ){
                         if( $saved === false ){
                             $process->log( 'ERROR', 'activity_metrics not saved for id %d', $file_id );
                         }
-                        // Last, and it logs its own failures: nothing above may depend on it
+                        // Last, and they log their own failures: nothing above may depend on it
                         $process->save_activity_efforts( $file_id, $doc, NULL, $missing > 0 );
+                        $process->save_activity_tracks( $file_id, $doc, NULL, $missing > 0 );
                     }else{
                         // Nothing saved, in either table: saving no session would delete the rows
                         // an intact copy of the file gave before

@@ -6,7 +6,7 @@ decisions: [designs/health-mcp.md](../designs/health-mcp.md); sign-in and securi
 `docker-compose.mcp-public.yml` is used ([docker/README.md](../docker/README.md), "The public MCP service").
 
 Python, [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x (`MCPServer`),
-PyMySQL. The tools read `activities`, `fitsession`, `activity_metrics`, `activity_efforts` and the health tables through a MySQL user that can
+PyMySQL. The tools read `activities`, `fitsession`, `activity_metrics`, `activity_efforts`, `activity_tracks` and the health tables through a MySQL user that can
 read nothing else, and of these only the columns it needs, and never call Garmin. The sign-in has its own MySQL user, which can't read an activity.
 Laps, splits, strength sets and streams come from the FIT file itself, through `fit-reader` (`docker/fit-reader/`): this service never gets the storage's keys.
 
@@ -20,6 +20,7 @@ Laps, splits, strength sets and streams come from the FIT file itself, through `
 | `get_streams(activity_id, metrics, resolution_s, start_s, end_s)` | HR, speed, power, cadence, altitude, distance... over time, 1000 points at most | the FIT file |
 | `get_interval_stats(activity_id, intervals)` | Averages between two times or distances: speed or pace, HR and its drift, power, climb | computed from the FIT file's records |
 | `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` | Best power, HR or climb rate per duration, best time per distance on foot, over a period or in one activity | `activity_efforts`, computed at import |
+| `find_section_efforts(point, to_point, stretch, sport, start_date, end_date, within_m, limit)` | Every pass over a point, or over a section given by two points or a part of an activity, ranked by elapsed time | `activity_tracks`, computed at import |
 | `get_training_summary(period, start_date, end_date, sport, by_type)` | Totals per week / month / year, by type | computed from Garmin summaries |
 | `get_daily_health(start_date, end_date)` | One row per date: sleep, HRV, resting HR, Body Battery..., 7 and 28-day averages. Needs `health:read` and the user's health flag | `health_daily`, `health_summaries` |
 
@@ -151,7 +152,7 @@ in `CS_MCP_TOKENS`, empty `CS_MCP_AUTH_DB_PASSWORD`, and add the server with
 
 `create_db_user.sh` must run after the server has created its tables (the first request or
 `test.py full` does it), and again on a new database. It grants SELECT on the columns the tools
-read in `activities`, `fitsession`, `activity_metrics`, `activity_efforts` and the health tables only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
+read in `activities`, `fitsession`, `activity_metrics`, `activity_efforts`, `activity_tracks` and the health tables only; with `CS_MCP_AUTH_DB_PASSWORD` it also creates the sign-in's
 user, on the four `mcp_*` tables and two columns of `users_usage`, and with `CS_FIT_READER_DB_PASSWORD` the FIT reader's, on a few columns of `fitfiles` and `assets`. When a new version reads one more table or column, run it again
 **before** building the new image: without the grant, the tools that read the table fail. The user can connect from any host (`'%'`), which relies on `db` being
 reachable only from the compose network: never publish its port on a server.
@@ -235,6 +236,7 @@ For users who connected a client, after a deploy that calculates something new f
 | `connectstats_mcp/fit_reader.py` | Asks `fit-reader` for them |
 | `connectstats_mcp/exercise_names.json` | Exercise names of the FIT profile (`make_exercise_names.py`) |
 | `connectstats_mcp/health.py` | Daily health: a row per date, averages, what a gap means |
+| `connectstats_mcp/tracks.py` | Every pass over a point or a section, from the stored tracks |
 | `connectstats_mcp/stats.py` | Training totals per period |
 | `connectstats_mcp/oauth.py` | OAuth routes, the clients allowed, bearer check, the guard around every request |
 | `connectstats_mcp/oauth_store.py` | Sign-ins, connections and tokens: every rule and lifetime |

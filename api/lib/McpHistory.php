@@ -27,8 +27,8 @@
 /**
  * The FIT history of a user who connected Claude (designs/health-mcp.md, "Stats over time").
  *
- * The MCP tools read `fitsession` in fitjson's format, `activity_metrics` and `activity_efforts`. New files are written
- * so at import; the user's past ones are converted once, after their first connection. Until it's
+ * The MCP tools read `fitsession` in fitjson's format, `activity_metrics`, `activity_efforts` and `activity_tracks`. New files
+ * are written so at import; the user's past ones are converted once, after their first connection. Until it's
  * done the tools say that the history is being prepared (`history_state`, read by the MCP service),
  * so partial data isn't taken for everything there is.
  *
@@ -86,7 +86,7 @@ class McpHistory {
 
     /**
      * All of it again, for a user whose history has ended: files that are up to date are skipped. After a new
-     * version of what is calculated (ActivityMetrics, ActivityEfforts), by mcp_history_again.php.
+     * version of what is calculated (ActivityMetrics, ActivityEfforts, ActivityTracks), by mcp_history_again.php.
      * @return bool|null NULL if there is nothing to start: no history, or it's still running
      */
     function again($cs_user_id) {

@@ -113,12 +113,13 @@ $one = function( $s ) use ( $sql ){ return array_values( $sql->query_first_row( 
 function cleanup(){
     global $x;
     $ids = A . ',' . B;
-    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'notifications', 'notifications_devices', 'activities', 'fitfiles', 'fitsession', 'activity_metrics', 'activity_efforts', 'users' ] as $table ){
+    foreach( [ 'mcp_connections', 'mcp_pairings', 'mcp_history', 'notifications', 'notifications_devices', 'activities', 'fitfiles', 'fitsession', 'activity_metrics', 'activity_efforts', 'activity_tracks', 'users' ] as $table ){
         $x( "DELETE FROM `$table` WHERE cs_user_id IN ($ids)" );
     }
     $x( 'DELETE FROM fitsession WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM activity_metrics WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM activity_efforts WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
+    $x( 'DELETE FROM activity_tracks WHERE file_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM assets WHERE asset_id BETWEEN ' . FILE0 . ' AND ' . ( FILE0 + 99 ) );
     $x( 'DELETE FROM mcp_logins WHERE login_id >= 980000000 AND login_id < 990000000' );
 }
@@ -255,8 +256,14 @@ $efforts = function( $n ) use ( $sql ){ return array_column( $sql->query_as_arra
 $full = $efforts( 4 );
 check( array_keys( $full ) == [ 'climb_rate', 'hr', 'pace', 'power' ] && $full['power'] === '[]' && json_decode( $full['hr'] )[0][0] == 60 && $efforts( 1 ) == $full && $efforts( 2 ) == [],
        'with the best efforts of each file', $full );
+// Tracks (api/lib/ActivityTracks.php): the same rules. Without its file, a row says when its session began
+$track = function( $n ) use ( $sql ){ return $sql->query_as_array( 'SELECT session_index, start_time, min_lat, max_lat, min_lon, max_lon, HEX(points) AS points FROM activity_tracks WHERE file_id = ' . ( FILE0 + $n ) . ' ORDER BY session_index' ); };
+$line = $track( 4 );
+check( count( $line ) == 1 && $line[0]['start_time'] == 1646136217 && $line[0]['min_lat'] <= 57.44959 && $line[0]['max_lat'] >= 57.44959 && strlen( $line[0]['points'] ) > 1000 && $track( 1 ) == $line && $track( 2 ) == [],
+       'and its track', $line );
 // Users from before the best efforts: done, and nothing starts it again but a person
 $x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
+$x( 'DELETE FROM activity_tracks WHERE cs_user_id = ' . A );
 $again = function( ...$args ){ exec( PHP_BINARY . ' ../connectstats/mcp_history_again.php ' . implode( ' ', $args ), $out, $rc ); return [ $rc, implode( "\n", $out ) ]; };
 $cwd = getcwd();
 chdir( __DIR__ . '/../api/connectstats' );
@@ -267,7 +274,7 @@ chdir( $cwd );
 check( $history->again( B ) === NULL && $history->again( A ) === true && $p->taken() == [ $next ] && $row()['history_state'] == 'running' && $row()['next_file_id'] === NULL
        && $row()['finished_at'] === NULL && $history->again( A ) === NULL, 'again: from the newest file, and not twice at once', $row() );
 $parsed = $p->parsed;
-check( $history->run( A ) && $row()['history_state'] == 'done' && $efforts( 1 ) == $full && $efforts( 3 ) == $full && $p->parsed > $parsed, 'it fills what was missing' );
+check( $history->run( A ) && $row()['history_state'] == 'done' && $efforts( 1 ) == $full && $efforts( 3 ) == $full && $track( 1 ) == $line && $track( 3 ) == $line && $p->parsed > $parsed, 'it fills what was missing' );
 $history->again( A );
 $p->taken();
 $parsed = $p->parsed;
@@ -277,6 +284,28 @@ check( ! $p->fit_file_is_current( FILE0 + 3, true, true ) && $p->fit_file_is_cur
 
 $doc = $p->fit_import_document( $fit );
 $summary = $p->fit_activity_summary( $fit );
+$p->save_activity_efforts( FILE0 + 3, $doc );
+check( $p->fit_file_is_current( FILE0 + 3, true, true ), 'and is again once saved' );
+// A user who had best efforts before there were tracks
+$x( 'DELETE FROM activity_tracks WHERE file_id = ' . ( FILE0 + 3 ) );
+check( ! $p->fit_file_is_current( FILE0 + 3, true, true ) && $p->fit_file_is_current( FILE0 + 3, true ), 'nor is one without a track' );
+check( $p->save_activity_tracks( FILE0 + 3, $summary ) === 1 && $track( 3 )[0]['points'] === NULL && $track( 3 )[0]['min_lat'] === NULL && $p->fit_file_is_current( FILE0 + 3, true, true ),
+       'without records: NULL, not empty, and not tried again', $track( 3 ) );
+check( $p->save_activity_tracks( FILE0 + 3, $doc ) === 1 && $track( 3 ) == $line, 'until a good copy comes' );
+$x( 'UPDATE activity_tracks SET tracks_version = 0 WHERE file_id = ' . ( FILE0 + 3 ) );
+check( $p->save_activity_tracks( FILE0 + 3, $summary ) === 0 && $p->save_activity_tracks( FILE0 + 3, $doc, NULL, true ) === 0 && $track( 3 ) == $line && ! $p->fit_file_is_current( FILE0 + 3, true, true ),
+       'without records, or damaged: the track of a good copy stays, also of an older version, still to be calculated again' );
+$inside = $doc;
+unset( $inside['records']['columns']['position_lat'], $inside['records']['columns']['position_long'] );
+check( $p->save_activity_tracks( FILE0 + 3, $inside ) === 1 && $track( 3 )[0]['points'] === '' && $p->fit_file_is_current( FILE0 + 3, true, true ), 'without a position: empty, and known', $track( 3 ) );
+$twice = $doc;
+$twice['messages']['session'][] = [ 'start_time' => 1 ] + $doc['messages']['session'][0];
+check( $p->save_activity_tracks( FILE0 + 3, $twice ) === 2 && $p->save_activity_tracks( FILE0 + 3, $doc ) === 1 && $track( 3 ) == $line, 'a session that the file has no more goes, with its track' );
+check( $p->save_activity_tracks( FILE0 + 3, [ 'messages' => [ 'session' => [ 'broken' ] ], 'records' => [] ] ) === 0 && $track( 3 ) == $line, 'a broken document changes no track' );
+$x( 'RENAME TABLE activity_tracks TO activity_tracks_gone' );
+$r = [ $p->save_activity_tracks( FILE0 + 3, $doc ), $p->reprocess_fit_file( FILE0 + 3, true )['status'], $sport( 3 ) ];
+$x( 'RENAME TABLE activity_tracks_gone TO activity_tracks' );
+check( $r === [ false, 'errors', 'cycling' ], 'a track that can not be saved is an error to try again', $r );
 check( $p->save_activity_efforts( FILE0 + 4, $summary ) === 0 && $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full, 'without records, or damaged: the curves of a good copy stay' );
 $x( 'UPDATE activity_efforts SET efforts_version = 0 WHERE file_id = ' . ( FILE0 + 4 ) );
 check( $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full && ! $p->fit_file_is_current( FILE0 + 4, true, true ), 'also those of an older version, still to be calculated again', $efforts( 4 ) );
@@ -295,8 +324,9 @@ $r = [ $p->save_activity_efforts( FILE0 + 3, $doc ), $p->reprocess_fit_file( FIL
 $x( 'RENAME TABLE activity_efforts_gone TO activity_efforts' );
 check( $r === [ false, 'errors', 'cycling' ], 'a failed write is an error to try again', $r );
 $x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
+$x( 'DELETE FROM activity_tracks WHERE cs_user_id = ' . A );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );
-check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 0 && $efforts( 3 ) == [] && $p->keeps_efforts( A ) === true && $p->keeps_efforts( B ) === false, 'nothing for a user who never connected a client' );
+check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 0 && $efforts( 3 ) == [] && $p->save_activity_tracks( FILE0 + 3, $doc ) === 0 && $track( 3 ) == [] && $p->keeps_efforts( A ) === true && $p->keeps_efforts( B ) === false, 'nothing for a user who never connected a client' );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . A . ' WHERE file_id = ' . ( FILE0 + 3 ) );
 $x( 'UPDATE mcp_history SET history_state = \'running\', next_file_id = NULL WHERE cs_user_id = ' . A );
 $x( 'RENAME TABLE activities TO activities_gone' );

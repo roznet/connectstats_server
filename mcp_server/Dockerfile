@@ -28,9 +28,10 @@ USER root
 COPY mcp_server/requirements-test.txt /app/requirements-test.txt
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /app/requirements-test.txt
 COPY mcp_server/tests /app/tests
-# The cases shared with the calculation in PHP (api/lib/ActivityEfforts.php)
+# The cases shared with the calculations in PHP (api/lib/ActivityEfforts.php, ActivityTracks.php)
 COPY setup/efforts_cases /app/efforts_cases
-ENV CS_MCP_EFFORTS_CASES=/app/efforts_cases
+COPY setup/tracks_cases /app/tracks_cases
+ENV CS_MCP_EFFORTS_CASES=/app/efforts_cases CS_MCP_TRACKS_CASES=/app/tracks_cases
 # Those of the days' states and averages, shared with the app's API and the app (setup/health_cases/README.md)
 COPY setup/health_cases /app/health_cases
 ENV CS_MCP_HEALTH_CASES=/app/health_cases

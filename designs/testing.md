@@ -100,13 +100,13 @@ No external test framework — lightweight custom runner matching project simpli
 
 ## What Each Mode Tests
 
-### `schema` — DB Structure (168 tests)
+### `schema` — DB Structure (181 tests)
 
 Read-only checks against the database, no HTTP requests:
 - `dev` marker table exists (safety check for `reset_schema`)
 - All `ensure_schema` tables exist
 - Schema version >= 15
-- `activity_metrics` keys: primary key (`file_id`, `session_index`) and index `user_start`; `activity_efforts`: primary key and `user_metric_start`
+- `activity_metrics` keys: primary key (`file_id`, `session_index`) and index `user_start`; `activity_efforts`: primary key and `user_metric_start`; `activity_tracks`: primary key and `user_start`
 - Health tables' keys: `health_settings` (primary, unique `userId`), `health_summaries`, `health_daily`
 - Key columns on critical tables (`activities.parent_activity_id`, `tokens.userAccessTokenSecret`, `fitfiles.callbackURL`, etc.)
 - AUTO_INCREMENT on primary keys that need it (9 tables)
@@ -122,7 +122,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (459 tests)
+### `full` — End-to-End Integration (506 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -137,10 +137,10 @@ Destructive — resets the database, then:
 4. **Process**: Wait for queue worker (polls `processed_ts`), fall back to running `runactivities.php` / `runfitfiles.php` directly
 5. **Validate**: Fetch via `/api/connectstats/search`, verify activity count (24), all summaryIds present, parent/child multi-sport links
 6. **Auth**: Wrong token still rejected after rebuild
-7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, OAuth 1.0 logins signed out or registered again without Garmin's confirmation, hostile values, schema upgrade (from v12: `activity_metrics` is created with its keys; from v14: the `mcp_*` tables, by the deregistration that then uses them; from v18: `activity_efforts` with its keys)
+7. **Migration formats**: notifications without `userAccessToken`, deregistration by token and by `userId`, OAuth 1.0 logins signed out or registered again without Garmin's confirmation, hostile values, schema upgrade (from v12: `activity_metrics` is created with its keys; from v14: the `mcp_*` tables, by the deregistration that then uses them; from v18: `activity_efforts` with its keys; from v19: `activity_tracks`)
 7b. **FIT extract**: a file notification whose callback serves a real activity (`docker/dev/mock/garmin/samples/gearstest.fit`, a public FitFileParser sample, via `?sample=gearstest`) is downloaded, `runfitextract` parses it with `fitjson` and `fitsession` holds its first session with known values (sport, times, distance in m, start position in degrees). The 14-byte FIT header the mock serves otherwise gives no row and a logged error
 7c. **activity_metrics**: `setup/test_activity_metrics.php` (unit tests of `ActivityMetrics` on synthetic documents: multisport, BLE strap, out-of-range values, climb splits, zones, sets, moving time; also runs alone with `php`), then the row `runfitextract` saved for gearstest.fit (Edge 530 with an ANT+ chest strap: `hr_source` strap, training effect and load, zones in seconds), then `reprocess_activity_metrics.php`: a dry run writes nothing, `--execute` refills a deleted row identically, and a row of an older `metrics_version` is refilled; `--fitsession` rewrites an old-format `fitsession` row though the metrics are current; a damaged file is skipped and keeps its rows, even with `--force`, and importing it again keeps them too
-7d. **Best efforts**: `setup/test_activity_efforts.php` (also runs alone with `php`; the shared cases and a brute-force calculation, see [best-efforts](best-efforts.md), "How it is proved"), then the import with and without a row in `mcp_history`, and with a table that is gone: the rest of the file is still saved
+7d. **Best efforts and tracks**: `setup/test_activity_efforts.php` and `setup/test_activity_tracks.php` (also run alone with `php`; the shared cases, a brute-force calculation for the first, see [best-efforts](best-efforts.md), "How it is proved"), then the import with and without a row in `mcp_history`, and with a table that is gone: the rest of the file is still saved
 8. **OAuth 2.0**: login, Bearer auth, token exchange, Bearer downloads, refresh (on expiry, on a 401, scheduled, rejected, failing), deregistration and disconnect, `userId` from a header (see [oauth2-migration](oauth2-migration.md), Testing)
 9. **Queue**: a task that runs too long is stopped and finished; a delayed task (`not_before_ts`) still runs once due after the workers ran newer tasks
 9b. **Queue outage** (`test_queue.py`): real `queuectl.php` / `runqueue.php` processes in the tests container, apart from the stack's own workers: copies of the queue tables in the main dev database, a temporary config, and a local TCP proxy to MySQL. Closing the proxy is the outage, since the tests container can't restart `db`. Covers workers surviving it, a task that ends during it, queues whose process is gone (`running` / `stop`), and `start` / `kill` leaving alive an unrelated process that has the recorded PID
@@ -152,7 +152,7 @@ Destructive — resets the database, then:
 9g. **Deleting a user** (`test_delete_user.py`): the gates of `delete_user.php` (confirmation code, one user, not over the web, not the smoke account), a stored file or a table that fails, then nothing left in any table with a user column while another user keeps every row, a notification shared by both, OAuth 1.0, Garmin not confirming ([user-deletion](user-deletion.md))
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
-### `mcp`: MCP Sign-in, Both Real Sides (86 tests)
+### `mcp`: MCP Sign-in, Both Real Sides (91 tests)
 
 `python3 scripts/ops/stack.py test mcp` creates the MySQL users of the service and of the FIT reader, starts both, runs `test.py mcp` and then checks that the service's log holds no token, code or sign-in address. CI runs it after `full`. `setup/connectstats_test/test_mcp.py` drives `mcp_pair.php` and a browser's requests against the service, on MySQL:
 - the whole path, from the code to a tool's answer, and another user's activity answered like one that doesn't exist;

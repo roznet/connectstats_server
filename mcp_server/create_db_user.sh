@@ -44,13 +44,14 @@ create() {
 }
 grant() { sql+="GRANT $1 ON \`${db}\`.\`$2\` TO '$3'@'%';"; }
 
-# First, so that nothing is dropped when the server hasn't added its newest table yet (schema v19)
-sql="SELECT points FROM \`${db}\`.activity_efforts LIMIT 0;"
+# First, so that nothing is dropped when the server hasn't added its newest table yet (schema v20)
+sql="SELECT points FROM \`${db}\`.activity_tracks LIMIT 0;"
 create "${user}" "${CS_MCP_DB_PASSWORD}"
 grant "SELECT (activity_id, cs_user_id, file_id, parent_activity_id, startTimeInSeconds, summaryId, json)" activities "${user}"
 grant "SELECT (file_id, cs_user_id, json)" fitsession "${user}"
 grant "SELECT (file_id, session_index, cs_user_id, start_time, device, hr_source, sensors, aerobic_te, anaerobic_te, training_load, hr_zones, moving_s)" activity_metrics "${user}"
 grant "SELECT (file_id, session_index, metric, cs_user_id, start_time, points, joined)" activity_efforts "${user}"
+grant "SELECT (file_id, session_index, cs_user_id, start_time, min_lat, max_lat, min_lon, max_lon, points)" activity_tracks "${user}"
 # Health: the values of each day, how far each day goes (never Garmin's record, `data`), and the user's switch
 grant "SELECT (cs_user_id, calendar_date, sleep_start_ts, sleep_end_ts, sleep_offset_s, sleep_s, deep_s, light_s, rem_s, awake_s, nap_s, sleep_score, sleep_qualifier, hrv_avg, sleep_respiration, skin_temp_dev_c, sleep_spo2, sleep_spo2_min, resting_hr, steps, avg_stress, bb_high, bb_low, bb_wake)" health_daily "${user}"
 grant "SELECT (cs_user_id, type, start_ts, calendar_date, duration_s, received_ts)" health_summaries "${user}"
@@ -74,7 +75,7 @@ if [ -n "${CS_FIT_READER_DB_PASSWORD:-}" ]; then
 fi
 
 mysql -uroot ${MYSQL_ROOT_PASSWORD:+-p"${MYSQL_ROOT_PASSWORD}"} <<< "${sql}"
-echo "MCP user ${user}: the columns the tools read in ${db}.activities, fitsession, activity_metrics and health_*"
+echo "MCP user ${user}: the columns the tools read in ${db}.activities, fitsession, activity_metrics, activity_efforts, activity_tracks and health_*"
 if [ -n "${CS_MCP_AUTH_DB_PASSWORD:-}" ]; then
     echo "MCP user ${auth_user}: the sign-in tables of ${db}, users_usage (cs_user_id, last_ts) and mcp_history"
 fi

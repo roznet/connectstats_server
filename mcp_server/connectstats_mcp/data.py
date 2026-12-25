@@ -339,6 +339,29 @@ def hr_zones_view(raw: Any) -> dict[str, Any] | None:
 SAME_START_S = 5
 
 
+def by_activity(activities: Iterable[Activity], rows: list[dict[str, Any]]) -> list[tuple[Activity, dict[str, Any] | None]]:
+    """Each activity that has a file, with the row of its own session, None without. `rows`: one per session, of any file.
+    A leg of a multisport file has the session that starts with it. A session is given once, also when two activities point to its file."""
+    by_file: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_file.setdefault(int(row["file_id"]), []).append(row)
+    used: set[tuple[int, int]] = set()
+    out = []
+    for a in activities:
+        if a.file_id is None:
+            continue
+        sessions = by_file.get(a.file_id, [])
+        own = sessions[0] if len(sessions) == 1 else next(
+            (r for r in sessions if r["start_time"] is not None and abs(int(r["start_time"]) - a.start_ts) <= SAME_START_S), None)
+        if own is not None:
+            session = (a.file_id, int(own["session_index"]))
+            if session in used:
+                continue
+            used.add(session)
+        out.append((a, own))
+    return out
+
+
 class ActivityStore:
     def __init__(self, db: Database):
         self.db = db
@@ -472,21 +495,44 @@ class ActivityStore:
     def efforts(self, cs_user_id: int, metric: str, activities: list[Activity]) -> list[dict[str, Any]]:
         """The rows of `activity_efforts` of one metric for the files of these activities, with the HR source of their session.
 
-        By user, metric and time, the table's index. Then by file for those not found: a watch whose clock was wrong
-        writes another start than Garmin's, and one activity needs no more. A day more on both sides: every leg of a
-        multisport file must be there to tell which one is whose."""
+        By user, metric and time, the table's index."""
+        return self._of_sessions(
+            "SELECT e.file_id, e.session_index, e.start_time, e.points, e.joined, m.hr_source FROM activity_efforts e "
+            "LEFT JOIN activity_metrics m ON m.file_id = e.file_id AND m.session_index = e.session_index AND m.cs_user_id = e.cs_user_id "
+            "WHERE e.cs_user_id = %s AND e.metric = %s", [cs_user_id, metric], activities)
+
+    def tracks(self, cs_user_id: int, activities: list[Activity]) -> list[dict[str, Any]]:
+        """The rows of `activity_tracks` for the files of these activities, without the points: `unread` says that they aren't known,
+        no min_lat that there was no position. By user and time, the table's index."""
+        return self._of_sessions(
+            "SELECT e.file_id, e.session_index, e.start_time, e.min_lat, e.max_lat, e.min_lon, e.max_lon, e.points IS NULL AS unread, m.hr_source "
+            "FROM activity_tracks e "
+            "LEFT JOIN activity_metrics m ON m.file_id = e.file_id AND m.session_index = e.session_index AND m.cs_user_id = e.cs_user_id "
+            "WHERE e.cs_user_id = %s", [cs_user_id], activities)
+
+    def track_points(self, cs_user_id: int, rows: Iterable[dict[str, Any]]) -> dict[tuple[int, int], bytes]:
+        """The points of these rows of `tracks`, by file and session."""
+        ids = sorted({int(r["file_id"]) for r in rows})
+        if not ids:
+            return {}
+        found = self.db.query("SELECT file_id, session_index, points FROM activity_tracks "
+                              f"WHERE file_id IN ({', '.join(['%s'] * len(ids))}) AND cs_user_id = %s", [*ids, cs_user_id])
+        return {(int(r["file_id"]), int(r["session_index"])): bytes(r["points"]) for r in found if r["points"]}
+
+    def _of_sessions(self, select: str, params: list[Any], activities: list[Activity]) -> list[dict[str, Any]]:
+        """The rows of a table with one per session, aliased `e`, for the files of these activities.
+
+        By time, then by file for those not found: a watch whose clock was wrong writes another start than Garmin's, and one
+        activity needs no more. A day more on both sides: every leg of a multisport file must be there to tell which one is whose."""
         wanted = {a.file_id for a in activities if a.file_id is not None}
         if not wanted:
             return []
-        select = ("SELECT e.file_id, e.session_index, e.start_time, e.points, e.joined, m.hr_source FROM activity_efforts e "
-                  "LEFT JOIN activity_metrics m ON m.file_id = e.file_id AND m.session_index = e.session_index AND m.cs_user_id = e.cs_user_id "
-                  "WHERE e.cs_user_id = %s AND e.metric = %s AND ")
         rows: list[dict[str, Any]] = []
         if len(wanted) > 1:
             first, last = min(a.start_ts for a in activities), max(a.start_ts for a in activities)
-            rows = self.db.query(select + "e.start_time >= %s AND e.start_time < %s", [cs_user_id, metric, first - 86400, last + 86400])
+            rows = self.db.query(select + " AND e.start_time >= %s AND e.start_time < %s", [*params, first - 86400, last + 86400])
         if missing := sorted(wanted - {int(r["file_id"]) for r in rows}):
-            rows += self.db.query(select + f"e.file_id IN ({', '.join(['%s'] * len(missing))})", [cs_user_id, metric, *missing])
+            rows += self.db.query(select + f" AND e.file_id IN ({', '.join(['%s'] * len(missing))})", [*params, *missing])
         return sorted(rows, key=lambda r: (int(r["file_id"]), int(r["session_index"])))
 
     def hr_zones(self, cs_user_id: int, file_id: int | None) -> dict[str, Any] | None:
