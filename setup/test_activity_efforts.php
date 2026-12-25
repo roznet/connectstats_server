@@ -52,7 +52,7 @@ function same( ?array $got, ?array $expected ) : bool {
 }
 
 $files = glob( __DIR__ . '/efforts_cases/*.json' );
-check( 'the shared cases are there', count( $files ) == 12, count( $files ) );
+check( 'the shared cases are there', count( $files ) == 16, count( $files ) );
 foreach( $files as $file ){
     $case = json_decode( file_get_contents( $file ), true );
     $rows = efforts( $case );
@@ -80,6 +80,15 @@ check( 'joined pace: 1 km at 4.5 m/s', $point( $pause['pace']['joined'], 1000 )[
 check( 'the red light is in the 5 min', $point( $case( 'standing_still' )[0]['power']['points'], 300 ) == [ 300, round( 280 * 260 / 300, 1 ), 300, 40 ] );
 $climb = $case( 'climb_and_cable_car' )[0]['climb_rate'];
 check( 'climb: 600 m/h, the cable car left out', abs( $point( $climb['points'], 600 )[1] - 600 ) < 1 && $climb['joined'] === null, $climb );
+$drive = $case( 'drive_in_a_hike' )[0];
+check( 'drive: the best 400 m is on foot, after it', $point( $drive['pace']['points'], 400 )[1] == 266.7 && $point( $drive['pace']['points'], 400 )[2] > 2100, $drive['pace'] );
+check( 'drive: so is the best climb', $point( $drive['climb_rate']['points'], 600 )[1] == 540 && $point( $drive['climb_rate']['points'], 1200 )[1] == 540, $drive['climb_rate'] );
+check( 'drive: no window goes over it, not even joined', $drive['pace']['joined'] === null && $point( $drive['pace']['points'], 5000 ) === null, $drive['pace'] );
+check( 'drive: the heart rate has its longest points', $point( $drive['hr']['points'], 3600 ) !== null );
+check( 'a ride as a run: nothing for pace', $case( 'ride_as_a_run' )[0]['pace'] == [ 'points' => [], 'joined' => null ] + $case( 'ride_as_a_run' )[0]['pace'] );
+check( 'a jump of the distance: 5 km go over it', $point( $case( 'distance_jump' )[0]['pace']['points'], 5000 ) !== null );
+$fast = $case( 'fast_400' )[0];
+check( 'a fast 400 m stays, and the runs over it', $point( $fast['pace']['points'], 400 )[1] == 57 && $point( $fast['pace']['points'], 1000 )[1] == 181.8, $fast['pace'] );
 
 // No record at all isn't a metric that wasn't recorded
 $session = [ 'sport' => 'cycling', 'start_time' => 1000, 'total_elapsed_time' => 900 ];
@@ -121,6 +130,32 @@ for( $r = 0; $r < 12; $r++ ){
     foreach( $expected as $metric => $curve ){
         foreach( $curve as $kind => $wanted ){
             check( "random $r: $metric $kind", same( $got[$metric][$kind], $wanted ), [ 'got' => $got[$metric][$kind], 'expected' => $wanted ] );
+        }
+    }
+}
+
+// The same with vehicles, on foot. Standing still isn't compared: up and down counts as moving, not in the reference
+for( $r = 0; $r < 18; $r++ ){
+    $foot = [ 2.0, 0.1 ];
+    $trip = 0;
+    $pauses = $r % 2 ? [ [ $at = mt_rand( 100, 1200 ), $at + mt_rand( 5, 90 ) ] ] : [];
+    $random = invented( [ 'running', 'hiking', 'walking' ][$r % 3], 1700, function() use ( &$foot, &$trip ){
+        if( mt_rand( 0, $trip ? 60 : 250 ) == 0 ){
+            $trip = $trip ? 0 : 1;
+        }
+        if( mt_rand( 0, 25 ) == 0 ){
+            $foot = [ $trip ? mt_rand( 20, 160 ) / 10 : mt_rand( 5, 45 ) / 10, mt_rand( -3, 6 ) / 10 ];
+        }
+        return [ null, 120, mt_rand( 0, 300 ) ? $foot[0] : 60.0, $foot[1] ];
+    }, function() use ( $r ){ return mt_rand( 0, 150 ) ? mt_rand( 1, $r % 2 ? 1 : 8 ) : mt_rand( 20, 50 ); }, $pauses );
+    for( $n = 0; $n < 10; $n++ ){
+        $random['columns']['distance'][mt_rand( 1, count( $random['columns']['distance'] ) - 1 )] = null;
+    }
+    $got = efforts( $random )[0];
+    $moves = function( ?array $points ){ return $points === null ? null : array_map( function( $p ){ $p[3] = null; return $p; }, $points ); };
+    foreach( reference_curves( $random['sessions'][0], $random['columns'], $random['events'], true ) as $metric => $curve ){
+        foreach( $curve as $kind => $wanted ){
+            check( "vehicle $r: $metric $kind", same( $moves( $got[$metric][$kind] ), $moves( $wanted ) ), [ 'got' => $got[$metric][$kind], 'expected' => $wanted ] );
         }
     }
 }

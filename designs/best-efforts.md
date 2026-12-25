@@ -36,17 +36,41 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 - **Heart rate is calculated for every source**, and each point says `strap`, `wrist` or `unknown`. The tool can filter: a wrist sensor can jump and set false bests.
 - No smoothing, no monotonic correction, no cap at the activity's maximum: an exact curve can rise slightly in places.
 - **Climb rate is net**: altitude at the end minus altitude at the start, per hour. Noise then only counts at the two ends (2 m over 10 min is 12 m/h), where a sum of rises would add up all of it and need a filter with a threshold to choose. The price: a descent inside the window takes away from it, so on rolling ground it is less than the ascent per hour. Windows that don't climb give no point.
-- **What the altitude does in a pause counts for nothing**: a cable car taken with the timer stopped is no climb. Not calculated for resort skiing, whose lifts run with the timer. A lift, a drive or a flight recorded in another sport does give a false best.
+- **What the altitude does in a pause counts for nothing**: a cable car taken with the timer stopped is no climb. Not calculated for resort skiing, whose lifts run with the timer. A lift recorded in another sport can give a false best ("Too fast to be on foot").
 - **Standing still** is the rule of moving time for the sport, and the one for on foot when the sport has none. NULL when the file has neither speed nor distance (a trainer).
-- **Pace** is for running, walking and hiking, on the device's own distance. No limit on speed: a GPS jump can give a false best.
+- **Pace** is for running, walking and hiking, on the device's own distance.
+- **Time spent too fast to be on foot is a hole**, for pace and climb rate: below.
 - A missing value is bridged for up to 30 s. **Power of 0 in every record is a device without a meter**, not an effort of 0 W.
 - Of equal windows, the earliest. Values to 0.1 (W, bpm, s, m/h).
 
-A change to any of this needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again.
+### Too fast to be on foot
+
+One drive recorded with the timer running holds every best of a long period: a hike with 10 min at 45 km/h had a best 1 km of 1:12, and the best 10 min climb. So does a bike ride recorded as a hike or a run.
+
+1. **Too fast**: more than **7 m/s** (2:23 per km) over a minute when running, **5 m/s** (3:20 per km) when walking, hiking, mountaineering or snowshoeing.
+2. **And the slower parts around it**, as long as every minute there is above 4 m/s: the bends and red lights of the same trip.
+3. That time is a hole: no window goes over it, not even a joined one. What is before and after counts. Power, heart rate and standing still don't change.
+
+- Exactly: the time between two records (or a record and a pause) is too fast when any minute that overlaps it is, up to its ends. A minute is one of the timer, pauses left out, and it goes over holes in the recording with their average speed. An activity shorter than a minute has none.
+- **One jump of the distance doesn't cut a run**: a step faster than 12.5 m/s, more than any sprinter, counts as 12.5 in that minute (not in the pace itself).
+- About 45 s of walking on each side of a drive go with it, as they share a minute with it. Better too much than a false best.
+
+**Why these limits**, from one account's files (2026-12-25):
+- One limit of 6.5 m/s for all, the first idea, left a false 1 km in all three bike rides recorded as hikes (about 2:40 to 3:15): they roll at 6 to 8 m/s between stops. At 5 m/s nothing is left of them. In the real hikes no 1 km is under 5 min, so nothing real is near the limit.
+- A run needs more room. At 6.5 m/s a 400 m under about 60 s would go. At 7 m/s, 55 s stays if what is around it is slow. Someone who holds 7 m/s for a minute (an 800 m in 1:54) loses that stretch: accepted.
+- Without rule 2, the ride recorded as a run kept a 400 m in 69 s, better than any real one of that account.
+
+**Known limits**
+- **A short jump of the distance** still gives a false 400 m: a real run has one of 72.7 s, from about 9 s where the distance runs ahead while the watch's own speed stays the same. No limit on a minute can see it, as 5.5 m/s is a possible speed. It would take a comparison with the recorded speed.
+- **A slow lift** (a chairlift, about 2.5 m/s) is not too fast. A limit on the climb rate was left out: no file at hand has one to set it from, and the barometer's own noise over a minute is large.
+- The first minute of a drive at the end of a file, when it isn't yet above the limit over a full minute.
+- An e-bike ride filed as cycling: speed can't tell.
+
+A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again.
 
 ### How it is proved
 
-`setup/efforts_cases/*.json`: 12 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
+`setup/efforts_cases/*.json`: 16 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, a jump of the distance). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
 
 ### Why not the app's algorithm
 
@@ -108,7 +132,7 @@ Everything can be rebuilt from the FIT files.
 - **History**: the job of a first connection (`lib/McpHistory.php`), newest files first. Each task logs its files and seconds, the last one the time since the start. `history_notice` covers the time until it ends.
 - **Again, by hand**: users whose history is already `done` need it once more after a new version: `mcp_history_again.php --user=N | --all`, dry run without `--execute`. It leaves a `running` history alone, whose newest files can then miss the new version: run it again for that user.
 - **With the user's other data**: `cleanup_inactive_users.php` (by the index) and `delete_user.php` delete the rows. The MCP's MySQL user has SELECT on them (`create_db_user.sh`), so that script runs before the new MCP service starts.
-- **After a disconnect**: rows are kept for a while, so that connecting again is quick. How long is **open, to be measured**: how long the history job takes to fill them again. Fast: 30 days. Slow: much longer. Known so far: 4.6 files/s in the reprocessing of 2,550 files, about 10 min, but not with the queue's own job.
+- **After a disconnect**: rows are deleted 30 days later (decided 2026-12-25, **not built**). Connecting again before that is quick, and after it the history job fills them again in minutes: 608 s for 2,697 files on production, 4.4 per second.
 
 ## Speed
 
@@ -149,7 +173,8 @@ Replaces the index of map cells planned before: searching one user's tracks, mos
 ## Order
 
 1. [x] `activity_efforts`, the calculation with its shared test files, import and history job, `get_best_efforts`
-2. [ ] Measure the history job, then set the delay after a disconnect
+2. [x] Measure the history job, then set the delay after a disconnect: 30 days
+   - [ ] Delete the rows 30 days after a disconnect
 3. [ ] `activity_tracks` and the section tool
 4. [ ] The app: roznet/connectstats#186
 5. [ ] Later: threshold heart rate and critical power from the curves, by the rules of the app's `training-zones.md`
@@ -163,4 +188,5 @@ In the test suites:
 
 To check on real data, after the deploy:
 - Best times of a few runs close to Strava's.
+- No best 1 km on foot under 2:50 (from version 2).
 - The 2,500 W limit and the share of standing still, looked at on real rides.

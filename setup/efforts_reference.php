@@ -11,6 +11,8 @@
 
 const REFERENCE_SECONDS = [ 'power' => [ 5, 15, 30, 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ],
                             'hr' => [ 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ], 'climb_rate' => [ 600, 1200, 1800, 3600 ] ];
+/** On foot, in m/s: too fast for a minute, and the parts around it as long as they stay faster than the second */
+const REFERENCE_TOO_FAST = [ 'running' => [ 7, 4 ], 'walking' => [ 5, 4 ], 'hiking' => [ 5, 4 ] ];
 const REFERENCE_METRES = [ 400, 1000, 1609.344, 5000, 10000, 21097.5 ];
 
 /** The expected curves of one session: metric => [points, joined] */
@@ -70,6 +72,52 @@ function reference_curves( array $session, array $columns, array $events, bool $
             $adds[] = $ran > 30 ? null : ( ! $level ? $rows[$next][$column] : ( $paused && $lost_in_pause ? 0 : ( $rows[$next][$column] - $rows[$before][$column] ) / $ran ) );
         }
         return $adds;
+    };
+
+    // On foot, the seconds that belong to a vehicle. Decided for the whole time between two records (or a pause)
+    $vehicle = array_fill( 0, count( $seconds ), false );
+    if( isset( REFERENCE_TOO_FAST[$session['sport']], $columns['distance'] ) ){
+        $known = array_values( array_filter( array_keys( $rows ), function( $k ) use ( $rows ){ return isset( $rows[$k]['distance'] ); } ) );
+        $ran = [ 0 ];
+        foreach( $seconds as $s ){
+            $after = array_filter( $known, function( $k ) use ( $s ){ return $k >= $s['row']; } );
+            $earlier = array_filter( $known, function( $k ) use ( $s ){ return $k < $s['row']; } );
+            $metres = 0;
+            if( $after && $earlier ){
+                $b = max( $earlier );
+                $a = min( $after );
+                $metres = ( $rows[$a]['distance'] - $rows[$b]['distance'] ) / count( array_filter( $seconds, function( $o ) use ( $a, $b ){ return $o['row'] > $b && $o['row'] <= $a; } ) );
+            }
+            $ran[] = end( $ran ) + min( 12.5, $metres );
+        }
+        $steps = [];
+        foreach( $seconds as $i => $s ){
+            if( $i == 0 || $s['row'] != $seconds[$i-1]['row'] || $s['at'] != $seconds[$i-1]['at'] + 1 ){
+                $steps[] = [ $i, $i ];
+            }
+            $steps[count( $steps ) - 1][1] = $i + 1;
+        }
+        // How fast is the fastest minute that touches each step?
+        $fastest = array_map( function( $step ) use ( $ran ){
+            $most = 0;
+            for( $a = max( 0, $step[0] - 60 ); $a <= $step[1] && $a + 60 < count( $ran ); $a++ ){
+                $most = max( $most, ( $ran[$a+60] - $ran[$a] ) / 60 );
+            }
+            return $most;
+        }, $steps );
+        [ $limit, $around ] = REFERENCE_TOO_FAST[$session['sport']];
+        foreach( $fastest as $j => $speed ){
+            if( $speed > $limit + 1e-7 ){
+                for( $from = $j; $from > 0 && $fastest[$from-1] > $around + 1e-7; $from-- );
+                for( $to = $j; $to < count( $steps ) - 1 && $fastest[$to+1] > $around + 1e-7; $to++ );
+                for( $i = $steps[$from][0]; $i < $steps[$to][1]; $i++ ){
+                    $vehicle[$i] = true;
+                }
+            }
+        }
+    }
+    $on_foot = function( array $adds ) use ( $vehicle ){
+        return array_map( function( $a, $v ){ return $v ? null : $a; }, $adds, $vehicle );
     };
 
     /** Every window: [value, first second, its start, how many seconds, paused, standing still], the best first */
@@ -160,8 +208,8 @@ function reference_curves( array $session, array $columns, array $events, bool $
     return [
         'power' => max( $columns['power'] ?? [ 0 ] ) > 0 ? $curve( $adds( 'power', function( $v ){ return $v <= 2500; }, false ), REFERENCE_SECONDS['power'], false, 1 ) : $nothing,
         'hr' => $curve( $adds( 'heart_rate', function( $v ){ return $v > 0; }, false ), REFERENCE_SECONDS['hr'], false, 1 ),
-        'pace' => in_array( $session['sport'], [ 'running', 'hiking' ] ) ? $curve( $adds( 'distance', function( $v ){ return true; }, true ), REFERENCE_METRES, true, 1 ) : $nothing,
-        'climb_rate' => $lifts ? $nothing : $curve( $adds( 'altitude', function( $v ){ return true; }, true, true ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
+        'pace' => in_array( $session['sport'], [ 'running', 'walking', 'hiking' ] ) ? $curve( $on_foot( $adds( 'distance', function( $v ){ return true; }, true ) ), REFERENCE_METRES, true, 1 ) : $nothing,
+        'climb_rate' => $lifts ? $nothing : $curve( $on_foot( $adds( 'altitude', function( $v ){ return true; }, true, true ) ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
     ];
 }
 
@@ -229,6 +277,15 @@ function reference_cases() : array {
         'resort_skiing' => [ 'Lifts climb too: no climb rate', invented( 'alpine_skiing', 1500, function( $t ){
             return $t <= 800 ? [ null, 100, 2.5, 0.5 ] : [ null, 140, 12.0, -0.6 ]; }, $every( 5 ), [], [ 'sub_sport' => 'generic' ] ) ],
     ];
+    // What was seen on real files, invented again
+    $cases['drive_in_a_hike'] = [ 'A hike with a drive up a hill in the middle, slower in its bends: a hole for pace and climb rate, not for heart rate', invented( 'hiking', 4200, function( $t ){
+        return $t <= 1500 ? [ null, 125, 1.3, 0.1 ] : ( $t <= 1800 ? [ null, 90, 12.0, 0.4 ] : ( $t <= 1900 ? [ null, 90, 4.5, 0.4 ] : ( $t <= 2100 ? [ null, 90, 13.0, 0.4 ] : [ null, 120, 1.5, 0.15 ] ) ) ); }, $every( 5 ) ) ];
+    $cases['ride_as_a_run'] = [ 'A bike ride recorded as a run, with red lights: no pace at all', invented( 'running', 1500, function( $t ){
+        return $t % 300 < 25 ? [ null, 95, 0.0, 0 ] : ( $t % 300 < 100 ? [ null, 95, 5.8, 0 ] : [ null, 95, 7.6, 0 ] ); }, $every( 3 ) ) ];
+    $cases['distance_jump'] = [ 'A run whose distance jumps by 150 m in 3 s: not cut in pieces. The jump itself still counts', invented( 'running', 1800, function( $t ){
+        return [ null, 150, $t > 900 && $t <= 903 ? 50.0 : 3.5, 0 ]; }, $every( 1 ) ) ];
+    $cases['fast_400'] = [ '400 m in 57 s in a slow run, and a fast descent at 5.5 m/s: both stay', invented( 'running', 1600, function( $t ){
+        return $t > 600 && $t <= 657 ? [ null, 175, 400 / 57, 0 ] : ( $t > 1000 && $t <= 1240 ? [ null, 150, 5.5, -0.6 ] : [ null, 140, 2.5, 0.1 ] ); }, $every( 1 ) ) ];
     $both = invented( 'cycling', 1400, function( $t ){ return $t <= 800 ? [ 210, 150, 9.0, 0 ] : [ 330, 165, 4.0, 0 ]; }, $every( 5 ) );
     $both['sessions'] = [ [ 'sport' => 'cycling', 'start_time' => CASE_START, 'total_elapsed_time' => 800 ],
                           [ 'sport' => 'running', 'start_time' => CASE_START + 800, 'total_elapsed_time' => 601 ] ];
