@@ -31,6 +31,7 @@ OTHER_WAY = 0.1  # another way, when the length differs by more
 MIN_SECTION_M = 100
 LATE = 60  # seconds, or metres
 FILES_AT_ONCE = 200
+UNREADABLE = (KeyError, ValueError, struct.error, zlib.error)  # what a missing or damaged track raises
 
 SOURCES = {name: COMPUTED for name in ("start_s", "end_s", "at_s", "distance_km", "elapsed_s", "moving_s", "avg_speed_kmh", "avg_pace", "avg_hr_bpm",
                                        "avg_power_w", "direction", "hr_source")} | {"paused_s": MEASURED}
@@ -307,7 +308,10 @@ def known_section(store: ActivityStore, user: int, a: Activity, name: str, start
         raise CantRead("The track of this activity isn't there: its FIT file wasn't read yet, can't be read, or never arrived. Give two points, or the same section of another activity")
     if row["min_lat"] is None:
         raise CantRead("This activity has no position: it was recorded without GPS. Give another activity")
-    trail = Trail(next(iter(store.track_points(user, [row]).values())))
+    try:  # by session: a multisport file has a track for each leg
+        trail = Trail(store.track_points(user, [row])[int(row["file_id"]), int(row["session_index"])])
+    except UNREADABLE:
+        raise CantRead("The stored track of this activity can't be read. Give two points, or the same section of another activity")
     p, q = trail.when(name, start), trail.when(name, end)
     places = [None if m is None else trail.place(m) for m in (p, q)]
     if None in places:
@@ -339,7 +343,7 @@ def search(store: ActivityStore, user: int, activities: list[Activity], places: 
         for a, r, turns in page:
             try:
                 trail = Trail(points[int(r["file_id"]), int(r["session_index"])])
-            except (KeyError, ValueError, struct.error, zlib.error):  # one bad row can't fail the tool, nor pass for an activity elsewhere
+            except UNREADABLE:  # one bad row can't fail the tool, nor pass for an activity elsewhere
                 counts["with_track"] -= 1
                 counts["not_calculated"] += 1
                 continue

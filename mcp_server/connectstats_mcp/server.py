@@ -447,7 +447,8 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
     ) -> dict[str, Any]:
         """Every time the user passed a point, or rode, ran or walked a section, over their whole history: "every time I climbed
         this road, how did I do?". Give a point, two points in order, or a stretch of an activity. Sections are ranked by elapsed
-        time, each with moving time, distance, heart rate and power, and where it is in its activity for get_interval_stats."""
+        time, each with moving time, distance, heart rate and power, and where it is in its activity for get_interval_stats.
+        This says where the user was and when, so ask only about places that the user's question is about."""
         if (point is None) == (stretch is None) or (to_point and not point):
             raise ToolError("Give a point, or point and to_point, or a stretch of an activity")
         start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
