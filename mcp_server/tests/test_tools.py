@@ -45,7 +45,7 @@ async def test_moving_time_when_computed(store, db):
 async def test_lists_the_tools(store):
     async with Client(server_for(store, 1)) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
-    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_streams", "get_interval_stats", "get_best_efforts", "get_training_summary", "get_daily_health"}
+    assert tools == {"get_data_overview", "list_activities", "get_activity", "get_streams", "get_interval_stats", "get_best_efforts", "find_section_efforts", "get_training_summary", "get_daily_health"}
 
 
 async def test_overview(store):

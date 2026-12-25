@@ -4,7 +4,7 @@
 
 The server uses MySQL with automatic schema management. Tables are created/altered automatically when the API is first accessed. Schema version is tracked in the `schema` table.
 
-**Current Schema Version:** 19 (for main database tables) / 2 (for queue database tables)
+**Current Schema Version:** 20 (for main database tables) / 2 (for queue database tables)
 
 ## Core Tables
 
@@ -221,6 +221,26 @@ CREATE TABLE activity_efforts (
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (file_id, session_index, metric),
     INDEX user_metric_start (cs_user_id, metric, start_time)
+);
+```
+
+### activity_tracks
+
+A light track, one row per session of a FIT file (schema v20), for the same users. Columns, keys and the format of `points`
+are in `api/lib/ActivityTracks.php`; the rules in designs/best-efforts.md, "Sections".
+
+```sql
+CREATE TABLE activity_tracks (
+    file_id BIGINT(20) UNSIGNED NOT NULL,
+    session_index SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL,
+    start_time BIGINT(20) UNSIGNED,     -- session start, UTC epoch seconds
+    tracks_version SMALLINT UNSIGNED NOT NULL,   -- ActivityTracks::VERSION that wrote the row
+    min_lat, max_lat, min_lon, max_lon DECIMAL(8,5),  -- the box around it. max_lon goes past 180 over that meridian
+    points MEDIUMBLOB,                  -- zlib. '': no position recorded. NULL: records not readable
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (file_id, session_index),
+    INDEX user_start (cs_user_id, start_time)
 );
 ```
 
@@ -545,6 +565,7 @@ users (1) ─────────────── (N) tokens
                                     │              ├── (1) fitsession
                                     │              ├── (N) activity_metrics (one per session)
                                     │              ├── (N) activity_efforts (one per session and metric)
+                                    │              ├── (N) activity_tracks (one per session)
                                     │              └── (1) weather
                                     │
                                     └────────────── (N) cache_activities_map

@@ -426,23 +426,31 @@ class ActivityMetrics {
      */
     static function moving_time( array $session, array $columns, array $events, bool $single ) : ?float {
         $timer = self::num( $session['total_timer_time'] ?? null );
-        $trail = ( $session['sub_sport'] ?? null ) === 'trail';
-        if( ( $session['sport'] ?? null ) === 'running' && ! $trail ){
+        if( self::moves_with_timer( $session ) ){
             return $timer;
         }
-        [ $at_least, $climbs ] = self::moving_rule( $session );
-        $records = $at_least === null ? null : self::session_records( $session, $columns, $events, $single );
-        $moves = $records === null ? null : self::moves( $columns, $records, $at_least, $climbs );
-        if( $moves === null ){
+        $records = self::moving_rule( $session )[0] === null ? null : self::session_records( $session, $columns, $events, $single );
+        $seconds = $records === null ? null : self::moving_seconds( $session, $columns, $records );
+        if( $seconds === null ){
             return null;
         }
-        $moving = 0.0;
-        foreach( $moves as $k => $is_moving ){
-            if( $is_moving ){
-                $moving += $records['active'][$k];
-            }
-        }
+        $moving = floatval( array_sum( $seconds ) );
         return $timer === null ? $moving : min( $moving, $timer );
+    }
+
+    /** Running, but for trails: the timer's time is the time in movement */
+    private static function moves_with_timer( array $session ) : bool {
+        return ( $session['sport'] ?? null ) === 'running' && ( $session['sub_sport'] ?? null ) !== 'trail';
+    }
+
+    /** The same for each of session_records(): the seconds in movement since the one before. NULL when it can't be said */
+    static function moving_seconds( array $session, array $columns, array $records ) : ?array {
+        if( self::moves_with_timer( $session ) ){
+            return $records['active'];
+        }
+        [ $at_least, $climbs ] = self::moving_rule( $session );
+        $moves = $at_least === null ? null : self::moves( $columns, $records, $at_least, $climbs );
+        return $moves === null ? null : array_map( function( $is_moving, $active ){ return $is_moving ? $active : 0; }, $moves, $records['active'] );
     }
 
     /** [the speed from which it is moving, NULL without a rule for the sport; whether going up or down counts too] */

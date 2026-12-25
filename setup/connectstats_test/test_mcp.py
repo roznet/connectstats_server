@@ -232,7 +232,7 @@ def live(stack: Stack, user: int) -> int:
 
 def _delete(stack: Stack) -> None:
     stack.execute(f"DELETE FROM mcp_tokens WHERE connection_id IN (SELECT connection_id FROM mcp_connections WHERE cs_user_id IN ({IDS}))")
-    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activity_efforts", "activities", "health_settings",
+    for table in ("mcp_connections", "mcp_pairings", "mcp_history", "activity_metrics", "activity_efforts", "activity_tracks", "activities", "health_settings",
                   "health_summaries", "health_daily", "tokens", "users_usage", "users"):
         stack.execute(f"DELETE FROM `{table}` WHERE cs_user_id IN ({IDS})")
     stack.execute("DELETE FROM garmin_oauth2 WHERE userId LIKE 'mcp-stack-%'")
@@ -448,6 +448,17 @@ def _test_fit_detail(stack: Stack) -> None:
         _, period, why = stack.call(tokens["access_token"], "get_best_efforts", metric="hr")
         stack.check("over all their activities: never another user's", period is not None and 220 not in [e["avg_hr_bpm"] for e in period["best_efforts"]]
                     and period["activities"]["in_range"] == 2, period or why)
+        # The same track for the other user: only a missing filter could find it
+        stack.execute("INSERT INTO activity_tracks (file_id, session_index, cs_user_id, start_time, tracks_version, min_lat, max_lat, min_lon, max_lon, points) "
+                      "SELECT %s, 0, %s, start_time, tracks_version, min_lat, max_lat, min_lon, max_lon, points FROM activity_tracks WHERE file_id = %s", (others, OTHER, stored))
+        _, section, why = stack.call(tokens["access_token"], "find_section_efforts", stretch={**ride, "start_km": 2, "end_km": 5})
+        best = ((section or {}).get("passes") or [{}])[0]
+        _, stats, _ = stack.call(tokens["access_token"], "get_interval_stats", **ride, intervals=[{"start_s": best.get("start_s", 0), "end_s": best.get("end_s", 1)}])
+        same = ((stats or {}).get("intervals") or [{}])[0]
+        stack.check("a section of a real file, and the same numbers from the file itself", best.get("rank") == 1 and abs(best["distance_km"] - 3) < 0.02
+                    and abs(best["distance_km"] - same["distance_km"]) < 0.02 and abs(best["avg_hr_bpm"] - same["avg_hr_bpm"]) <= 1 and best["has_power"] is False, (section or why, stats))
+        stack.check("once each: never another user's", section is not None and {p["activity_id"] for p in section["passes"]} == {ids["mcp-stack-0"]}
+                    and len({p["start_s"] for p in section["passes"]}) == len(section["passes"]) and section["activities"]["with_track"] == 1, section or why)
         got = detail(stored)
         stack.check("no split or set in it: empty lists", got.get("splits") == [] and got.get("sets") == [] and "detail_missing" not in got, got)
         for name, file_id, says in (("another user's file", others, "no FIT file"), ("a damaged file", damaged, "is damaged"), ("a file that isn't FIT", garbage, "can't be read"),

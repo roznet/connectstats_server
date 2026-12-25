@@ -85,9 +85,9 @@ Plan and evaluation for moving prod to Ubuntu 26.04 LTS + PHP 8.5 + MySQL 8.4.
 → Full doc: mcp-auth.md
 
 ### mcp-tools
-The MCP server's tools: daily health, the activity tools with laps, splits, strength sets, streams, interval stats and best efforts (built), sections (**plan**), their shape, what was checked against real data, and the internal service that reads FIT files for them (`docker/fit-reader/`, `lib/FitReader.php`).
+The MCP server's tools: daily health, the activity tools with laps, splits, strength sets, streams, interval stats, best efforts and sections (built), their shape, what was checked against real data, and the internal service that reads FIT files for them (`docker/fit-reader/`, `lib/FitReader.php`).
 → Full doc: mcp-tools.md
 
 ### best-efforts
-Best power, heart rate, pace and climb rate per activity and over a date range, calculated at import (built: `lib/ActivityEfforts.php`, `activity_efforts`, `get_best_efforts`), then light tracks to find passes over a point or a section (**plan**: `activity_tracks`). For MCP users only. The definition the app will share.
+Best power, heart rate, pace and climb rate per activity and over a date range, calculated at import (built: `lib/ActivityEfforts.php`, `activity_efforts`, `get_best_efforts`), and light tracks to find every pass over a point or a section (built: `lib/ActivityTracks.php`, `activity_tracks`, `find_section_efforts`). For MCP users only. The definition the app will share.
 → Full doc: best-efforts.md

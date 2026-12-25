@@ -102,6 +102,10 @@ class SQLiteDatabase:
                 file_id INTEGER, session_index INTEGER, metric TEXT, cs_user_id INTEGER, start_time INTEGER, points TEXT, joined TEXT,
                 PRIMARY KEY (file_id, session_index, metric)
             );
+            CREATE TABLE activity_tracks (
+                file_id INTEGER, session_index INTEGER, cs_user_id INTEGER, start_time INTEGER,
+                min_lat REAL, max_lat REAL, min_lon REAL, max_lon REAL, points BLOB, PRIMARY KEY (file_id, session_index)
+            );
             CREATE TABLE health_settings (cs_user_id INTEGER PRIMARY KEY, enabled INTEGER);
             CREATE TABLE health_summaries (
                 cs_user_id INTEGER, type TEXT, start_ts INTEGER, calendar_date TEXT, duration_s INTEGER, received_ts INTEGER,

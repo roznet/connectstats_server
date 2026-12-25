@@ -67,6 +67,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: s
             ("INSERT INTO weather (file_id, cs_user_id, json) VALUES (%s, %s, '{}')", (file_id, user)),
             ("INSERT INTO activity_metrics (file_id, session_index, cs_user_id) VALUES (%s, 0, %s)", (file_id, user)),
             ("INSERT INTO activity_efforts (file_id, metric, cs_user_id, efforts_version) VALUES (%s, 'hr', %s, 1)", (file_id, user)),
+            ("INSERT INTO activity_tracks (file_id, cs_user_id, tracks_version, points) VALUES (%s, %s, 1, 'x')", (file_id, user)),
             ("INSERT INTO cache_activities_map (activity_id, cache_id) VALUES (%s, 1)", (activity,)),
             ("INSERT INTO cache_fitfiles_map (file_id, cache_id) VALUES (%s, 1)", (file_id,)),
             ("INSERT INTO notifications_activities (activity_id, notification_id) VALUES (%s, 1)", (activity,)),
