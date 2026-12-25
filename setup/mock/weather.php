@@ -30,6 +30,9 @@ if( $service === 'timeline' ){
              'currentConditions' => [ 'datetime' => gmdate( 'H:i:s', $hour ), 'datetimeEpoch' => $hour, 'temp' => 11.4, 'feelslike' => 11.4, 'humidity' => 71.5,
                                       'dew' => 6.4, 'precip' => 0.0, 'windgust' => null, 'windspeed' => 14.8, 'winddir' => 225.0, 'pressure' => 1014.0,
                                       'cloudcover' => 50.0, 'conditions' => 'Partially cloudy', 'icon' => 'partly-cloudy-day', 'stations' => [ 'MOCK' ], 'source' => 'obs' ] ];
+    // As the real one: only the elements asked for, and no datetimeEpoch unless it is one of them
+    $elements = isset( $_GET['elements'] ) ? explode( ',', $_GET['elements'] ) : array_diff( array_keys( $doc['currentConditions'] ), [ 'datetimeEpoch' ] );
+    $doc['currentConditions'] = array_intersect_key( $doc['currentConditions'], array_flip( $elements ) );
     if( $answer === 'nodata' ){
         unset( $doc['currentConditions'] );
     }

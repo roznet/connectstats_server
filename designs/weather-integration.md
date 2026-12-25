@@ -16,7 +16,8 @@ Code: `api/lib/Weather.php`, called by `GarminProcess::fit_extract()`. Table: `w
 - a file is reprocessed (`$with_weather` false)
 - no source is configured
 
-There is no retry: when every source fails, the activity stays without weather. The extract waits at most 10 s per
+There is no retry: when every source fails, or the database refuses the row (logged as an error), the activity
+stays without weather. The extract waits at most 10 s per
 source, far below `queue_task_timeout`, and always saves the session.
 
 ## Sources
@@ -27,13 +28,15 @@ source, far below `queue_task_timeout`, and always saves the session.
 |---|---|---|
 | `source` | `visualCrossing` | `openMeteo` |
 | Needs | `visualCrossingKey` | no key |
-| Asked for | the start time, `include=current` | the hour of the start, `start_hour` = `end_hour`, in GMT |
-| Answer read | `currentConditions` | `hourly.*[0]` |
+| Asked for | the start time, `include=current` (the nearest report, often on the hour) | the hour of the start, `start_hour` = `end_hour`, in GMT |
+| Answer read | `currentConditions`, with `datetimeEpoch` asked for by name in `elements`: it can be missing otherwise | `hourly.*[0]` |
 | Cost | 1 record | 1 call |
 | Limit | the account's plan (429 when over it) | 10,000 calls a day, non-commercial use, attribution required |
 
 The next source is asked on: an HTTP status other than 200, a timeout, an answer that isn't JSON, no temperature, no
 conditions, or values more than an hour away from the start.
+
+Open-Meteo's forecast endpoint also serves past hours, about three months back: far more than the 5 days above.
 
 `weather_sources` in `config.php` sets the sources and their order. Unset, it is both when there is a
 `visualCrossingKey` and none otherwise, so that a server set up without weather doesn't start sending positions out.

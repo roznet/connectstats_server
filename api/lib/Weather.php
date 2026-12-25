@@ -95,9 +95,11 @@ class Weather {
                 'end_hour' => $hour,
             ) );
         }
-        // include=current with a time: the conditions of that hour only, 1 record. Without it a whole day is 24
+        // include=current with a time: the conditions of that hour only, 1 record. Without it a whole day is 24.
+        // elements: datetimeEpoch isn't always in the answer unless it is asked for (seen without a key, December 2026)
         return sprintf( '%s/%.3F,%.3F/%d?', $this->config['url_weather_visual_crossing'] ?? self::URL_VISUAL_CROSSING, $lat, $lon, $start )
             .http_build_query( array( 'unitGroup' => 'metric', 'include' => 'current', 'lang' => 'en', 'contentType' => 'json',
+                                      'elements' => 'datetimeEpoch,temp,humidity,windspeed,winddir,conditions',
                                       'key' => $this->config['visualCrossingKey'] ) );
     }
 
