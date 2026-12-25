@@ -36,7 +36,7 @@
  */
 class ActivityEfforts {
 
-    const VERSION = 1;
+    const VERSION = 2;
 
     /** Seconds */
     const DURATIONS = [
@@ -55,6 +55,13 @@ class ActivityEfforts {
     /** The FIT value 0, "not set": altitudes are stored with an offset of 500 m */
     const NO_ALTITUDE = -500;
     const PACE_SPORTS = [ 'running', 'walking', 'hiking' ];
+    /** Nobody keeps up this speed on foot for TOO_FAST_S (m/s): it is a vehicle, or a ride recorded as the wrong sport */
+    const TOO_FAST = [ 'running' => 7, 'walking' => 5, 'hiking' => 5, 'mountaineering' => 5, 'snowshoeing' => 5 ];
+    const TOO_FAST_S = 60;
+    /** The slower parts of the same trip: around it, as long as every minute is faster than this */
+    const TOO_FAST_AROUND = 4;
+    /** A step faster than any sprinter is a jump of the distance, and counts as this: one alone doesn't make a minute too fast */
+    const FASTEST_STEP = 12.5;
     /** Two efforts closer than this are equal, and the first one is kept (W x s, beats, m, s) */
     const EQUAL = 1e-6;
 
@@ -134,19 +141,23 @@ class ActivityEfforts {
         }
         $hr = $values( function( $v ){ return $v > 0; }, 'heart_rate' );
         $curves['hr'] = self::over_durations( $line, self::rises_of_rate( $line, $hr ), self::DURATIONS['hr'], 1 );
-        if( in_array( $session['sport'] ?? null, self::PACE_SPORTS, true ) ){
-            $distance = $values( function( $v ){ return $v >= 0; }, 'distance' );
-            $furthest = 0;
-            foreach( $distance as $k => $d ){ // never backwards
-                if( $d !== null ){
-                    $distance[$k] = $furthest = max( $furthest, $d );
-                }
+        $sport = $session['sport'] ?? null;
+        $distance = $values( function( $v ){ return $v >= 0; }, 'distance' );
+        $furthest = 0;
+        foreach( $distance as $k => $d ){ // never backwards
+            if( $d !== null ){
+                $distance[$k] = $furthest = max( $furthest, $d );
             }
-            $curves['pace'] = self::over_distances( $line, self::rises_of_level( $line, $distance, true ), self::DISTANCES );
+        }
+        $too_fast = isset( self::TOO_FAST[$sport] ) ? self::too_fast( $line, $distance, self::TOO_FAST[$sport] ) : [];
+        if( in_array( $sport, self::PACE_SPORTS, true ) ){
+            $rises = array_replace( self::rises_of_level( $line, $distance, true ), $too_fast );
+            $curves['pace'] = self::over_distances( $line, $rises, self::DISTANCES );
         }
         if( ! ActivityMetrics::is_resort_skiing( $session ) ){
             $altitude = $values( function( $v ){ return $v > self::NO_ALTITUDE; }, 'enhanced_altitude', 'altitude' );
-            $climb = self::over_durations( $line, self::rises_of_level( $line, $altitude, false ), self::DURATIONS['climb_rate'], 3600 );
+            $rises = array_replace( self::rises_of_level( $line, $altitude, false ), $too_fast );
+            $climb = self::over_durations( $line, $rises, self::DURATIONS['climb_rate'], 3600 );
             // Only down or flat is no climb
             foreach( $climb as $kind => $points ){
                 $climb[$kind] = $points === null ? null : array_values( array_filter( $points, function( $p ){ return $p[1] > 0; } ) );
@@ -215,7 +226,7 @@ class ActivityEfforts {
      * $stops_with_timer: the device doesn't count what happens in a pause. False: it does, so nothing is known
      * between the records on both sides of one, and that counts for no rise (a cable car taken in a pause).
      */
-    private static function rises_of_level( array $line, array $levels, bool $stops_with_timer ) : array {
+    private static function rises_of_level( array $line, array $levels, bool $stops_with_timer, float $longest_hole = self::LONGEST_HOLE_S ) : array {
         $rises = array_fill( 0, count( $line['clock'] ), null );
         $before = null;
         foreach( $levels as $k => $level ){
@@ -226,7 +237,7 @@ class ActivityEfforts {
                 $first = $line['node'][$before];
                 $last = $line['node'][$k];
                 $seconds = $line['clock'][$last] - $line['clock'][$first];
-                if( $seconds > 0 && $seconds <= self::LONGEST_HOLE_S ){
+                if( $seconds > 0 && $seconds <= $longest_hole ){
                     $paused = $line['at'][$k] - $line['at'][$before] > $seconds;
                     $rate = $paused && ! $stops_with_timer ? 0 : ( $level - $levels[$before] ) / $seconds;
                     for( $n = $first + 1; $n <= $last; $n++ ){
@@ -237,6 +248,59 @@ class ActivityEfforts {
             $before = $k;
         }
         return $rises;
+    }
+
+    /**
+     * The nodes that end a time spent faster than anyone goes on foot, as [node => NULL]: a hole, in which nothing
+     * is known about the effort. Decided on every minute that overlaps the time between two nodes, never on one
+     * record. Pauses don't count in a minute, and a long hole counts with its average speed.
+     */
+    private static function too_fast( array $line, array $distance, float $limit ) : array {
+        $clock = $line['clock'];
+        $last = count( $clock ) - 1;
+        $rises = self::rises_of_level( $line, $distance, true, INF );
+        for( $n = 1; $n <= $last; $n++ ){
+            $rises[$n] = min( $rises[$n] ?? 0, self::FASTEST_STEP * ( $clock[$n] - $clock[$n-1] ) );
+        }
+        $total = self::totals( $rises );
+        $at = function( $c ) use ( $clock, $total, $last ){
+            $n = self::last_at_or_before( $clock, $c );
+            return $total[$n] + ( $n < $last ? ( $total[$n+1] - $total[$n] ) * ( $c - $clock[$n] ) / ( $clock[$n+1] - $clock[$n] ) : 0 );
+        };
+        // As for the best efforts, the fastest minutes start or end on a node
+        $overlapped = function( float $speed ) use ( $clock, $last, $at ) : array {
+            $nodes = [];
+            foreach( [ 0, self::TOO_FAST_S ] as $before ){
+                $marked = 0; // the windows come in order: no need to mark twice
+                for( $n = 0; $n <= $last; $n++ ){
+                    $from = $clock[$n] - $before;
+                    $to = $from + self::TOO_FAST_S;
+                    if( $from < 0 || $to > $clock[$last] || $at( $to ) - $at( $from ) <= $speed * self::TOO_FAST_S + self::EQUAL ){
+                        continue;
+                    }
+                    $first = self::last_at_or_before( $clock, $from );
+                    $first += $clock[$first] < $from ? 1 : 0;
+                    for( $k = max( 1, $first, $marked + 1 ); $k <= $last && $clock[$k-1] <= $to; $k++ ){
+                        $nodes[$k] = null;
+                        $marked = $k;
+                    }
+                }
+            }
+            return $nodes;
+        };
+        $too_fast = $overlapped( $limit );
+        if( count( $too_fast ) == 0 ){
+            return [];
+        }
+        $around = $overlapped( self::TOO_FAST_AROUND );
+        foreach( [ 1, -1 ] as $step ){
+            for( $n = $step > 0 ? 1 : $last; $n >= 1 && $n <= $last; $n += $step ){
+                if( array_key_exists( $n, $around ) && array_key_exists( $n - $step, $too_fast ) ){
+                    $too_fast[$n] = null;
+                }
+            }
+        }
+        return $too_fast;
     }
 
     private static function totals( array $rises ) : array {
