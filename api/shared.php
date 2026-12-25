@@ -89,6 +89,7 @@ include_once( 'lib/ActivityMetrics.php' );
 include_once( 'lib/HealthSummary.php' );
 include_once( 'lib/Health.php' );
 include_once( 'lib/Weather.php' );
+include_once( 'lib/UserDeletion.php' );
 
 class garmin_sql extends sql_helper{
 	function __construct() {

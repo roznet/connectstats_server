@@ -92,6 +92,7 @@ setup/
     test_full.py           # Destructive integration test
     test_mcp.py            # MCP sign-in, with the MCP service running
     test_mcp_app.py        # The app's MCP endpoints, part of full
+    test_delete_user.py    # Deleting one user, part of full
     test_bugreport.py      # Bug report uploads and their limits, part of full
 ```
 
@@ -121,7 +122,7 @@ Requires at least one user with token_id 1 and 2 in the DB:
 - `validateuser` → JSON with `token_id`
 - File with invalid `activity_id` → graceful error (not 500)
 
-### `full` — End-to-End Integration (420 tests)
+### `full` — End-to-End Integration (442 tests)
 
 Destructive — resets the database, then:
 0. **Push notifications (unit)**: `php setup/test_notifications.php`, see [notifications](notifications.md#testing). It also runs on its own, with no database
@@ -145,6 +146,7 @@ Destructive — resets the database, then:
 9d. **MCP notices and history (integration)**: `php setup/test_mcp_notices_db.php` ([notifications](notifications.md), Testing); also the conversion of a user's FIT files: newest first, resumed, a failing file tried again then skipped, never `done` when the list can't be read
 9e. **The app's MCP endpoints** (`test_mcp_app.py`, over HTTP): every endpoint refuses a wrong token, another user's, an OAuth 1.0 login (403, not 401) and the wrong method; pairing from another login or user, too late, twice, refused, an unclear answer; off the allow-list; the list and disconnect are the user's own; logout ends all of it and leaves logins, Garmin access and other users alone; 503 when the database fails
 9f. **Bug report uploads** (`test_bugreport.py`): what is kept, the form's token, one notification per report, the limit per address (`X-Forwarded-For`, believed from the Docker network), the day's and total space (sizes written in the table). Not covered: the free disk floor, the email itself
+9g. **Deleting a user** (`test_delete_user.py`): the gates of `delete_user.php` (confirmation code, one user, not over the web, not the smoke account), a stored file or a table that fails, then nothing left in any table with a user column while another user keeps every row, a notification shared by both, OAuth 1.0, Garmin not confirming ([user-deletion](user-deletion.md))
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
 ### `mcp`: MCP Sign-in, Both Real Sides (84 tests)
