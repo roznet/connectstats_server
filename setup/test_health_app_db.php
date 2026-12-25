@@ -72,7 +72,7 @@ $x = function( $s ) use ( $sql ){
 function cleanup(){
     global $x, $queue, $first_task;
     $ids = implode( ',', array_keys( USERS ) );
-    foreach( [ 'health_summaries', 'health_daily', 'health_settings', 'backfills', 'users' ] as $table ){
+    foreach( [ 'health_summaries', 'health_daily', 'health_settings', 'backfills', 'mcp_connections', 'mcp_pairings', 'users' ] as $table ){
         $x( "DELETE FROM `$table` WHERE cs_user_id IN ($ids)" );
     }
     $x( sprintf( "DELETE FROM garmin_oauth2 WHERE userId IN ('%s')", implode( "','", USERS ) ) );
@@ -307,8 +307,19 @@ check( ! $q( 'SELECT 1 FROM health_daily WHERE cs_user_id = ' . A ) && ! $q( 'SE
 check( dates( $app->days( B, '' ) ) == [ '2026-01-01' ], 'another user keeps theirs' );
 check( $app->turn_off( A ), 'off twice' );
 $x( 'UPDATE health_settings SET disabled_ts = NULL WHERE cs_user_id = ' . A );
+// What the user allowed Claude before
+$both = 'activities:read health:read';
+foreach( [ [ A, $both ], [ A, 'activities:read' ], [ A, 'health:read' ], [ B, $both ] ] as $i => $c ){
+    $x( sprintf( "INSERT INTO mcp_connections (cs_user_id, pairing_id, client_id, client_name, browser, scopes, created_at, expires_at) VALUES (%d, %d, 'c', 'c%d', '', '%s', 1, 4000000000)", $c[0], 990211000 + $i, $i, $c[1] ) );
+}
+$x( sprintf( "INSERT INTO mcp_pairings (cs_user_id, code_hash, scopes, pairing_state, created_at, expires_at) VALUES (%d, 'ha', '%s', 'allowed', 1, 4000000000)", A, $both ) );
+$allowed = fn() => array_column( $q( 'SELECT client_name, CONCAT(scopes, IF(revoked_at IS NULL, \'\', \' ended\')) AS s FROM mcp_connections WHERE cs_user_id IN (' . A . ',' . B . ')' ), 's', 'client_name' );
 sleep( 1 );
 check( $app->turn_on( A, $error ) === 'on' && count( backfills( A ) ) == 9, 'on again: Garmin is asked again, at once as it\'s granted', backfills( A ) );
+check( $allowed() == [ 'c0' => 'activities:read', 'c1' => 'activities:read', 'c2' => 'health:read ended', 'c3' => $both ], 'on again: Claude has to ask for health again, the rest and other users stay', $allowed() );
+check( $q( 'SELECT scopes FROM mcp_pairings WHERE cs_user_id = ' . A )[0]['scopes'] === 'activities:read', 'nor does a code allowed before give it' );
+$x( "UPDATE mcp_connections SET scopes = '$both' WHERE client_name = 'c0' AND cs_user_id = " . A );
+check( $app->turn_on( A, $error ) === 'on' && $health->enable( A ) && $allowed()['c0'] === $both, 'on when it is on: what is allowed stays', $allowed() );
 push( 'dailies' );
 $r = $app->days( A, $cursor );
 check( $r['reset'] && dates( $r ) == [ '2026-12-18' ], 'a phone with the older cursor is told to start again', $r );
