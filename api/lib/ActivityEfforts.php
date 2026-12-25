@@ -36,16 +36,16 @@
  */
 class ActivityEfforts {
 
-    const VERSION = 2;
+    const VERSION = 3;
 
     /** Seconds */
     const DURATIONS = [
-        'power' => [ 5, 15, 30, 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ],
-        'hr' => [ 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ],
-        'climb_rate' => [ 600, 1200, 1800, 3600 ],
+        'power' => [ 5, 15, 30, 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400, 7200, 10800 ],
+        'hr' => [ 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400, 7200, 10800 ],
+        'climb_rate' => [ 600, 1200, 1800, 3600, 5400, 7200 ],
     ];
     /** Metres, for `pace` */
-    const DISTANCES = [ 400, 1000, 1609.344, 5000, 10000, 21097.5 ];
+    const DISTANCES = [ 400, 1000, 1609.344, 5000, 10000, 21097.5, 30000, 42195 ];
     const METRICS = [ 'power', 'hr', 'pace', 'climb_rate' ];
 
     /** No window goes over a longer hole in the recording: MAX_WEIGHT_S of the streams */

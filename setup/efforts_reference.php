@@ -9,11 +9,11 @@
  * Simplifications that the cases respect: whole seconds, and standing still from the speed alone.
  */
 
-const REFERENCE_SECONDS = [ 'power' => [ 5, 15, 30, 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ],
-                            'hr' => [ 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400 ], 'climb_rate' => [ 600, 1200, 1800, 3600 ] ];
+const REFERENCE_SECONDS = [ 'power' => [ 5, 15, 30, 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400, 7200, 10800 ],
+                            'hr' => [ 60, 120, 180, 300, 480, 600, 720, 1200, 1800, 2700, 3600, 5400, 7200, 10800 ], 'climb_rate' => [ 600, 1200, 1800, 3600, 5400, 7200 ] ];
 /** On foot, in m/s: too fast for a minute, and the parts around it as long as they stay faster than the second */
 const REFERENCE_TOO_FAST = [ 'running' => [ 7, 4 ], 'walking' => [ 5, 4 ], 'hiking' => [ 5, 4 ] ];
-const REFERENCE_METRES = [ 400, 1000, 1609.344, 5000, 10000, 21097.5 ];
+const REFERENCE_METRES = [ 400, 1000, 1609.344, 5000, 10000, 21097.5, 30000, 42195 ];
 
 /** The expected curves of one session: metric => [points, joined] */
 function reference_curves( array $session, array $columns, array $events, bool $single ) : array {
@@ -290,6 +290,8 @@ function reference_cases() : array {
     $both['sessions'] = [ [ 'sport' => 'cycling', 'start_time' => CASE_START, 'total_elapsed_time' => 800 ],
                           [ 'sport' => 'running', 'start_time' => CASE_START + 800, 'total_elapsed_time' => 601 ] ];
     $cases['multisport'] = [ 'A ride, then a run: each its own points, from its own start', $both ];
+    $cases['marathon'] = [ 'Over 3 h, uphill for the first 2 h 30, with a stop of 60 s before a faster end: the longest points, unbroken and joined', invented( 'running', 12660, function( $t ){
+        return [ $t <= 11000 ? 250 : 290, $t <= 11000 ? 150 : 165, $t <= 11000 ? 3.9 : 4.4, $t <= 9000 ? 0.1 : -0.05 ]; }, $every( 20 ), [ [ 11000, 11060 ] ] ) ];
     $out = [];
     foreach( $cases as $name => [ $about, $input ] ){
         $expected = [];
@@ -306,7 +308,8 @@ if( PHP_SAPI === 'cli' && realpath( $argv[0] ) === __FILE__ ){
         fwrite( STDERR, "Usage: php efforts_reference.php --write\n" );
         exit( 2 );
     }
-    foreach( reference_cases() as $name => $case ){
+    $cases = reference_cases(); // half a minute: every window of a long one
+    foreach( $cases as $name => $case ){
         // One line per column and per curve, to read a change in a diff
         $lines = [];
         foreach( $case as $key => $value ){
@@ -316,5 +319,5 @@ if( PHP_SAPI === 'cli' && realpath( $argv[0] ) === __FILE__ ){
         }
         file_put_contents( __DIR__ . "/efforts_cases/$name.json", "{\n " . implode( ",\n ", $lines ) . "\n}\n" );
     }
-    printf( "%d cases written\n", count( reference_cases() ) );
+    printf( "%d cases written\n", count( $cases ) );
 }

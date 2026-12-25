@@ -52,7 +52,7 @@ function same( ?array $got, ?array $expected ) : bool {
 }
 
 $files = glob( __DIR__ . '/efforts_cases/*.json' );
-check( 'the shared cases are there', count( $files ) == 16, count( $files ) );
+check( 'the shared cases are there', count( $files ) == 17, count( $files ) );
 foreach( $files as $file ){
     $case = json_decode( file_get_contents( $file ), true );
     $rows = efforts( $case );
@@ -89,6 +89,11 @@ check( 'a ride as a run: nothing for pace', $case( 'ride_as_a_run' )[0]['pace'] 
 check( 'a jump of the distance: 5 km go over it', $point( $case( 'distance_jump' )[0]['pace']['points'], 5000 ) !== null );
 $fast = $case( 'fast_400' )[0];
 check( 'a fast 400 m stays, and the runs over it', $point( $fast['pace']['points'], 400 )[1] == 57 && $point( $fast['pace']['points'], 1000 )[1] == 181.8, $fast['pace'] );
+$long = $case( 'marathon' )[0];
+check( 'marathon: before the stop, at 3.9 m/s', $point( $long['pace']['points'], 42195 )[1] == 10819.2, $long['pace'] );
+check( 'marathon: joined, with 1600 s at 4.4 m/s', abs( $point( $long['pace']['joined'], 42195 )[1] - ( 1600 + ( 42195 - 1600 * 4.4 ) / 3.9 ) ) < 0.11 && $point( $long['pace']['joined'], 42195 )[4] == 60, $long['pace'] );
+check( '3 h: 250 W, and joined with 1600 s at 290 W', $point( $long['power']['points'], 10800 )[1] == 250 && $point( $long['power']['joined'], 10800 )[1] == round( 250 + 40 * 1600 / 10800, 1 ), $long['power'] );
+check( '2 h of climb at 360 m/h', $point( $long['climb_rate']['points'], 7200 )[1] == 360, $long['climb_rate'] );
 
 // No record at all isn't a metric that wasn't recorded
 $session = [ 'sport' => 'cycling', 'start_time' => 1000, 'total_elapsed_time' => 900 ];

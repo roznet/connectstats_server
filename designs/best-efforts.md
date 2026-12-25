@@ -21,12 +21,12 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 
 | Metric | Points |
 |---|---|
-| `power` | 5, 15, 30 s, 1, 2, 3, 5, 8, 10, 12, 20, 30, 45, 60, 90 min |
+| `power` | 5, 15, 30 s, 1, 2, 3, 5, 8, 10, 12, 20, 30, 45, 60, 90 min, 2, 3 h |
 | `hr` | the same, from 1 min |
-| `pace` (on foot) | 400 m, 1 km, 1 mile, 5 km, 10 km, half marathon |
-| `climb_rate` | 10, 20, 30, 60 min |
+| `pace` (on foot) | 400 m, 1 km, 1 mile, 5 km, 10 km, half marathon, 30 km, marathon |
+| `climb_rate` | 10, 20, 30, 60, 90 min, 2 h |
 
-3, 5, 8, 12 and 20 min are there for critical power and threshold estimates later.
+3, 5, 8, 12 and 20 min are there for critical power and threshold estimates later. The points are the same for every sport, and the longest are there for marathons, long rides and long climbs (issue #93, version 3). One more costs a few bytes per activity, but the history has to run again: add several at once.
 
 **Rules**
 - **The main value never crosses a pause.** When joining across pauses gives a better one, it is stored too, with the paused seconds. The tool shows the unbroken one first.
@@ -70,7 +70,7 @@ A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, 
 
 ### How it is proved
 
-`setup/efforts_cases/*.json`: 16 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, a jump of the distance). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
+`setup/efforts_cases/*.json`: 17 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, a jump of the distance, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
 
 ### Why not the app's algorithm
 
@@ -161,7 +161,7 @@ Tracks, in the cloud: 0.16 s for a 12-hour file. A search over 3,000 tracks of 6
 
 ## Tools
 
-### `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source)` (built)
+### `get_best_efforts(metric, sport, start_date, end_date, activity_id, hr_source, top)` (built)
 
 `mcp_server/connectstats_mcp/efforts.py`. Scope `activities:read`. For a date range, or for one activity.
 
@@ -170,6 +170,7 @@ Tracks, in the cloud: 0.16 s for a 12-hour file. A search over 3,000 tracks of 6
 - A better value across pauses is next to the unbroken one, in `across_pauses`.
 - Dates and sport are the activity's (`activities`), as in the other tools. Rows are found by the index, then by `file_id` for the few activities whose Garmin start time isn't the file's.
 - Without a sport, power on foot and on a bike are mixed: the answer says to ask for one sport.
+- **`top`** (1 to 10): `next_best` adds rank 2 and on. One effort per activity, as only its best window is stored; overlapping windows of one ride would fill the list anyway. It never goes over a pause, so marathons with a stop are missing from it: `next_best_across_pauses` is the ranking that allows them, shown when it differs. Not with `activity_id`.
 - Two periods are two calls.
 - A higher heart rate curve isn't better fitness, only a harder effort. The tool's description says so.
 
