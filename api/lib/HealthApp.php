@@ -112,16 +112,16 @@ class HealthApp {
     }
 
     /**
-     * OFF, ON or NEEDS_PERMISSION. A user whose flag is on has a state even when health isn't
-     * offered to them (any more), so that they can turn it off.
+     * OFF, ON or NEEDS_PERMISSION. A user whose flag is on, or who has data kept, has a state even
+     * when health isn't offered to them (any more), so that they can turn it off and delete it.
      * @return string|null|false NULL: not offered. false: the database failed
      */
     function state($cs_user_id) {
         return $this->guarded(function () use ($cs_user_id) {
-            $user = $this->rows('SELECT u.userId, h.enabled FROM users u LEFT JOIN health_settings h ON h.cs_user_id = u.cs_user_id WHERE u.cs_user_id = ?',
+            $user = $this->rows('SELECT u.userId, h.enabled, EXISTS (SELECT 1 FROM health_summaries s WHERE s.cs_user_id = u.cs_user_id) AS kept FROM users u LEFT JOIN health_settings h ON h.cs_user_id = u.cs_user_id WHERE u.cs_user_id = ?',
                                 'i', intval($cs_user_id))[0] ?? NULL;
             if (!$user || !intval($user['enabled'])) {
-                return $user && $this->is_offered($cs_user_id) ? self::OFF : NULL;
+                return $user && (intval($user['kept']) || $this->is_offered($cs_user_id)) ? self::OFF : NULL;
             }
             // No credentials: Garmin sends nothing until a new login, which asks for the permission.
             // Permissions that were never read: nothing known to complain about
@@ -139,7 +139,8 @@ class HealthApp {
      */
     function turn_on($cs_user_id, &$error) {
         $state = $this->state($cs_user_id);
-        if ($state === NULL) {
+        // Off, with data kept: they can delete it, not turn it on
+        if ($state === NULL || ($state === self::OFF && !$this->is_offered($cs_user_id))) {
             $error = 'not_allowed';
             return false;
         }
@@ -153,9 +154,14 @@ class HealthApp {
         return $state ?: self::ON;
     }
 
-    /** Off, and the user's health data deleted. @return bool */
+    /** Off. The data stays, and shows again when it's turned on. @return bool */
     function turn_off($cs_user_id) {
-        return $this->process->health()->disable($cs_user_id) !== false;
+        return $this->process->health()->disable($cs_user_id);
+    }
+
+    /** Off, and all the user's health data deleted. @return bool */
+    function delete($cs_user_id) {
+        return $this->process->health()->delete_users([$cs_user_id]) !== false;
     }
 
     // =========================================================================

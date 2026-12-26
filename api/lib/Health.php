@@ -33,8 +33,9 @@
  *   record, latest version only) and `health_daily` (the day's numbers), in one transaction.
  * - 200 once stored, 503 when the database failed (Garmin retries hourly for 7 days; storing
  *   is idempotent), 400 for a body that isn't a JSON object.
- * - Turning the flag off deletes the user's health rows. Storing and disabling both take the
- *   settings row's lock, so a push in flight can't store after the delete.
+ * - Turning the flag off keeps the user's health rows, out of everybody's reach: Garmin wouldn't send
+ *   them again. Deleting them is a choice of its own (delete_users). Storing, turning off and deleting
+ *   all take the settings row's lock, so a push in flight can't store after either.
  * - That lock also makes the pushes of one user wait for each other: a day's row can depend on
  *   records of two types (HealthSummary::derived()), which a watch sync sends at the same moment.
  *   Side by side, each push would miss the other's record.
@@ -120,10 +121,22 @@ class Health {
     }
 
     /**
+     * Turn the flag off and keep what is stored. Nothing reads it while the flag is off.
+     * @return bool false if the database failed
+     */
+    function disable($cs_user_id) {
+        return $this->turn_off_users([$cs_user_id], false) !== false;
+    }
+
+    /**
      * Turn the flag off and delete the users' health rows and health backfills, and nobody else's.
      * @return array|false ['summaries' => n, 'daily' => n] deleted, false if the database failed
      */
-    function disable_users(array $cs_user_ids) {
+    function delete_users(array $cs_user_ids) {
+        return $this->turn_off_users($cs_user_ids, true);
+    }
+
+    private function turn_off_users(array $cs_user_ids, $delete) {
         $ids = array_values(array_unique(array_filter(array_map('intval', $cs_user_ids))));
         $deleted = ['summaries' => 0, 'daily' => 0];
         if (count($ids) == 0) {
@@ -136,17 +149,17 @@ class Health {
         }
         // The settings rows' lock: a push in flight holds it until it commits
         $ok = $this->sql->execute_query("SELECT cs_user_id FROM health_settings WHERE cs_user_id IN ($in) FOR UPDATE") !== false;
-        if ($ok) {
+        if ($ok && $delete) {
             $ok = $this->sql->execute_query("DELETE FROM health_summaries WHERE cs_user_id IN ($in)");
             $deleted['summaries'] = $ok ? $conn->affected_rows : 0;
         }
-        if ($ok) {
+        if ($ok && $delete) {
             $ok = $this->sql->execute_query("DELETE FROM health_daily WHERE cs_user_id IN ($in)");
             $deleted['daily'] = $ok ? $conn->affected_rows : 0;
         }
         if ($ok) {
             // Windows not sent yet stop (their task finds no row), and a backfill after the
-            // flag is turned on again starts from that day, not before the deleted one
+            // flag is turned on again starts from that day: it covers the days it was off
             $ok = $this->sql->execute_query(sprintf("DELETE FROM backfills WHERE cs_user_id IN (%s) AND kind IN ('%s')",
                                                     $in, implode("','", array_keys(Backfill::HEALTH_KINDS))));
         }
@@ -158,10 +171,6 @@ class Health {
             return false;
         }
         return $deleted;
-    }
-
-    function disable($cs_user_id) {
-        return $this->disable_users([$cs_user_id]);
     }
 
     // =========================================================================
@@ -489,10 +498,11 @@ class Health {
 
     /**
      * Daily cleanup (designs/health-mcp.md, "Logout and deregistration don't delete at once"):
-     * - users with the flag on and no Garmin OAuth 2.0 credentials are marked disconnected,
-     *   and unmarked once they're back;
+     * - users with the flag on, or off with data kept, and no Garmin OAuth 2.0 credentials are
+     *   marked disconnected, and unmarked once they're back;
      * - after DISCONNECTED_DAYS disconnected their data is deleted and the flag turned off;
-     * - health rows of users whose flag is off (none should exist) are deleted.
+     * - health rows of users without settings (none should exist) are deleted. Not those of users
+     *   whose flag is off: they kept them.
      *
      * @return array what was (or, without $execute, would be) done: lists of cs_user_id
      */
@@ -501,15 +511,17 @@ class Health {
         $ids = function ($query) {
             return array_map('intval', $this->sql->query_field_as_array($query, 'cs_user_id') ?: []);
         };
+        $has_data = '(h.enabled = 1 OR EXISTS (SELECT 1 FROM health_summaries s WHERE s.cs_user_id = h.cs_user_id) '
+                  . 'OR EXISTS (SELECT 1 FROM health_daily d WHERE d.cs_user_id = h.cs_user_id))';
         $report = [
             'disconnected' => $ids('SELECT h.cs_user_id FROM health_settings h LEFT JOIN garmin_oauth2 g ON g.userId = h.userId '
-                                   . 'WHERE h.enabled = 1 AND h.disconnected_ts IS NULL AND g.userId IS NULL'),
+                                   . "WHERE $has_data AND h.disconnected_ts IS NULL AND g.userId IS NULL"),
             'reconnected' => $ids('SELECT h.cs_user_id FROM health_settings h JOIN garmin_oauth2 g ON g.userId = h.userId '
                                   . 'WHERE h.disconnected_ts IS NOT NULL'),
             'expired' => $ids(sprintf('SELECT h.cs_user_id FROM health_settings h LEFT JOIN garmin_oauth2 g ON g.userId = h.userId '
-                                      . 'WHERE h.enabled = 1 AND g.userId IS NULL AND h.disconnected_ts < DATE_SUB(NOW(), INTERVAL %d DAY)', $days)),
+                                      . 'WHERE ' . $has_data . ' AND g.userId IS NULL AND h.disconnected_ts < DATE_SUB(NOW(), INTERVAL %d DAY)', $days)),
             'orphans' => $ids('SELECT DISTINCT d.cs_user_id FROM (SELECT DISTINCT cs_user_id FROM health_summaries UNION SELECT DISTINCT cs_user_id FROM health_daily) d '
-                              . 'LEFT JOIN health_settings h ON h.cs_user_id = d.cs_user_id WHERE h.enabled IS NULL OR h.enabled = 0'),
+                              . 'LEFT JOIN health_settings h ON h.cs_user_id = d.cs_user_id WHERE h.cs_user_id IS NULL'),
             'deleted' => ['summaries' => 0, 'daily' => 0],
             'ok' => true,
         ];
@@ -526,7 +538,7 @@ class Health {
         }
         $delete = array_merge($report['expired'], $report['orphans']);
         if (count($delete)) {
-            $deleted = $this->disable_users($delete);
+            $deleted = $this->delete_users($delete);
             if ($deleted === false) {
                 $report['ok'] = false;
             } else {

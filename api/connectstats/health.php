@@ -31,13 +31,14 @@
  * Usage (from api/connectstats):
  *   php health.php <cs_user_id>                     show the state: flag, permission, rows per type, backfills
  *   php health.php <cs_user_id> --enable            turn the flag on (source 'admin')
- *   php health.php <cs_user_id> --disable           turn it off and DELETE the user's health data
+ *   php health.php <cs_user_id> --disable           turn it off, keep the user's health data
+ *   php health.php <cs_user_id> --delete            turn it off and DELETE the user's health data
  *   php health.php <cs_user_id> --backfill=N        ask Garmin for N more days of every health type,
  *                                                   before what was already requested. Garmin's
  *                                                   limit: 30 days back from today
  *   php health.php <cs_user_id> --rebuild           recompute health_daily from health_summaries
  *   php health.php --cleanup [--days=30]            daily cleanup: disconnected users, then delete
- *                                                   after --days, and rows of users whose flag is off
+ *                                                   after --days, and rows of users without settings
  *
  * Nothing changes without --execute: it shows what it would do.
  */
@@ -47,7 +48,7 @@ include_once('../shared.php');
 $options = [];
 $args = [];
 foreach (array_slice($argv ?? [], 1) as $arg) {
-    if (preg_match('/^--(execute|help|enable|disable|rebuild|cleanup)$/', $arg, $m)) {
+    if (preg_match('/^--(execute|help|enable|disable|delete|rebuild|cleanup)$/', $arg, $m)) {
         $options[$m[1]] = true;
     } else if (preg_match('/^--(backfill|days)=(\d+)$/', $arg, $m)) {
         $options[$m[1]] = intval($m[2]);
@@ -55,8 +56,8 @@ foreach (array_slice($argv ?? [], 1) as $arg) {
         $args[] = $arg;
     }
 }
-$actions = array_intersect(['enable', 'disable', 'rebuild', 'backfill'], array_keys($options));
-$usage = "Usage: php health.php <cs_user_id> [--enable | --disable | --backfill=N | --rebuild] [--execute]\n"
+$actions = array_intersect(['enable', 'disable', 'delete', 'rebuild', 'backfill'], array_keys($options));
+$usage = "Usage: php health.php <cs_user_id> [--enable | --disable | --delete | --backfill=N | --rebuild] [--execute]\n"
        . "       php health.php --cleanup [--days=30] [--execute]\n";
 if (isset($options['help']) || count($actions) > 1 || (isset($options['cleanup']) ? count($args) != 0 || count($actions) : count($args) != 1)) {
     echo $usage;
@@ -76,7 +77,7 @@ if (isset($options['cleanup'])) {
     printf("%sNewly disconnected (no Garmin credentials): %s\n", $execute ? '' : '[dry run] ', $list($report['disconnected']));
     printf("Back after a disconnection: %s\n", $list($report['reconnected']));
     printf("Disconnected for over %d days (data deleted, flag off): %s\n", $days, $list($report['expired']));
-    printf("Health rows of users whose flag is off (deleted): %s\n", $list($report['orphans']));
+    printf("Health rows of users without settings (deleted): %s\n", $list($report['orphans']));
     if ($execute) {
         printf("Deleted %d summaries, %d daily rows\n", $report['deleted']['summaries'], $report['deleted']['daily']);
     } else {
@@ -133,7 +134,8 @@ $action = reset($actions);
 if (!$execute) {
     $what = [
         'enable' => 'turn the flag on',
-        'disable' => 'turn the flag off and delete all the health data above',
+        'disable' => 'turn the flag off and keep the health data above',
+        'delete' => 'turn the flag off and delete all the health data above',
         'rebuild' => 'recompute health_daily from health_summaries',
         'backfill' => sprintf('ask Garmin for %d more days of each health type, at most %d days back from today', $options['backfill'] ?? 0, Backfill::HEALTH_MAX_DAYS),
     ];
@@ -152,7 +154,11 @@ switch ($action) {
         }
         break;
     case 'disable':
-        $deleted = $health->disable($cs_user_id);
+        $ok = $health->disable($cs_user_id);
+        echo $ok ? "Flag off, the data is kept\n" : "Failed, nothing changed\n";
+        break;
+    case 'delete':
+        $deleted = $health->delete_users([$cs_user_id]);
         $ok = $deleted !== false;
         echo $ok ? sprintf("Flag off, deleted %d summaries and %d daily rows\n", $deleted['summaries'], $deleted['daily']) : "Failed, nothing deleted\n";
         break;

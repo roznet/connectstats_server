@@ -448,7 +448,7 @@ class McpPairing {
 
     /**
      * Take health out of what the user allowed so far: they are turning health data on again, and
-     * a yes from before they turned it off doesn't count for the new data. Connections keep the
+     * a yes from before they turned it off doesn't count any more. Connections keep the
      * rest, and get health by connecting again. One that had health only is ended.
      * In the caller's transaction (Health::enable()), so that health is never on without it.
      * @return bool false if the database failed

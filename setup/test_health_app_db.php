@@ -183,9 +183,9 @@ $p->api_config['health_allowed_users'] = [];
 check( $app->state( A ) === 'on' && $app->turn_on( A, $error ) === 'on', 'taken off the list with health on: still sees it, to turn it off' );
 $p->api_config['health_allowed_users'] = $allowed;
 $x( 'RENAME TABLE health_settings TO health_settings_gone' );
-$failed = [ $app->state( A ), $app->days( A, '' ), $app->day( A, '2026-12-18' ), $app->turn_on( A, $error ), $error, $app->turn_off( A ), $p->health_for_app( A ) ];
+$failed = [ $app->state( A ), $app->days( A, '' ), $app->day( A, '2026-12-18' ), $app->turn_on( A, $error ), $error, $app->turn_off( A ), $app->delete( A ), $p->health_for_app( A ) ];
 $x( 'RENAME TABLE health_settings_gone TO health_settings' );
-check( $failed === [ false, false, false, false, 'database', false, [] ], 'a database failure is neither off nor an empty list', $failed );
+check( $failed === [ false, false, false, false, 'database', false, false, [] ], 'a database failure is neither off nor an empty list', $failed );
 
 // --- the cursor
 
@@ -302,7 +302,11 @@ check( HealthApp::stages( [ 'deep' => 'x', 'rem' => [ [ 'startTimeInSeconds' => 
 
 fwrite( STDOUT, "Off and on\n" );
 $cursor = $app->days( A, '' )['cursor'];
-check( $app->turn_off( A ) && $app->state( A ) === 'off' && $app->days( A, $cursor ) === NULL, 'off' );
+$rows_of = fn() => [ $q( 'SELECT COUNT(*) AS n FROM health_daily WHERE cs_user_id = ' . A )[0]['n'], $q( 'SELECT COUNT(*) AS n FROM health_summaries WHERE cs_user_id = ' . A )[0]['n'] ];
+$stored = $rows_of();
+check( $app->turn_off( A ) && $app->state( A ) === 'off' && $app->days( A, $cursor ) === NULL && $app->day( A, '2026-12-18' ) === NULL, 'off: nothing can be read' );
+check( $stored[0] > 0 && $rows_of() == $stored && backfills( A ) == [], 'but it is kept', $rows_of() );
+check( $app->delete( A ) && $app->state( A ) === 'off', 'delete, when it is off' );
 check( ! $q( 'SELECT 1 FROM health_daily WHERE cs_user_id = ' . A ) && ! $q( 'SELECT 1 FROM health_summaries WHERE cs_user_id = ' . A ) && backfills( A ) == [], 'nothing left' );
 check( dates( $app->days( B, '' ) ) == [ '2026-01-01' ], 'another user keeps theirs' );
 check( $app->turn_off( A ), 'off twice' );

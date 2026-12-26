@@ -1226,10 +1226,14 @@ def _test_health_data(client: ConnectStatsClient, config: Config, suite: TestSui
     _run_php("health.php", [str(cs_user_id), "--disable"], cs_dir, verbose=suite.verbose)
     suite.check(_health_flag(config, cs_user_id) == 1 and _health_rows(config, cs_user_id) == (2, 1),
                 "health.php --disable without --execute keeps the data")
-    suite.start_test("health.php --disable --execute deletes the data")
+    suite.start_test("health.php --disable --execute keeps the data")
     ok = _run_php("health.php", [str(cs_user_id), "--disable", "--execute"], cs_dir, verbose=suite.verbose)
+    suite.check(ok and _health_flag(config, cs_user_id) == 0 and _health_rows(config, cs_user_id) == (2, 1),
+                "health.php --disable --execute keeps the data")
+    suite.start_test("health.php --delete --execute deletes the data")
+    ok = _run_php("health.php", [str(cs_user_id), "--delete", "--execute"], cs_dir, verbose=suite.verbose)
     suite.check(ok and _health_flag(config, cs_user_id) == 0 and _health_rows(config, cs_user_id) == (0, 0),
-                "health.php --disable --execute deletes the data")
+                "health.php --delete --execute deletes the data")
 
     suite.start_test("health.php --cleanup runs")
     ok = _run_php("health.php", ["--cleanup", "--execute"], cs_dir, verbose=suite.verbose)

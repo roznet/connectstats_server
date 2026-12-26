@@ -343,12 +343,12 @@ Three endpoints for the user's own Garmin health days and the switch. Code: `api
 | `"on"` | On. Garmin sends the data by itself |
 | `"needs_permission"` | On, but the last Garmin login didn't grant health (or there is none): nothing arrives. Offer a new login |
 
-Treat any other value as absent. It is offered to the users listed in the config key `health_allowed_users`; one whose switch is on has the field anyway, so that they can turn it off.
+Treat any other value as absent. It is offered to the users listed in the config key `health_allowed_users`; one whose switch is on, or who has data kept, has the field anyway, so that they can turn it off and delete it.
 
 **All of them**
 - `Authorization` and `token_id` as everywhere. Reading also works with an OAuth 1.0 login; the switch needs `Bearer <server_token>`.
 - Errors are `{"error": "<value>"}`: 400 `bad_request`, 400 `confirmation_needed`, 403 `health_off`, 403 `not_allowed`, 403 `login_needed` (an OAuth 1.0 login: offer a new one, it's not a sign-out), 405 `method_not_allowed`, 503 `database` (nothing is known: try again). 401 has an empty body, as elsewhere.
-- **`health_off`**: the switch is off, so the server has nothing. It's checked at every call. Delete the health data on the phone: the user may have turned it off on another device.
+- **`health_off`**: the switch is off, so nothing can be read. It's checked at every call. Delete the health data on the phone: the user may have turned it off on another device.
 - `null` is a value that wasn't measured, never 0. Units are in the names, times are epoch seconds.
 
 **`GET /api/connectstats/health_days`**: the days that changed since the last sync. `since` is the `cursor` of the last answer (absent the first time), `limit` the days per page (default and max 200).
@@ -376,7 +376,7 @@ How to sync:
 - `sleep_utc_offset_s` is the time zone of the night: show its times with it, wherever the phone is now.
 - `sleep_s` leaves out the time awake. `sleep_quality` is Garmin's word (`EXCELLENT`, `GOOD`, `FAIR`, `POOR`): show it as Garmin's.
 - `night`: `recorded`, `not_synced` (the watch may still send it) or `no_data`. `day_complete`: the watch has sent the whole day, its values won't grow any more.
-- `data_since` is the first day we have. Say it before turning off: older days than a month don't come back.
+- `data_since` is the first day we have. Say it before deleting: older days than a month don't come back.
 - Averages are the app's own: see `setup/health_cases/README.md` for the definition and the cases to test it with.
 - A day whose only record moved to another date (a weight whose time was corrected) disappears here without notice.
 
@@ -390,12 +390,13 @@ How to sync:
 ```
 `stage` is `deep`, `light`, `rem`, `awake` or `unmeasurable`. Curves are `[time, value]` in time order, with gaps where nothing was measured: don't draw a line across a long one. Body Battery starts with the night, so on the evening before. A date without data has the same shape, with nulls and empty lists.
 
-**`POST /api/connectstats/health_switch`**: fields `enabled`, exactly `1` or `0`, and with `0` also `confirm=delete`.
+**`POST /api/connectstats/health_switch`**: fields `enabled`, exactly `1` or `0`, and with `0` optionally `confirm=delete`.
 ```json
 { "health": "needs_permission" }
 ```
 - **On** is the user's consent, recorded with its time. The answer is `on` or `needs_permission`: then offer a Garmin login, with health and historical data ticked. The last month is asked from Garmin at that login, or at once if it's granted already.
-- **Off deletes all the user's health data on the server**, and Claude can't read it any more either. Ask before: Garmin gives a month back at most, and may refuse a period it has already sent.
+- **Off** (`enabled=0` alone) stops storing and keeps the data on the server. Neither the app nor Claude can read it until it's on again. Then every phone gets it all again (`reset`), and the last month is asked from Garmin, for the days it was off.
+- **Delete** (`enabled=0` and `confirm=delete`) turns it off and deletes all the user's health data on the server. It works when health is off already. Ask before: Garmin gives a month back at most, and may refuse a period it has already sent. Any other value of `confirm` is a `confirmation_needed`, and nothing changes.
 - After off and on again, Claude's connections keep activities and no longer have health: the user connects Claude again to share it. Say so when they turn it on.
 - It's one switch for the user, not for the device.
 

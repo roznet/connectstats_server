@@ -243,7 +243,7 @@ class UserDeletion {
         }
 
         // Takes the lock of the health flag, against a push being stored
-        if ($this->process->health()->disable_users($this->ids) === false) {
+        if ($this->process->health()->delete_users($this->ids) === false) {
             throw new RuntimeException('could not delete the health data');
         }
         $this->delete_mcp();
