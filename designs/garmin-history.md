@@ -1,0 +1,78 @@
+# Garmin history of one's own account
+
+## Overview
+
+Garmin's Health API only pushes what is uploaded after connecting, and its backfill may not reach
+further back than 5 years (`backfill.md`). A Garmin Connect **personal API key** gives access to one's
+own account, with the original files. `setup/garmin_history/` uses it to get years of history.
+
+Two steps, both on the owner's own computer:
+
+1. `fetch.py` downloads the activity list and the original files, as they are.
+2. `clean.py` turns them into what the server stores, corrected where needed. No network, and it can
+   be run again at any time without asking Garmin again.
+
+**Not built: the import into the server.** For the server's owner only for now. A way for other users to
+send their old files needs its own design first (abuse, trust in files the server didn't get from Garmin).
+
+```bash
+withsecrets -k GARMIN_PERSONAL_API_KEY -- python3 setup/garmin_history/fetch.py ~/garmin-history \
+    --start 2011-01-01 --end 2019-12-31
+python3 setup/garmin_history/clean.py ~/garmin-history --fitjson PATH
+python3 setup/garmin_history/test_garmin_history.py    # no network, no fitjson
+```
+
+Python 3.11 or later, no packages. `fitjson` is built from github.com/roznet/FitFileParser.
+
+## Rules
+
+- **The key never goes on the server.** It opens a whole Garmin account, is for personal use only by
+  Garmin's terms, and is read from the environment, never from an argument.
+- **The archive is never in a repository**: GPS tracks and health data. `fetch.py` refuses a folder inside
+  one, and makes it readable by its owner only.
+- **`raw/` is never changed.** Every correction is made in `export/`, which is rebuilt from scratch, and is
+  listed in `export/report.json`.
+
+## The personal API
+
+Seen in December 2026, on `https://personal.connectapi.garmin.com`:
+
+- `POST /personalapitoken-service/personal-api/personal-api-key/token` with `Authorization: ApiKey KEY`
+  answers the bare token, not JSON. It lasts 24 hours.
+- `GET /activitylist-service/activities/search/activities` lists activities by date, in pages.
+- `GET /download-service/files/activity/ID` answers a zip with the original file: FIT, or TCX for the oldest.
+- Garmin publishes no rate limit. `fetch.py` asks one thing at a time with a pause, waits on 429 and 5xx
+  (3 times, or as long as `Retry-After` says), then stops. Running it again resumes.
+
+The list is not resumed half way, as its pages are by offset: an interrupted list starts again.
+
+## The export
+
+- `activities.jsonl`: an activity per line, as an entry of Garmin's `activities` push, without `userId`.
+  `summaryId` is the Garmin Connect activity id in both APIs, so an activity the server has is recognised.
+- `files.jsonl`: `summaryId`, `startTimeInSeconds`, `fileType`, `path`, `bytes`, `sha256`.
+- `report.json`: by activity, `fixes` (corrected), `doubts` (kept as it is, worth knowing), `duplicate_of`
+  (left out).
+
+## Corrections
+
+| What | Why |
+|---|---|
+| **Dates in the file** more than a day away from Garmin's start are all moved by the difference (`fitdates.py`) | A watch whose clock was never set counts from when it was switched on, which reads as 31 Dec 1989. `activity_metrics` and the app take dates from the file. Garmin's summary has the right start. The result is parsed again to check it. A file whose clock was set on the way is left alone, with a doubt |
+| **`deviceName`** from the file's `creator` device | The personal API doesn't give it |
+| **Same recording uploaded twice** (same start, duration and distance): one is kept | It would count twice in every total. The one kept has a file and a real type, then the lowest id |
+| **`_V2` types** get their former name | The app doesn't know them and drops the activity |
+| **Maximum speed** that isn't possible for the sport is left out, with its pace | A GPS jump. Missing is better than wrong |
+| **Zeros** that mean "not measured" are left out (distance, speed, heart rate...) | As in Garmin's pushes |
+
+Activities that overlap without being the same are both kept, with a doubt.
+
+## For the import
+
+- **Replace the summaries the server already has.** Compared on 200 activities of 2018 and 2019, type,
+  duration, calories and heart rate are the same, but Garmin's pushes until about October 2019 had
+  **elevation gain and loss 100 times too small**, and some maximum run cadences halved.
+- **Replace the damaged FIT files** of 2018-2019 (`storage.md`) with these.
+- `file_callback_one` can't be used: it only fetches Garmin's callback URLs and skips old files.
+- Linking an activity and its file by start time fails when two activities share a start: link by `summaryId`.
+- A TCX file gets no `fitsession` or `activity_metrics` row.
