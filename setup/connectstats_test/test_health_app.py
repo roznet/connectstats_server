@@ -7,6 +7,7 @@ Invented, deleted before and after.
 
 import json
 import os
+import time
 
 from .client import ConnectStatsClient, Response
 from .config import Config
@@ -150,10 +151,24 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
 
         # --- off, and on again
 
-        unsure = [phone.post("health_switch", enabled=0, **f) for f in ({}, {"confirm": "1"}, {"confirm": "yes"})]
-        check("off needs the confirmation", all(refused(r, 400, "confirmation_needed") for r in unsure) and stored(MAIN) == (9, 1), [said(r) for r in unsure])
+        r = phone.post("health_switch", enabled=0)
+        hidden = [phone.get("health_days"), phone.get("health_day", **DAY)]
+        check("off keeps the data, and nobody can read it", said(r) == (200, {"health": "off"}) and stored(MAIN) == (9, 1) and fields(phone) == ["off"] * 3
+              and all(refused(h, 403, "health_off") for h in hidden), [said(x) for x in (r, *hidden)])
+        push(MAIN, dailies={"steps": 1})
+        time.sleep(1.1)  # a consent is told from the one before by its second
+        r = phone.post("health_switch", enabled=1)
+        back = said(phone.get("health_days", since=days["cursor"]))
+        check("on again: it is all there, and a phone starts from the first day", said(r) == (200, {"health": "on"}) and back[1]["reset"] is True and back[1]["days"] == [row], back)
+        execute(f"INSERT INTO health_settings (cs_user_id, userId, enabled) VALUES ({OFF_LIST}, 'mcp-app-{OFF_LIST}', 1)")
+        push(OFF_LIST)
+        got = [said(off_list.post("health_switch", **f)) for f in ({"enabled": 0}, {"enabled": 1}, {"enabled": 0, "confirm": "delete"})]
+        check("who isn't offered it any more can turn it off and delete it, not turn it on", got[:2] == [(200, {"health": "off"}), (403, {"error": "not_allowed"})]
+              and got[2] == (200, {"health": "off"}) and stored(OFF_LIST) == (0, 0) and fields(off_list) == [None] * 3, got)
+        unsure = [phone.post("health_switch", enabled=0, **f) for f in ({"confirm": "1"}, {"confirm": "yes"})]
+        check("deleting needs the exact confirmation", all(refused(r, 400, "confirmation_needed") for r in unsure) and stored(MAIN) == (9, 1) and fields(phone)[0] == "on", [said(r) for r in unsure])
         r = phone.post("health_switch", enabled=0, confirm="delete")
-        check("off deletes all of the user's health", said(r) == (200, {"health": "off"}) and stored(MAIN) == (0, 0) and stored(OTHER) == (9, 2) and fields(phone) == ["off"] * 3, said(r))
+        check("delete turns it off and deletes all of the user's health", said(r) == (200, {"health": "off"}) and stored(MAIN) == (0, 0) and stored(OTHER) == (9, 2) and fields(phone) == ["off"] * 3, said(r))
         push(MAIN)
         check("what Garmin still sends isn't stored", stored(MAIN) == (0, 0))
         r = other.post("health_switch", enabled=1)

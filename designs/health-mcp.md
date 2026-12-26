@@ -199,14 +199,15 @@ Our flag and Garmin's permission are separate, and both are needed:
 - Off + granted will happen: once health is enabled in the portal, anyone logging in may be offered the permission and accept it.
 - **Nobody has the permission today.** A user gets it only by logging out and in again **after** health is enabled in the portal, ticking health (and historical data for the backfill). Same flow as [the historical data permission](backfill.md).
 - The permission's real name is unconfirmed: our mock says `HEALTH_EXPORT`. Keep it in a config key with that default, and correct it after the first real login. Storing a push depends only on the flag: data arriving proves the permission.
-- Turning the flag off deletes the user's health rows and health backfill windows. Take the settings row's lock both when storing and when disabling, so a push in flight can't store after the delete.
+- **Turning the flag off keeps the user's health rows** (Brice, 2026-12-26): Garmin gives a month back at most, so what is deleted is lost. While off nothing is stored, and neither the app nor Claude can read what is there. Health backfill windows go, so that turning it on asks for the last month again and the days it was off can come back.
+- **Deleting is its own choice**, in the app or with `health.php --delete`. It also turns the flag off. Take the settings row's lock when storing, turning off and deleting, so a push in flight can't store after either.
 
 #### Logout and deregistration don't delete at once
 
 Granting the permission **is** a logout and a login, and a logout makes Garmin send a deregistration. Deleting then would lose the setting and the history in the middle of the flow, and Garmin may refuse (409) to send the same period again. So:
 
 - Logout, deregistration and a rejected refresh token leave the health rows alone.
-- A daily cleanup marks `disconnected_ts` for users with no `garmin_oauth2` row, clears it when they're back, and after 30 days disconnected deletes their health data and turns the flag off.
+- A daily cleanup marks `disconnected_ts` for users with no `garmin_oauth2` row, clears it when they're back, and after 30 days disconnected deletes their health data and turns the flag off. The same for data kept with the flag off: off isn't a reason to delete, and not one to keep for ever.
 - `cleanup_inactive_users.php` also deletes health rows of inactive users and turns the flag off. MCP calls don't count as use of the app: a connection pauses after 90 days without the app, well before this cleanup ([mcp-auth](mcp-auth.md))
 
 #### Tables
@@ -260,7 +261,7 @@ Reuse `Backfill` ([backfill](backfill.md)) with one `kind` per health type. By h
 
 - [x] Endpoint (`api/garmin/health.php`, `lib/Health.php`), rewrite rule, the three tables (schema v14), `reset_schema()` and schema tests
 - [x] Extraction as pure functions (`lib/HealthSummary.php`): keys per type, `health_daily` columns, ranges
-- [x] Command line tool `api/connectstats/health.php`: show a user's state (flag, permission, rows per type, size, backfills), `--enable`, `--disable`, `--backfill=N`, `--rebuild`, `--cleanup`. Like `backfill.php`, it only shows unless given `--execute`. Daily cleanup in `docker/worker/crontab` (03:47 UTC; the deployment's own crontab needs the line too)
+- [x] Command line tool `api/connectstats/health.php`: show a user's state (flag, permission, rows per type, size, backfills), `--enable`, `--disable`, `--delete`, `--backfill=N`, `--rebuild`, `--cleanup`. Like `backfill.php`, it only shows unless given `--execute`. Daily cleanup in `docker/worker/crontab` (03:47 UTC; the deployment's own crontab needs the line too)
 - [x] Backfill kinds (`h_dailies`...) and the two side effects above, mock included (see [backfill](backfill.md), "Health backfill")
 - [x] Cleanup of inactive users
 - [ ] `userPermissionsChange` webhook: still open in the OAuth 2.0 plan, not in step 1
@@ -353,16 +354,16 @@ Server half built (issue #85): `connectstats/health_days`, `health_day`, `health
 
 - **The cursor reads `(ts, calendar_date)`, through the `user_ts` key.** `ts` alone isn't enough: a rebuild gives a year of rows the same second.
 - **It never passes a push that hasn't committed.** A row's `ts` is the time of its statement, not of its commit. So the last page's cursor goes back to 10 minutes (`OVERLAP_S`) before the *first* page was read, however long the paging took. A row may come twice, and replaces itself. Nothing is sent again once it is older than that.
-- **The cursor holds the consent's time (`enabled_ts`) and a version.** Off and on again, on any device, gives another consent: every phone is told `reset` and drops the deleted days. Change `CURSOR_VERSION` when a field is added to the days, and the apps read them all again.
+- **The cursor holds the consent's time (`enabled_ts`) and a version.** Off and on again, on any device, gives another consent: every phone is told `reset` and starts again, whether the data was deleted or kept. Change `CURSOR_VERSION` when a field is added to the days, and the apps read them all again.
 - **`night` and `day_complete` go with every answer for the last 35 days** (`recent`), as they change while the row doesn't: when a later day arrives, or a night doesn't. 35 covers the month of a backfill, whose days arrive in any order. Leaving them to the app would have meant a third copy of the rules, and sending it Garmin's `dailies` records.
 - **One definition, two copies** (PHP here, Python in the MCP service), held together by the same cases, `setup/health_cases/`.
 - The flag and the days are read in one snapshot. A request that crosses "turn off" says off, never "on, and nothing stored", which a phone would take for a finished sync.
 - The app gets the fields of the MCP tool, not all of `health_daily`: what it doesn't show isn't sent.
-- **The switch** is offered to `health_allowed_users` only, until the checks before opening (below) are done. A user whose flag is on sees it whatever the list says, so that off always works.
+- **The switch** is offered to `health_allowed_users` only, until the checks before opening (below) are done. A user whose flag is on, or who has data kept, sees it whatever the list says, so that off and delete always work.
 - A change needs a login with a `server_token`: an OAuth 1.0 signature doesn't cover the fields of a POST. Granting health takes a new login anyway.
 - `needs_permission` trusts the permissions read at the last login, under the name in `health_permission`. With a wrong name everybody would be asked to log in again for nothing: check it with `health.php <user>` before adding users.
 - **The history starts by itself** (`Backfill::maybe_start_health`) at a login that grants health and historical data, or when the switch is turned on with both granted. Each login tries again what failed.
-- **Off and on again, Claude has to be allowed health again** (Brice, 2026-12-25). While off it reads nothing. Turning it on takes `health:read` out of the user's connections and codes in progress, in the same transaction (`McpPairing::forget_health`): a yes given before the deletion isn't one for the new data. Activities stay. A connection that had health only is ended. To get health back the user connects Claude again. Done when turning on, not off, so that no way of turning off can miss it.
+- **Off and on again, Claude has to be allowed health again** (Brice, 2026-12-25). While off it reads nothing. Turning it on takes `health:read` out of the user's connections and codes in progress, in the same transaction (`McpPairing::forget_health`): a yes given before isn't one for what comes after, also now that turning off keeps the data. Activities stay. A connection that had health only is ended. To get health back the user connects Claude again. Done when turning on, not off, so that no way of turning off can miss it.
 - **Apple Health** stays a separate source (the app reads steps, HR, distance and weight from it): don't count a day twice.
 - Resting HR can then feed the app's training zones (`designs/training-zones.md` in the app repository).
 

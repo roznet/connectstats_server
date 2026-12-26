@@ -344,10 +344,24 @@ check( $health->rebuild( ON ) !== false && $snapshot() == $before, 'health_daily
 fwrite( STDOUT, "Deletes\n" );
 store( push( 'dailies', 'hl-gone' ) );
 $other_rows = count( summaries( OTHER ) );
-$deleted = $health->disable( ON );
-check( $deleted !== false && $deleted['summaries'] > 0 && count( summaries( ON ) ) == 0 && day( ON, '2026-12-18' ) === NULL, 'disable deletes the user\'s rows', $deleted );
+$kept = count( summaries( ON ) );
+$days_kept = $snapshot();
+check( $health->disable( ON ) && $kept > 0 && count( summaries( ON ) ) == $kept && $snapshot() == $days_kept && $health->settings( ON )['enabled'] == 0, 'disable keeps the user\'s rows' );
+check( store( push( 'dailies', 'hl-on' ) ) == 200 && count( summaries( ON ) ) == $kept && $snapshot() == $days_kept, 'what comes while it is off is dropped' );
+$cred = $q( "SELECT 1 FROM garmin_oauth2 WHERE userId = 'hl-on'" );
+if( ! $cred ){
+    $x( "INSERT INTO garmin_oauth2 (userId, access_token, refresh_token) VALUES ('hl-on', 'a', 'r')" );
+}
+$r = $health->cleanup( true );
+check( $r['ok'] && ! in_array( ON, $r['orphans'] ) && count( summaries( ON ) ) == $kept, 'the daily cleanup keeps what a user who turned it off has', $r );
+if( ! $cred ){
+    $x( "DELETE FROM garmin_oauth2 WHERE userId = 'hl-on'" );
+}
+$x( sprintf( 'UPDATE health_settings SET disconnected_ts = NULL WHERE cs_user_id = %d', GONE ) ); // for the cleanup tests below
+$deleted = $health->delete_users( [ ON ] );
+check( $deleted !== false && $deleted['summaries'] == $kept && count( summaries( ON ) ) == 0 && day( ON, '2026-12-18' ) === NULL, 'delete deletes the user\'s rows, also when it is off', $deleted );
 check( count( summaries( OTHER ) ) == $other_rows && $other_rows > 0 && day( OTHER, '2026-12-18' ) !== NULL, 'and nobody else\'s' );
-check( store( push( 'dailies', 'hl-on' ) ) == 200 && count( summaries( ON ) ) == 0, 'after disable: dropped' );
+check( store( push( 'dailies', 'hl-on' ) ) == 200 && count( summaries( ON ) ) == 0, 'after delete: dropped' );
 
 // daily cleanup
 $r = $health->cleanup( false );
@@ -367,10 +381,21 @@ check( count( summaries( OTHER ) ) == $other_rows, 'cleanup left the connected u
 $x( sprintf( "UPDATE health_settings SET disconnected_ts = NOW() WHERE cs_user_id = %d", OTHER ) );
 $r = $health->cleanup( true );
 check( in_array( OTHER, $r['reconnected'] ) && $health->settings( OTHER )['disconnected_ts'] === NULL, 'back: unmarked' );
-// rows of a user whose flag is off
+// off with data kept, and no Garmin credentials: not kept for ever
+$health->enable( GONE );
+store( push( 'dailies', 'hl-gone' ) );
+$health->disable( GONE );
+$r = $health->cleanup( true );
+check( in_array( GONE, $r['disconnected'] ) && count( summaries( GONE ) ) == 1, 'off, no Garmin credentials: marked disconnected, data kept', $r );
+$x( sprintf( "UPDATE health_settings SET disconnected_ts = DATE_SUB(NOW(), INTERVAL 31 DAY) WHERE cs_user_id = %d", GONE ) );
+$r = $health->cleanup( true );
+check( in_array( GONE, $r['expired'] ) && count( summaries( GONE ) ) == 0, 'off and 30 days disconnected: deleted', $r );
+$r = $health->cleanup( true );
+check( ! in_array( GONE, $r['expired'] ) && ! in_array( GONE, $r['disconnected'] ), 'and then left alone', $r );
+// rows of a user without settings
 $x( sprintf( "INSERT INTO health_daily (cs_user_id, calendar_date, steps) VALUES (%d, '2026-12-18', 5)", OFF ) );
 $r = $health->cleanup( true );
-check( in_array( OFF, $r['orphans'] ) && day( OFF, '2026-12-18' ) === NULL, 'rows of a user without the flag: deleted' );
+check( in_array( OFF, $r['orphans'] ) && day( OFF, '2026-12-18' ) === NULL, 'rows of a user without settings: deleted' );
 
 // --- backfill
 

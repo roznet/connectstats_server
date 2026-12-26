@@ -107,7 +107,7 @@ foreach (['activity_metrics', 'activity_efforts', 'activity_tracks'] as $table) 
         $data_tables[] = $table;
     }
 }
-// Health data comes with schema v14. Deleted through Health::disable_users(), which also turns
+// Health data comes with schema v14. Deleted through Health::delete_users(), which also turns
 // the flag off and takes the settings rows' lock against a push in flight.
 $health_tables = $process->sql->table_exists('health_settings') ? ['health_summaries', 'health_daily'] : [];
 
@@ -211,7 +211,7 @@ function delete_user_health($process, array $cs_user_ids, &$deleted_counts) {
     if (empty($health_tables) || empty($cs_user_ids)) {
         return;
     }
-    $deleted = $process->health()->disable_users($cs_user_ids);
+    $deleted = $process->health()->delete_users($cs_user_ids);
     if ($deleted === false) {
         log_msg("ERROR: deleting health data failed, will be retried on the next run");
         return;

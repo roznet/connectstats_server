@@ -27,8 +27,8 @@
 /*
  * The user turns Garmin health on or off in the app (designs/api-endpoints.md, "Garmin health").
  *
- * POST token_id, enabled (1 or 0), and with 0 confirm=delete: it deletes the user's health data, which
- * Garmin may not send again. Bearer server_token. Returns {health: "on" | "needs_permission" | "off"}.
+ * POST token_id, enabled (1 or 0). Off keeps the user's health data. With enabled=0, confirm=delete
+ * also deletes it, which Garmin may not send again. Bearer server_token. Returns {health: "on" | "needs_permission" | "off"}.
  */
 
 include_once('../shared.php');
@@ -45,10 +45,13 @@ if ($enabled === '1') {
 if ($enabled !== '0') {
     $request->refuse('bad_request');
 }
-if ($request->field('confirm') !== 'delete') {
+$confirm = $request->field('confirm');
+if ($confirm !== '' && $confirm !== 'delete') {
+    // Meant to delete, but doesn't say so clearly: nothing changes
     $request->refuse('confirmation_needed');
 }
-if (!$request->health->turn_off($request->cs_user_id)) {
+$done = $confirm === 'delete' ? $request->health->delete($request->cs_user_id) : $request->health->turn_off($request->cs_user_id);
+if (!$done) {
     $request->refuse('database');
 }
 $request->answer(['health' => HealthApp::OFF]);
