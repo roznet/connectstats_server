@@ -37,6 +37,8 @@ jobs:
           exit $rc
       - name: Ops scripts
         run: python3 scripts/ops/test_ops.py
+      - name: Garmin history scripts
+        run: python3 setup/garmin_history/test_garmin_history.py
 
   mcp:
     runs-on: ubuntu-latest
