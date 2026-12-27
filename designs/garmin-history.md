@@ -95,7 +95,9 @@ start time), and gives its file to one that has none. **It changes nothing else.
 - Files are parsed by `reprocess_fit_file()`: session, metrics, best efforts and track, never the weather. No push.
 - **It refuses a user with no activity in common with the export**, so that it can't go to the wrong account.
 - It stops at the first failure, and running it again goes on. The log lists the new ids, for `--undo`, which removes only
-  those. A phone that has synced them keeps its copy.
+  those. A phone that has synced them keeps its copy. A file row Garmin had pushed without its user gets the user, and
+  keeps it after an undo.
+- It also stops when Garmin has pushed the activity, or its file, since the counting: running it again skips it.
 
 Not done by the import, and to decide:
 

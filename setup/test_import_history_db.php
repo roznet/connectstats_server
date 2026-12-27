@@ -151,6 +151,15 @@ check( $one( "SELECT f.activity_id = a.activity_id FROM fitfiles f JOIN activiti
 check( str_contains( (string)fails( function() use ( $again, $items ){ $again->import( $items[0] ); } ), 'already there' ), 'never twice' );
 
 echo "refusals\n";
+export( [ 1 => $fit, 8 => $fit ] );
+$sql->insert_or_update( 'activities', [ 'cs_user_id' => USER, 'userId' => 'import-test', 'summaryId' => '990308', 'startTimeInSeconds' => START + 8, 'json' => '{}' ] );
+$late_id = $sql->insert_id();
+$items = $again->plan()[0];
+$sql->execute_query( "UPDATE activities SET file_id = $skipped_file WHERE activity_id = $late_id" );
+check( str_contains( (string)fails( function() use ( $again, $items ){ $again->import( $items[0] ); } ), 'already has a file' )
+       && $one( "SELECT file_id FROM activities WHERE activity_id = $late_id" ) == $skipped_file
+       && $one( "SELECT COUNT(*) FROM fitfiles WHERE summaryId = '990308'" ) == 0, 'a file that came since the plan is kept, no second one stored' );
+$sql->execute_query( "DELETE FROM activities WHERE activity_id = $late_id" );
 export( [ 7 => $fit ] );
 check( str_contains( (string)fails( function() use ( $again ){ $again->plan(); } ), 'is it theirs' ), 'an export with nothing in common is refused' );
 export( [ 1 => $fit, 7 => $fit ] );

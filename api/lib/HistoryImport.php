@@ -107,12 +107,22 @@ class HistoryImport {
         $activity = $item['activity'];
         $file_id = NULL;
         $status = 'no file';
+        if( $item['action'] == 'file' ){
+            // Garmin may have pushed one since plan(): stop before storing a second
+            $now = $this->sql->query_first_row( sprintf( 'SELECT file_id FROM activities WHERE activity_id = %d AND cs_user_id = %d', $item['existing']['activity_id'], $this->cs_user_id ) );
+            if( ! $now || $now['file_id'] ){
+                throw new \RuntimeException( sprintf( 'activity %s is gone or already has a file', $activity['summaryId'] ) );
+            }
+        }
         if( $item['file'] ){
             list( $file_id, $status ) = $this->import_file( $activity, $item['file'] );
         }
         if( $item['action'] == 'file' ){
             $activity_id = intval( $item['existing']['activity_id'] );
             $this->run( sprintf( 'UPDATE activities SET file_id = %d WHERE activity_id = %d AND cs_user_id = %d AND file_id IS NULL', $file_id, $activity_id, $this->cs_user_id ) );
+            if( $this->sql->connection->affected_rows != 1 ){
+                throw new \RuntimeException( sprintf( 'activity %s got a file meanwhile', $activity['summaryId'] ) );
+            }
         }else{
             // Garmin may have pushed it since plan()
             $row = array( 'summaryId' => $activity['summaryId'], 'startTimeInSeconds' => intval( $activity['startTimeInSeconds'] ) );
