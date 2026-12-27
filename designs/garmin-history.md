@@ -41,7 +41,9 @@ Seen in December 2026, on `https://personal.connectapi.garmin.com`:
   answers the bare token, not JSON. It lasts 24 hours.
 - `GET /activitylist-service/activities/search/activities` lists activities by date, in pages.
 - `GET /download-service/files/activity/ID` answers a zip with the original file: FIT, or TCX for the oldest.
-- Garmin publishes no rate limit. `fetch.py` asks one thing at a time with a pause, waits on 429 and 5xx
+  An activity without a file (typed in by hand) can answer 500, always: `fetch.py` notes it in
+  `raw/failed.json` and goes on, and stops when 5 fail in a row. The next run asks for them again.
+- Garmin publishes no rate limit. `fetch.py` asks one thing at a time with a pause, waits on 429
   (3 times, or as long as `Retry-After` says), then stops. Running it again resumes.
 
 The list is not resumed half way, as its pages are by offset: an interrupted list starts again.

@@ -196,12 +196,26 @@ class Fetch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             folder, good = Path(name), zipped("1.fit", b"data")
             count = fetch.fetch_files(self.garmin([b"a.b.c", good, 404, b"not a zip"]), folder, wanted, None)
-            self.assertEqual(count, {"downloaded": 1, "no file": 1, "bad zip": 1})
+            self.assertEqual(count, {"downloaded": 1, "no file": 1, "bad zip": 1, "failed": 0})
             self.assertEqual([p.name for p in (folder / "raw/files").iterdir()], ["1.zip"])
             # Only the bad one is asked for again
             count = fetch.fetch_files(self.garmin([b"a.b.c", good]), folder, wanted, None)
             self.assertEqual(count["downloaded"], 1)
             self.assertTrue(self.asked[-1][1].endswith("/3"))
+
+    def test_a_file_that_always_fails_does_not_stop_the_rest(self):
+        wanted = [activity(activityId=i) for i in range(1, 9)]
+        with tempfile.TemporaryDirectory() as name:
+            folder, good = Path(name), zipped("1.fit", b"data")
+            count = fetch.fetch_files(self.garmin([b"a.b.c", 500, 500, good]), folder, wanted[:2], None)
+            self.assertEqual((count["failed"], count["downloaded"]), (1, 1))
+            self.assertEqual(json.loads((folder / "raw/failed.json").read_text()), [1])
+            # Given at last
+            fetch.fetch_files(self.garmin([b"a.b.c", good]), folder, wanted[:2], None)
+            self.assertEqual(json.loads((folder / "raw/failed.json").read_text()), [])
+            # An outage does stop
+            with self.assertRaisesRegex(fetch.Stop, "500"):
+                fetch.fetch_files(self.garmin([b"a.b.c"] + [500] * 10), folder, wanted, None)
 
 
 if __name__ == "__main__":

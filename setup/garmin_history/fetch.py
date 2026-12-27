@@ -9,6 +9,7 @@ Reads only from Garmin, writes only to the archive directory:
     raw/list/START_END/00000.json   Garmin's activity list as received, one page per file
     raw/files/<activity id>.zip     the original file as received
     raw/no_file.json                activities Garmin has no file for (404)
+    raw/failed.json                 activities whose file Garmin failed to give (500): asked again next time
 
 Run it again to resume: files already there are not asked for again. It goes slowly on purpose, and
 stops on repeated 429 answers (exit 2). Next step: clean.py. See designs/garmin-history.md.
@@ -38,6 +39,8 @@ LIST_PATH = "/activitylist-service/activities/search/activities"
 FILE_PATH = "/download-service/files/activity/%d"
 PAGE = 100
 MAX_WAIT_S = 900
+# One activity can fail for good (typed in by hand, it has no file and Garmin answers 500). This many in a row is an outage
+FAILED_IN_A_ROW = 5
 
 
 class Stop(Exception):
@@ -46,6 +49,10 @@ class Stop(Exception):
 
 class NotFound(Exception):
     pass
+
+
+class ServerError(Stop):
+    """Garmin keeps answering 5xx for this request."""
 
 
 class Garmin:
@@ -66,8 +73,8 @@ class Garmin:
         if self.token.count(".") != 2:
             raise Stop("Garmin's token answer isn't a token")
 
-    def get(self, path: str) -> bytes:
-        waits = [60, 300, 900]
+    def get(self, path: str, server_error_waits: tuple[int, ...] = (60, 300, 900)) -> bytes:
+        waits, server_waits = [60, 300, 900], list(server_error_waits)
         logins = 0
         while True:
             self.sleep(self.pause)
@@ -83,6 +90,11 @@ class Garmin:
                     continue
                 if error.code != 429 and error.code < 500:
                     raise Stop(f"HTTP {error.code} for {path.split('?')[0]}") from None
+                if error.code >= 500:
+                    if not server_waits:
+                        raise ServerError(f"HTTP {error.code}, repeatedly") from None
+                    self.sleep(server_waits.pop(0))
+                    continue
                 reason, after = f"HTTP {error.code}", error.headers.get("Retry-After") if error.headers else None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
                 reason, after = f"no answer ({error})", None
@@ -142,15 +154,31 @@ def fetch_files(garmin: Garmin, folder: Path, activities: list[dict], limit: int
     todo = [a["activityId"] for a in activities if not a.get("parentId")]
     todo = [i for i in todo if i not in missing and not (files / f"{i}.zip").exists()]
     todo = todo[:limit]
-    count = {"downloaded": 0, "no file": 0, "bad zip": 0}
+    count = {"downloaded": 0, "no file": 0, "bad zip": 0, "failed": 0}
+    failed_path = folder / "raw/failed.json"
+    failed = set(json.loads(failed_path.read_text())) if failed_path.exists() else set()
+    in_a_row = 0
     began = time.monotonic()
     for n, activity_id in enumerate(todo, 1):
         try:
-            data = garmin.get(FILE_PATH % activity_id)
+            data = garmin.get(FILE_PATH % activity_id, (10,))
+            in_a_row = 0
             check_zip(data)
             write(files / f"{activity_id}.zip", data)
             count["downloaded"] += 1
+            if activity_id in failed:
+                failed.remove(activity_id)
+                write(failed_path, json.dumps(sorted(failed)).encode())
+        except ServerError:
+            in_a_row += 1
+            if in_a_row == FAILED_IN_A_ROW:
+                raise
+            print(f"{activity_id}: Garmin fails to give the file, going on", flush=True)
+            failed.add(activity_id)
+            write(failed_path, json.dumps(sorted(failed)).encode())
+            count["failed"] += 1
         except NotFound:
+            in_a_row = 0
             missing.add(activity_id)
             write(missing_path, json.dumps(sorted(missing)).encode())
             count["no file"] += 1
