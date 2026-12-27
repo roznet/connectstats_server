@@ -123,16 +123,38 @@ class HistoryImport {
             if( $file_id ){
                 $row['file_id'] = $file_id;
             }
-            if( ! $this->sql->insert_or_update( 'activities', $row ) ){
-                throw new \RuntimeException( 'activity not inserted: ' . $this->sql->lasterror );
-            }
-            $activity_id = intval( $this->sql->insert_id() );
-            ( $this->log )( array( 'summaryId' => $activity['summaryId'], 'activity_id' => $activity_id ) );
+            $activity_id = $this->insert( 'activities', $row, 'activity_id', $file_id );
         }
-        if( $file_id ){
+        if( $item['action'] == 'file' ){
             $this->run( sprintf( 'UPDATE fitfiles SET activity_id = %d WHERE file_id = %d', $activity_id, $file_id ) );
         }
         return $status;
+    }
+
+    /**
+     *  Insert a row and log its id, both or neither, so that undo() knows every row; for an activity with a file, with the
+     *  file's link back to it. Nothing slow in here: until the commit, the app can't see an id it may already go past.
+     */
+    private function insert( $table, array $row, $key, $file_id = NULL ){
+        $db = $this->sql->connection;
+        $db->begin_transaction();
+        try {
+            if( ! $this->sql->insert_or_update( $table, $row ) ){
+                throw new \RuntimeException( sprintf( 'not inserted in %s: %s', $table, $this->sql->lasterror ) );
+            }
+            $id = intval( $this->sql->insert_id() );
+            if( $file_id ){
+                $this->run( sprintf( 'UPDATE fitfiles SET activity_id = %d WHERE file_id = %d', $id, $file_id ) );
+            }
+            ( $this->log )( array( 'summaryId' => $row['summaryId'], $key => $id ) + ( $table == 'fitfiles' ? array( 'new_row' => true ) : array() ) );
+            if( ! $db->commit() ){
+                throw new \RuntimeException( 'not committed: ' . $db->error );
+            }
+        } catch( \Throwable $e ){
+            $db->rollback();
+            throw $e;
+        }
+        return $id;
     }
 
     /** @return array [ file_id, status ] */
@@ -159,13 +181,12 @@ class HistoryImport {
         }else{
             $new = array( 'summaryId' => $activity['summaryId'], 'startTimeInSeconds' => intval( $activity['startTimeInSeconds'] ),
                           'fileType' => strtoupper( $type ), 'userId' => $this->userId, 'cs_user_id' => $this->cs_user_id );
-            if( ! $this->sql->insert_or_update( 'fitfiles', $new ) ){
-                throw new \RuntimeException( 'file not inserted: ' . $this->sql->lasterror );
-            }
-            $file_id = intval( $this->sql->insert_id() );
+            $file_id = $this->insert( 'fitfiles', $new, 'file_id' );
         }
         if( ! $row || ! $row['asset_id'] ){
-            ( $this->log )( array( 'summaryId' => $activity['summaryId'], 'file_id' => $file_id, 'new_row' => ! $row ) );
+            if( $row ){
+                ( $this->log )( array( 'summaryId' => $activity['summaryId'], 'file_id' => $file_id, 'new_row' => false ) );
+            }
             $this->process->status->clear( 'assets' );
             $path = $this->process->file_path_for_file_row( array( 'file_id' => $file_id, 'cs_user_id' => $this->cs_user_id, 'fileType' => $type ) );
             $this->process->save_file_data( 'fitfiles', $file_id, $path, $data );
@@ -199,7 +220,7 @@ class HistoryImport {
                 $activity_ids[] = intval( $entry['activity_id'] );
             }
             if( isset( $entry['file_id'] ) && $this->sql->query_first_row( sprintf( 'SELECT 1 AS found FROM fitfiles WHERE file_id = %d AND %s', $entry['file_id'], $where ) ) ){
-                // Logged twice when an import stopped and went on: the first time tells who made the row
+                // Logged again when an import stopped before storing the content: the first time tells who made the row
                 $files[ intval( $entry['file_id'] ) ] = ( $files[ intval( $entry['file_id'] ) ] ?? false ) || ! empty( $entry['new_row'] );
             }
         }
