@@ -52,7 +52,7 @@ function same( ?array $got, ?array $expected ) : bool {
 }
 
 $files = glob( __DIR__ . '/efforts_cases/*.json' );
-check( 'the shared cases are there', count( $files ) == 19, count( $files ) );
+check( 'the shared cases are there', count( $files ) == 22, count( $files ) );
 foreach( $files as $file ){
     $case = json_decode( file_get_contents( $file ), true );
     $rows = efforts( $case );
@@ -93,6 +93,13 @@ check( 'the distance runs ahead: the best 400 m is the faster part, at 3.2 m/s',
 $late = $case( 'distance_catches_up' )[0]['pace'];
 check( 'the distance catches up: 1 km after it at 3.4 m/s, and no window over it', $point( $late['points'], 1000 )[1] == 294.1 && $point( $late['points'], 1000 )[2] >= 2000
     && $point( $late['points'], 10000 ) === null && $late['joined'] === null, $late );
+$beats = $case( 'heart_rate_error' )[0]['hr'];
+check( 'a wrong heart rate: the best 3 min are the 195 of later', $point( $beats['points'], 180 )[1] == 195 && $point( $beats['points'], 180 )[2] >= 1500, $beats );
+check( 'and no window over it', $point( $beats['points'], 1800 ) === null && $beats['joined'] === null, $beats );
+$car = $case( 'cable_car_with_the_timer' )[0]['climb_rate'];
+check( 'a cable car: the best 10 min are on foot, at 540 m/h', $point( $car['points'], 600 )[1] == 540 && $point( $car['points'], 3600 ) === null, $car );
+$low = $case( 'altitude_jump' )[0]['climb_rate'];
+check( 'a jump of the altitude: the climb is the one of later, at 360 m/h', $point( $low['points'], 600 )[1] == 360 && $point( $low['points'], 600 )[2] >= 1500, $low );
 $fast = $case( 'fast_400' )[0];
 check( 'a fast 400 m stays, and the runs over it', $point( $fast['pace']['points'], 400 )[1] == 57 && $point( $fast['pace']['points'], 1000 )[1] == 181.8, $fast['pace'] );
 $long = $case( 'marathon' )[0];
@@ -124,7 +131,7 @@ for( $r = 0; $r < 12; $r++ ){
     }
     $random = invented( [ 'running', 'hiking', 'cycling' ][$r % 3], 1300, function() use ( &$level ){
         if( mt_rand( 0, 20 ) == 0 ){
-            $level = [ mt_rand( 0, 5 ) ? mt_rand( 0, 500 ) : 2600, mt_rand( 90, 180 ), mt_rand( 0, 4 ) ? mt_rand( 31, 60 ) / 10 : 0.0, mt_rand( -3, 6 ) / 10 ];
+            $level = [ mt_rand( 0, 5 ) ? mt_rand( 0, 500 ) : 2600, mt_rand( 0, 5 ) ? mt_rand( 90, 180 ) : mt_rand( 180, 240 ), mt_rand( 0, 4 ) ? mt_rand( 31, 60 ) / 10 : 0.0, mt_rand( -3, 6 ) / 10 ];
         }
         return $level;
     }, function() use ( $r ){ return mt_rand( 0, 150 ) ? mt_rand( 1, $r % 2 ? 1 : 8 ) : mt_rand( 20, 50 ); }, $pauses );
@@ -155,7 +162,7 @@ for( $r = 0; $r < 18; $r++ ){
             $trip = $trip ? 0 : 1;
         }
         if( mt_rand( 0, 25 ) == 0 ){
-            $foot = [ $trip ? mt_rand( 20, 160 ) / 10 : mt_rand( 5, 45 ) / 10, mt_rand( -3, 6 ) / 10 ];
+            $foot = [ $trip ? mt_rand( 20, 160 ) / 10 : mt_rand( 5, 45 ) / 10, mt_rand( 0, 6 ) ? mt_rand( -3, 6 ) / 10 : mt_rand( 7, 25 ) / 10 ];
         }
         return [ null, 120, mt_rand( 0, 300 ) ? $foot[0] : 60.0, $foot[1] ];
     }, function() use ( $r ){ return mt_rand( 0, 150 ) ? mt_rand( 1, $r % 2 ? 1 : 8 ) : mt_rand( 20, 50 ); }, $pauses );

@@ -74,10 +74,11 @@ function reference_curves( array $session, array $columns, array $events, bool $
         return $adds;
     };
 
-    // On foot, the seconds that belong to a vehicle. Decided for the whole time between two records (or a pause)
-    $vehicle = array_fill( 0, count( $seconds ), false );
-    if( isset( REFERENCE_TOO_FAST[$session['sport']], $columns['distance'] ) ){
-        $known = array_values( array_filter( array_keys( $rows ), function( $k ) use ( $rows ){ return isset( $rows[$k]['distance'] ); } ) );
+    // The seconds in which a vehicle or a lift moves: too much metres in some window, and the parts around it. Decided for
+    // the whole time between two records (or a pause). Metres of $column, at most $most of them in a second
+    $carried = function( string $column, float $limit, float $around, int $window, float $most, bool $lost_in_pause ) use ( $rows, $seconds ){
+        $vehicle = array_fill( 0, count( $seconds ), false );
+        $known = array_values( array_filter( array_keys( $rows ), function( $k ) use ( $rows, $column ){ return isset( $rows[$k][$column] ); } ) );
         $ran = [ 0 ];
         foreach( $seconds as $s ){
             $after = array_filter( $known, function( $k ) use ( $s ){ return $k >= $s['row']; } );
@@ -86,9 +87,11 @@ function reference_curves( array $session, array $columns, array $events, bool $
             if( $after && $earlier ){
                 $b = max( $earlier );
                 $a = min( $after );
-                $metres = ( $rows[$a]['distance'] - $rows[$b]['distance'] ) / count( array_filter( $seconds, function( $o ) use ( $a, $b ){ return $o['row'] > $b && $o['row'] <= $a; } ) );
+                $between = count( array_filter( $seconds, function( $o ) use ( $a, $b ){ return $o['row'] > $b && $o['row'] <= $a; } ) );
+                $paused = $rows[$a]['t'] - $rows[$b]['t'] > $between;
+                $metres = $paused && $lost_in_pause ? 0 : ( $rows[$a][$column] - $rows[$b][$column] ) / $between;
             }
-            $ran[] = end( $ran ) + min( 12.5, $metres );
+            $ran[] = end( $ran ) + min( $most, $metres );
         }
         $steps = [];
         foreach( $seconds as $i => $s ){
@@ -97,15 +100,14 @@ function reference_curves( array $session, array $columns, array $events, bool $
             }
             $steps[count( $steps ) - 1][1] = $i + 1;
         }
-        // How fast is the fastest minute that touches each step?
-        $fastest = array_map( function( $step ) use ( $ran ){
+        // How fast is the fastest window that touches each step?
+        $fastest = array_map( function( $step ) use ( $ran, $window ){
             $most = 0;
-            for( $a = max( 0, $step[0] - 60 ); $a <= $step[1] && $a + 60 < count( $ran ); $a++ ){
-                $most = max( $most, ( $ran[$a+60] - $ran[$a] ) / 60 );
+            for( $a = max( 0, $step[0] - $window ); $a <= $step[1] && $a + $window < count( $ran ); $a++ ){
+                $most = max( $most, ( $ran[$a+$window] - $ran[$a] ) / $window );
             }
             return $most;
         }, $steps );
-        [ $limit, $around ] = REFERENCE_TOO_FAST[$session['sport']];
         foreach( $fastest as $j => $speed ){
             if( $speed > $limit + 1e-7 ){
                 for( $from = $j; $from > 0 && $fastest[$from-1] > $around + 1e-7; $from-- );
@@ -115,7 +117,38 @@ function reference_curves( array $session, array $columns, array $events, bool $
                 }
             }
         }
-    }
+        return $vehicle;
+    };
+    $none = array_fill( 0, count( $seconds ), false );
+    $foot = REFERENCE_TOO_FAST[$session['sport']] ?? null;
+    $vehicle = $foot && isset( $columns['distance'] ) ? $carried( 'distance', $foot[0], $foot[1], 60, 12.5, false ) : $none;
+    $lift = isset( $columns['altitude'] ) ? $carried( 'altitude', 0.6, 0.5, 300, INF, true ) : $none;
+
+    // The seconds of a wrong heart rate: a reading over 220, and those next to it one after the other as long as they are over 185
+    $beats = function( array $adds ) use ( $rows, $seconds ){
+        $read = array_values( array_filter( array_keys( $rows ), function( $k ) use ( $rows ){ return ( $rows[$k]['heart_rate'] ?? 0 ) > 0; } ) );
+        $wrong = [];
+        foreach( $read as $j => $k ){
+            if( $rows[$k]['heart_rate'] > 220 ){
+                $wrong[$k] = true;
+                for( $i = $j - 1; $i >= 0 && $rows[$read[$i]]['heart_rate'] > 185; $i-- ){
+                    $wrong[$read[$i]] = true;
+                }
+                for( $i = $j + 1; $i < count( $read ) && $rows[$read[$i]]['heart_rate'] > 185; $i++ ){
+                    $wrong[$read[$i]] = true;
+                }
+            }
+        }
+        foreach( $seconds as $i => $s ){
+            foreach( $read as $k ){
+                if( $k >= $s['row'] ){
+                    $adds[$i] = isset( $wrong[$k] ) ? null : $adds[$i];
+                    break;
+                }
+            }
+        }
+        return $adds;
+    };
     // The distance ran ahead of the watch: its own speed at the end of the step says how far it was, or nobody knows
     $believable = function( array $adds ) use ( $rows, $seconds, $session ){
         $limit = REFERENCE_TOO_FAST[$session['sport']][0];
@@ -129,8 +162,8 @@ function reference_curves( array $session, array $columns, array $events, bool $
         }
         return $adds;
     };
-    $on_foot = function( array $adds ) use ( $vehicle ){
-        return array_map( function( $a, $v ){ return $v ? null : $a; }, $adds, $vehicle );
+    $without = function( array $adds, array $carried ){
+        return array_map( function( $a, $v ){ return $v ? null : $a; }, $adds, $carried );
     };
 
     /** Every window: [value, first second, its start, how many seconds, paused, standing still], the best first */
@@ -220,9 +253,9 @@ function reference_curves( array $session, array $columns, array $events, bool $
     $lifts = $session['sport'] == 'alpine_skiing' && ( $session['sub_sport'] ?? '' ) != 'backcountry';
     return [
         'power' => max( $columns['power'] ?? [ 0 ] ) > 0 ? $curve( $adds( 'power', function( $v ){ return $v <= 2500; }, false ), REFERENCE_SECONDS['power'], false, 1 ) : $nothing,
-        'hr' => $curve( $adds( 'heart_rate', function( $v ){ return $v > 0; }, false ), REFERENCE_SECONDS['hr'], false, 1 ),
-        'pace' => in_array( $session['sport'], [ 'running', 'walking', 'hiking' ] ) ? $curve( $on_foot( $believable( $adds( 'distance', function( $v ){ return true; }, true ) ) ), REFERENCE_METRES, true, 1 ) : $nothing,
-        'climb_rate' => $lifts ? $nothing : $curve( $on_foot( $adds( 'altitude', function( $v ){ return true; }, true, true ) ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
+        'hr' => $curve( $beats( $adds( 'heart_rate', function( $v ){ return $v > 0; }, false ) ), REFERENCE_SECONDS['hr'], false, 1 ),
+        'pace' => in_array( $session['sport'], [ 'running', 'walking', 'hiking' ] ) ? $curve( $without( $believable( $adds( 'distance', function( $v ){ return true; }, true ) ), $vehicle ), REFERENCE_METRES, true, 1 ) : $nothing,
+        'climb_rate' => $lifts ? $nothing : $curve( $without( $without( $adds( 'altitude', function( $v ){ return true; }, true, true ), $vehicle ), $lift ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
     ];
 }
 
@@ -303,6 +336,12 @@ function reference_cases() : array {
         return [ null, 150, $t > 1000 && $t <= 1200 ? 0.0 : ( $t == 1201 ? 640.0 : ( $t > 2000 ? 3.4 : 3.2 ) ), 0 ]; }, $every( 1 ) ) ];
     $cases['fast_400'] = [ '400 m in 57 s in a slow run, and a fast descent at 5.5 m/s: both stay', invented( 'running', 1600, function( $t ){
         return $t > 600 && $t <= 657 ? [ null, 175, 400 / 57, 0 ] : ( $t > 1000 && $t <= 1240 ? [ null, 150, 5.5, -0.6 ] : [ null, 140, 2.5, 0.1 ] ); }, $every( 1 ) ) ];
+    $cases['heart_rate_error'] = [ 'A strap that reads 235 for 20 s in the middle of 5 min at 205: all of it is wrong. The hard minutes at 195 later stay', invented( 'running', 2400, function( $t ){
+        return [ null, $t > 700 && $t <= 720 ? 235 : ( $t > 600 && $t <= 900 ? 205 : ( $t > 1500 && $t <= 1740 ? 195 : 150 ) ), 3.0, 0 ]; }, $every( 2 ) ) ];
+    $cases['cable_car_with_the_timer'] = [ 'A hike with 6 min in a cable car, slower than a run: no climb rate over it, the rest stays', invented( 'hiking', 4200, function( $t ){
+        return $t <= 1500 ? [ null, 125, 1.0, 0.15 ] : ( $t <= 1860 ? [ null, 90, 4.0, 2.0 ] : [ null, 120, 1.0, 0.125 ] ); }, $every( 5 ) ) ];
+    $cases['altitude_jump'] = [ 'A ride whose altitude starts 300 m too low for 20 s: no climb', invented( 'cycling', 3000, function( $t ){
+        return [ 200, 140, 8.0, $t == 21 ? 300 : ( $t > 1500 ? 0.1 : 0.0 ) ]; }, $every( 1 ) ) ];
     $both = invented( 'cycling', 1400, function( $t ){ return $t <= 800 ? [ 210, 150, 9.0, 0 ] : [ 330, 165, 4.0, 0 ]; }, $every( 5 ) );
     $both['sessions'] = [ [ 'sport' => 'cycling', 'start_time' => CASE_START, 'total_elapsed_time' => 800 ],
                           [ 'sport' => 'running', 'start_time' => CASE_START + 800, 'total_elapsed_time' => 601 ] ];
