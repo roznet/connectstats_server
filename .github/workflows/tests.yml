@@ -38,7 +38,9 @@ jobs:
       - name: Ops scripts
         run: python3 scripts/ops/test_ops.py
       - name: Garmin history scripts
-        run: python3 setup/garmin_history/test_garmin_history.py
+        run: |
+          python3 -m venv /tmp/history && /tmp/history/bin/pip -q install -r setup/garmin_history/requirements.txt
+          /tmp/history/bin/python setup/garmin_history/test_garmin_history.py
 
   mcp:
     runs-on: ubuntu-latest

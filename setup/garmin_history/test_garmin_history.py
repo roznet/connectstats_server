@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import clean
 import fetch
 import fitdates
+import tcx
 
 START = 1346510000  # what the watch should have said
 OFF = START - (fitdates.FIT_EPOCH + 485)
@@ -51,6 +52,18 @@ def activity(**changes):
             "activityType": {"typeKey": "running"}, "duration": 1800.9, "distance": 5000.126, "averageSpeed": 2.777,
             "maxSpeed": 4.0, "averageHR": 150.0, "calories": 400.6, "elevationGain": 0.0, "elevationLoss": 3.0,
             "ownerFullName": "Invented Person"} | changes
+
+
+TCX = b"""<?xml version="1.0"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Running">
+<Lap StartTime="2012-09-01T14:33:20.000Z"><TotalTimeSeconds>1000.5</TotalTimeSeconds><DistanceMeters>3000</DistanceMeters>
+<MaximumSpeed>63.7</MaximumSpeed><Calories>250</Calories><TriggerMethod>Distance</TriggerMethod><Track>
+<Trackpoint><Time>2012-09-01T14:33:20Z</Time><Position><LatitudeDegrees>10.5</LatitudeDegrees><LongitudeDegrees>-20.25</LongitudeDegrees></Position>
+<AltitudeMeters>-3.4</AltitudeMeters><DistanceMeters>0</DistanceMeters><HeartRateBpm><Value>120</Value></HeartRateBpm>
+<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Speed>2.5</Speed><RunCadence>81</RunCadence></TPX></Extensions></Trackpoint>
+</Track></Lap><Lap StartTime="2012-09-01T15:00:00Z"><TotalTimeSeconds>800</TotalTimeSeconds><DistanceMeters>2000</DistanceMeters><Track>
+<Trackpoint><Time>2012-09-01T15:13:20Z</Time><DistanceMeters>5000</DistanceMeters></Trackpoint></Track></Lap>
+<Creator><Name>Generic ANT device</Name></Creator></Activity></Activities></TrainingCenterDatabase>"""
 
 
 def zipped(name, data):
@@ -110,6 +123,58 @@ class Convert(unittest.TestCase):
         names = {"fr610": "Forerunner 610", "edge820": "Edge 820", "fenix3": "fenix 3", "swim": "Garmin Swim",
                  "fenix6x": "fenix6x", "garmin_product_1620": None, None: None}
         self.assertEqual({k: clean.device_name(k) for k in names}, names)
+
+
+    def test_heart_rate_of_nothing(self):
+        summary, fixes = clean.convert(activity(averageHR=1.0, maxHR=1.0))
+        self.assertFalse([k for k in summary if "HeartRate" in k])
+        self.assertEqual(fixes, ["heart rate 1", "heart rate 1"])
+
+
+class Tcx(unittest.TestCase):
+    def test_read(self):
+        laps, points = tcx.read(TCX)
+        self.assertEqual([lap["start"] for lap in laps], [START, START + 1600])
+        self.assertEqual(points, [{"time": START, "lat": 10.5, "long": -20.25, "altitude": -3.4, "distance": 0, "hr": 120,
+                                   "speed": 2.5, "cadence": 81}, {"time": START + 2400, "distance": 5000}])
+
+    def test_differences(self):
+        document = {"messages": {"session": [{"total_timer_time": 1800.5, "total_distance": 5000}], "lap": [{}, {}]},
+                    "records": {"count": 2, "columns": {
+                        "timestamp": [START, START + 2400], "position_lat": [10.5, None], "position_long": [-20.25, None],
+                        "enhanced_altitude": [-3.4, None], "distance": [0, 5000], "heart_rate": [120, None],
+                        "enhanced_speed": [2.5, None], "cadence": [81, None]}}}
+        self.assertEqual(tcx.differences(TCX, document), [])
+        document["records"]["columns"]["heart_rate"] = [120, 0]  # made up
+        self.assertEqual(tcx.differences(TCX, document), ["hr: 1 points differ, first None and 0"])
+
+    def test_to_fit(self):
+        try:
+            from garmin_fit_sdk import Decoder, Stream
+        except ImportError:
+            self.skipTest("garmin-fit-sdk isn't installed")
+        summary, _ = clean.convert(activity(maxSpeed=63.7, steps=4001, averageRunningCadenceInStepsPerMinute=165.0,
+                                            activityType={"typeKey": "hiking"}))
+        data = tcx.to_fit(TCX, summary)
+        self.assertEqual(fitdates.crc16(data), 0)
+        messages, errors = Decoder(Stream.from_byte_array(bytearray(data))).read()
+        self.assertEqual(errors, [])
+        session = messages["session_mesgs"][0]
+        self.assertEqual({k: session.get(k) for k in ("sport", "total_ascent", "total_descent", "total_cycles", "avg_cadence",
+                                                      "avg_fractional_cadence", "avg_heart_rate", "total_elapsed_time",
+                                                      "total_timer_time", "enhanced_max_speed")},
+                         {"sport": "hiking", "total_ascent": 0, "total_descent": 3, "total_cycles": 2000, "avg_cadence": 82,
+                          "avg_fractional_cadence": 0.5, "avg_heart_rate": 150, "total_elapsed_time": 2400.0,
+                          "total_timer_time": 1800.5, "enhanced_max_speed": None})
+        self.assertEqual([lap.get("enhanced_max_speed") for lap in messages["lap_mesgs"]], [None, None])
+        self.assertNotIn("heart_rate", messages["record_mesgs"][1])
+
+    def test_refusals(self):
+        summary, _ = clean.convert(activity(activityType={"typeKey": "yoga"}))
+        with self.assertRaises(tcx.CannotConvert):
+            tcx.to_fit(TCX, summary)
+        with self.assertRaises(tcx.CannotConvert):
+            tcx.read(b"<TrainingCenterDatabase/>")
 
 
 class Duplicates(unittest.TestCase):

@@ -7,7 +7,7 @@ No network. Reads raw/, never changes it, and builds export/ again from scratch:
 
     export/activities.jsonl   one activity per line, as Garmin's Health API would push it (no userId)
     export/files.jsonl        one file per line: summaryId, startTimeInSeconds, fileType, path, sha256
-    export/files/             the FIT or TCX files, dates corrected where the watch had none
+    export/files/             the FIT files: dates corrected where the watch had none, TCX converted
     export/report.json        every correction, left out duplicate and doubt, by activity
 
 What is corrected and why: designs/garmin-history.md.
@@ -24,12 +24,14 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import fitdates
+import tcx
 
 # Garmin's list name: the Health API's name, digits
 FIELDS = {
@@ -58,6 +60,7 @@ NOT_ZERO = {"averageHR", "maxHR", "averageSpeed", "maxSpeed", "distance", "calor
             "averageSwimCadenceInStrokesPerMinute"}
 # Faster than this (m/s) is a GPS jump. Missing is better than wrong
 FASTEST = {"run": 12, "hik": 12, "walk": 12, "swim": 4, "cycl": 35, "bik": 35}
+LOWEST_HR = 30  # what a sensor sends when it reads nothing
 # The newest names, unknown to the app, which would drop the activity
 OLD_TYPES = {"MOTORCYCLING_V2": "MOTORCYCLING", "BOATING_V2": "BOATING", "TENNIS_V2": "TENNIS"}
 # As Garmin's push names them; the others are derived by device_name()
@@ -105,6 +108,9 @@ def convert(activity: dict) -> tuple[dict, list[str]]:
             continue
         if name == "maxSpeed" and fastest and value > fastest:
             fixes.append(f"max speed {value:.0f} m/s")
+            continue
+        if name in ("averageHR", "maxHR") and value < LOWEST_HR:
+            fixes.append(f"heart rate {value:.0f}")
             continue
         summary[key] = value if digits is None else round(value, digits) if digits else int(round(value))
     if "distanceInMeters" not in summary and not activity.get("elevationGain") and not activity.get("elevationLoss"):
@@ -171,14 +177,15 @@ def unzip(path: Path) -> tuple[str, bytes]:
     raise ValueError("neither FIT nor TCX or GPX")
 
 
-def parse(fitjson: str, data: bytes) -> dict:
-    result = subprocess.run([fitjson, "activity", "--no-records", "-"], input=data, capture_output=True, timeout=60)
+def parse(fitjson: str, data: bytes, records: bool = False) -> dict:
+    command = [fitjson, "activity", *([] if records else ["--no-records"]), "-"]
+    result = subprocess.run(command, input=data, capture_output=True, timeout=60)
     if result.returncode:
         raise ValueError(f"fitjson exit {result.returncode}")
-    messages = json.loads(result.stdout)["messages"]
-    if not messages.get("session"):
+    document = json.loads(result.stdout)
+    if not document["messages"].get("session"):
         raise ValueError("no session in the file")
-    return messages
+    return document if records else document["messages"]
 
 
 def clean_file(path: Path, summary: dict, fitjson: str) -> dict:
@@ -193,6 +200,16 @@ def clean_file(path: Path, summary: dict, fitjson: str) -> dict:
         name = re.search(rb"<Creator[^>]*>\s*<Name>([^<]+)", out["data"])
         if name and b"generic" not in name[1].lower():
             out["device"] = name[1].decode("utf-8", "replace").strip()
+        if out["kind"] == "tcx":
+            try:
+                new = tcx.to_fit(out["data"], summary)
+                wrong = tcx.differences(out["data"], parse(fitjson, new, records=True))
+                if wrong:
+                    raise tcx.CannotConvert("; ".join(wrong))
+                out["kind"], out["data"] = "fit", new
+                out["fixes"].append("converted from TCX")
+            except (tcx.CannotConvert, ET.ParseError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+                out["doubts"].append(f"TCX not converted: {error}")
         return out
     try:
         messages = parse(fitjson, out["data"])
