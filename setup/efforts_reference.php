@@ -116,6 +116,19 @@ function reference_curves( array $session, array $columns, array $events, bool $
             }
         }
     }
+    // The distance ran ahead of the watch: its own speed at the end of the step says how far it was, or nobody knows
+    $believable = function( array $adds ) use ( $rows, $seconds, $session ){
+        $limit = REFERENCE_TOO_FAST[$session['sport']][0];
+        foreach( $adds as $i => $metres ){
+            if( $metres === null || $metres <= $limit + 1e-6 ){
+                continue;
+            }
+            for( $k = $seconds[$i]['row']; ! isset( $rows[$k]['distance'] ); $k++ );
+            $watch = $rows[$k]['speed'] ?? INF;
+            $adds[$i] = $watch <= $limit ? $watch : ( $metres > 12.5 + 1e-6 ? null : $metres );
+        }
+        return $adds;
+    };
     $on_foot = function( array $adds ) use ( $vehicle ){
         return array_map( function( $a, $v ){ return $v ? null : $a; }, $adds, $vehicle );
     };
@@ -208,7 +221,7 @@ function reference_curves( array $session, array $columns, array $events, bool $
     return [
         'power' => max( $columns['power'] ?? [ 0 ] ) > 0 ? $curve( $adds( 'power', function( $v ){ return $v <= 2500; }, false ), REFERENCE_SECONDS['power'], false, 1 ) : $nothing,
         'hr' => $curve( $adds( 'heart_rate', function( $v ){ return $v > 0; }, false ), REFERENCE_SECONDS['hr'], false, 1 ),
-        'pace' => in_array( $session['sport'], [ 'running', 'walking', 'hiking' ] ) ? $curve( $on_foot( $adds( 'distance', function( $v ){ return true; }, true ) ), REFERENCE_METRES, true, 1 ) : $nothing,
+        'pace' => in_array( $session['sport'], [ 'running', 'walking', 'hiking' ] ) ? $curve( $on_foot( $believable( $adds( 'distance', function( $v ){ return true; }, true ) ) ), REFERENCE_METRES, true, 1 ) : $nothing,
         'climb_rate' => $lifts ? $nothing : $curve( $on_foot( $adds( 'altitude', function( $v ){ return true; }, true, true ) ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
     ];
 }
@@ -225,13 +238,13 @@ function invented( string $sport, int $length, callable $second, callable $gap, 
     $altitude = 500;
     $next = 0;
     for( $t = 0; $t <= $length; $t++ ){
-        [ $power, $hr, $speed, $climbed ] = $second( $t );
+        [ $power, $hr, $speed, $climbed, $ahead ] = $second( $t ) + [ 4 => 0 ]; // metres that the watch's speed doesn't show
         $paused = false;
         foreach( $pauses as [ $from, $to ] ){
             $paused = $paused || ( $t > $from && $t <= $to );
         }
         if( $t > 0 && ! $paused ){
-            $distance += $speed ?? 0;
+            $distance += ( $speed ?? 0 ) + $ahead;
         }
         $altitude += $t > 0 ? $climbed ?? 0 : 0;
         if( $t < $next && $t < $length ){
@@ -282,8 +295,12 @@ function reference_cases() : array {
         return $t <= 1500 ? [ null, 125, 1.3, 0.1 ] : ( $t <= 1800 ? [ null, 90, 12.0, 0.4 ] : ( $t <= 1900 ? [ null, 90, 4.5, 0.4 ] : ( $t <= 2100 ? [ null, 90, 13.0, 0.4 ] : [ null, 120, 1.5, 0.15 ] ) ) ); }, $every( 5 ) ) ];
     $cases['ride_as_a_run'] = [ 'A bike ride recorded as a run, with red lights: no pace at all', invented( 'running', 1500, function( $t ){
         return $t % 300 < 25 ? [ null, 95, 0.0, 0 ] : ( $t % 300 < 100 ? [ null, 95, 5.8, 0 ] : [ null, 95, 7.6, 0 ] ); }, $every( 3 ) ) ];
-    $cases['distance_jump'] = [ 'A run whose distance jumps by 150 m in 3 s: not cut in pieces. The jump itself still counts', invented( 'running', 1800, function( $t ){
-        return [ null, 150, $t > 900 && $t <= 903 ? 50.0 : 3.5, 0 ]; }, $every( 1 ) ) ];
+    $cases['distance_jump'] = [ 'A run at 3.5 m/s whose distance jumps by 150 m in 3 s, the watch still at 3.5 m/s: that speed counts, and nothing is cut', invented( 'running', 1800, function( $t ){
+        return [ null, 150, 3.5, 0, $t > 900 && $t <= 903 ? 50 : 0 ]; }, $every( 1 ) ) ];
+    $cases['distance_runs_ahead'] = [ 'The distance goes at 9 m/s for 40 s, the watch says 3 m/s: slower than a sprinter, and as wrong', invented( 'running', 1800, function( $t ){
+        return [ null, 150, $t > 1200 && $t <= 1400 ? 3.2 : 3.0, 0, $t > 500 && $t <= 540 ? 6 : 0 ]; }, $every( 2 ) ) ];
+    $cases['distance_catches_up'] = [ 'The distance stops for 200 s without GPS, then catches up 640 m in 1 s, and the watch takes that for its speed: nobody knows, a hole', invented( 'running', 3000, function( $t ){
+        return [ null, 150, $t > 1000 && $t <= 1200 ? 0.0 : ( $t == 1201 ? 640.0 : ( $t > 2000 ? 3.4 : 3.2 ) ), 0 ]; }, $every( 1 ) ) ];
     $cases['fast_400'] = [ '400 m in 57 s in a slow run, and a fast descent at 5.5 m/s: both stay', invented( 'running', 1600, function( $t ){
         return $t > 600 && $t <= 657 ? [ null, 175, 400 / 57, 0 ] : ( $t > 1000 && $t <= 1240 ? [ null, 150, 5.5, -0.6 ] : [ null, 140, 2.5, 0.1 ] ); }, $every( 1 ) ) ];
     $both = invented( 'cycling', 1400, function( $t ){ return $t <= 800 ? [ 210, 150, 9.0, 0 ] : [ 330, 165, 4.0, 0 ]; }, $every( 5 ) );
