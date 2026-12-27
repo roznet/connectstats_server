@@ -1701,6 +1701,8 @@ class GarminProcess {
      *  Runs `fitjson activity --no-records -` (without that option for $with_records) with the data on stdin, no shell, under a timeout.
      *  $with_records: also ['records' => ['count' => n, 'columns' => [field => [a value per record]]]], several times the size.
      *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
+     *  A file it couldn't fully decode also has 'incomplete' => 'truncated' or 'decode_error' (since 2.2.0), with exit code 0:
+     *  a warning, as a wrong CRC after good data gives it too.
      *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON), with the exit code.
      */
     function fit_activity_summary( string $data, int $timeout_seconds = 60, bool $with_records = false ){
