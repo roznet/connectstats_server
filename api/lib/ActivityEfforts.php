@@ -36,7 +36,7 @@
  */
 class ActivityEfforts {
 
-    const VERSION = 3;
+    const VERSION = 4;
 
     /** Seconds */
     const DURATIONS = [
@@ -60,7 +60,7 @@ class ActivityEfforts {
     const TOO_FAST_S = 60;
     /** The slower parts of the same trip: around it, as long as every minute is faster than this */
     const TOO_FAST_AROUND = 4;
-    /** A step faster than any sprinter is a jump of the distance, and counts as this: one alone doesn't make a minute too fast */
+    /** A step faster than any sprinter is a jump of the distance. In too_fast() it counts as this: one alone doesn't make a minute too fast */
     const FASTEST_STEP = 12.5;
     /** Two efforts closer than this are equal, and the first one is kept (W x s, beats, m, s) */
     const EQUAL = 1e-6;
@@ -151,7 +151,8 @@ class ActivityEfforts {
         }
         $too_fast = isset( self::TOO_FAST[$sport] ) ? self::too_fast( $line, $distance, self::TOO_FAST[$sport] ) : [];
         if( in_array( $sport, self::PACE_SPORTS, true ) ){
-            $rises = array_replace( self::rises_of_level( $line, $distance, true ), $too_fast );
+            $speed = $values( function( $v ){ return $v >= 0; }, 'enhanced_speed', 'speed' );
+            $rises = array_replace( self::rises_of_level( $line, $distance, true ), self::jumps( $line, $distance, $speed, self::TOO_FAST[$sport] ), $too_fast );
             $curves['pace'] = self::over_distances( $line, $rises, self::DISTANCES );
         }
         if( ! ActivityMetrics::is_resort_skiing( $session ) ){
@@ -242,6 +243,35 @@ class ActivityEfforts {
                     $rate = $paused && ! $stops_with_timer ? 0 : ( $level - $levels[$before] ) / $seconds;
                     for( $n = $first + 1; $n <= $last; $n++ ){
                         $rises[$n] = $rate * ( $line['clock'][$n] - $line['clock'][$n-1] );
+                    }
+                }
+            }
+            $before = $k;
+        }
+        return $rises;
+    }
+
+    /**
+     * What the distance rises by where it runs ahead of the watch's own speed, as [node => rise]: when the GPS is found
+     * again, it goes up faster than anyone keeps up on foot while the watch still says a running speed. That speed counts
+     * then. NULL, a hole, for a step faster than any sprinter that no such speed explains.
+     */
+    private static function jumps( array $line, array $distance, array $speed, float $limit ) : array {
+        $rises = [];
+        $before = null;
+        foreach( $distance as $k => $metres ){
+            if( $metres === null ){
+                continue;
+            }
+            if( $before !== null ){
+                $first = $line['node'][$before];
+                $last = $line['node'][$k];
+                $seconds = $line['clock'][$last] - $line['clock'][$first];
+                $rate = $seconds > 0 && $seconds <= self::LONGEST_HOLE_S ? ( $metres - $distance[$before] ) / $seconds : 0;
+                $explained = $speed[$k] !== null && $speed[$k] <= $limit;
+                if( $rate > $limit + self::EQUAL && ( $explained || $rate > self::FASTEST_STEP + self::EQUAL ) ){
+                    for( $n = $first + 1; $n <= $last; $n++ ){
+                        $rises[$n] = $explained ? $speed[$k] * ( $line['clock'][$n] - $line['clock'][$n-1] ) : null;
                     }
                 }
             }

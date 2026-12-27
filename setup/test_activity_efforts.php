@@ -52,7 +52,7 @@ function same( ?array $got, ?array $expected ) : bool {
 }
 
 $files = glob( __DIR__ . '/efforts_cases/*.json' );
-check( 'the shared cases are there', count( $files ) == 17, count( $files ) );
+check( 'the shared cases are there', count( $files ) == 19, count( $files ) );
 foreach( $files as $file ){
     $case = json_decode( file_get_contents( $file ), true );
     $rows = efforts( $case );
@@ -86,7 +86,13 @@ check( 'drive: so is the best climb', $point( $drive['climb_rate']['points'], 60
 check( 'drive: no window goes over it, not even joined', $drive['pace']['joined'] === null && $point( $drive['pace']['points'], 5000 ) === null, $drive['pace'] );
 check( 'drive: the heart rate has its longest points', $point( $drive['hr']['points'], 3600 ) !== null );
 check( 'a ride as a run: nothing for pace', $case( 'ride_as_a_run' )[0]['pace'] == [ 'points' => [], 'joined' => null ] + $case( 'ride_as_a_run' )[0]['pace'] );
-check( 'a jump of the distance: 5 km go over it', $point( $case( 'distance_jump' )[0]['pace']['points'], 5000 ) !== null );
+$jump = $case( 'distance_jump' )[0]['pace'];
+check( 'a jump of the distance: as if it were not there, up to 5 km', array_column( $jump['points'], 1 ) == [ 114.3, 285.7, 459.8, 1428.6 ], $jump );
+$ahead = $case( 'distance_runs_ahead' )[0]['pace'];
+check( 'the distance runs ahead: the best 400 m is the faster part, at 3.2 m/s', $point( $ahead['points'], 400 )[1] == 125 && $point( $ahead['points'], 400 )[2] >= 1200, $ahead );
+$late = $case( 'distance_catches_up' )[0]['pace'];
+check( 'the distance catches up: 1 km after it at 3.4 m/s, and no window over it', $point( $late['points'], 1000 )[1] == 294.1 && $point( $late['points'], 1000 )[2] >= 2000
+    && $point( $late['points'], 10000 ) === null && $late['joined'] === null, $late );
 $fast = $case( 'fast_400' )[0];
 check( 'a fast 400 m stays, and the runs over it', $point( $fast['pace']['points'], 400 )[1] == 57 && $point( $fast['pace']['points'], 1000 )[1] == 181.8, $fast['pace'] );
 $long = $case( 'marathon' )[0];

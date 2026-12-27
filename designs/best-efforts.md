@@ -52,7 +52,7 @@ One drive recorded with the timer running holds every best of a long period: a h
 3. That time is a hole: no window goes over it, not even a joined one. What is before and after counts. Power, heart rate and standing still don't change.
 
 - Exactly: the time between two records (or a record and a pause) is too fast when any minute that overlaps it is, up to its ends. A minute is one of the timer, pauses left out, and it goes over holes in the recording with their average speed. An activity shorter than a minute has none.
-- **One jump of the distance doesn't cut a run**: a step faster than 12.5 m/s, more than any sprinter, counts as 12.5 in that minute (not in the pace itself).
+- **One jump of the distance isn't a vehicle**: a step faster than 12.5 m/s, more than any sprinter, counts as 12.5 in that minute. What it counts for in the pace is below.
 - About 45 s of walking on each side of a drive go with it, as they share a minute with it. Better too much than a false best.
 
 **Why these limits**, from one account's files (2026-12-25):
@@ -61,16 +61,28 @@ One drive recorded with the timer running holds every best of a long period: a h
 - Without rule 2, the ride recorded as a run kept a 400 m in 69 s, better than any real one of that account.
 
 **Known limits**
-- **A short jump of the distance** still gives a false 400 m: a real run has one of 72.7 s, from about 9 s where the distance runs ahead while the watch's own speed stays the same. No limit on a minute can see it, as 5.5 m/s is a possible speed. It would take a comparison with the recorded speed.
 - **A slow lift** (a chairlift, about 2.5 m/s) is not too fast. A limit on the climb rate was left out: no file at hand has one to set it from, and the barometer's own noise over a minute is large.
 - The first minute of a drive at the end of a file, when it isn't yet above the limit over a full minute.
 - An e-bike ride filed as cycling: speed can't tell.
 
 A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again.
 
+### Where the distance runs ahead
+
+When a watch finds the GPS again, the distance catches up: a few hundred metres in a second, or 30 s at 10 m/s, while the watch's own speed still says a running pace. Each one set a false best (400 m in 0.5 s). From version 4, for pace only:
+
+1. A step between two records that is faster than the limit above (7 m/s running, 5 m/s walking and hiking) counts for **the watch's own speed** at its end, when that is at or below the limit.
+2. If no such speed explains it, it is a hole when it is faster than 12.5 m/s. Slower, it stays: the watch agrees that it was fast, or doesn't say.
+
+- **Why not a hole each time**: that cuts the runs in pieces. On 2,288 activities on foot of one account (2011 to 2026), a hole at 12.5 m/s lost the best 5 km of 27 runs out of 409, this rule of 8.
+- **Why the lower limit**: with 12.5 m/s for the first rule too, runs kept a 400 m in 70 to 80 s where the watch said 3 to 4 m/s all along.
+- On those files the old rule gave 19 runs a 400 m faster than the world record, this one none. No effort got faster, and 1,416 activities have the same curve.
+- It can make an effort slower than it was, never faster: distance lost without GPS and caught up later isn't given back.
+- `get_interval_stats` gives the distance as recorded: over a window with such a step it is longer than the effort's.
+
 ### How it is proved
 
-`setup/efforts_cases/*.json`: 17 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, a jump of the distance, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
+`setup/efforts_cases/*.json`: 19 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
 
 ### Why not the app's algorithm
 
