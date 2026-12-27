@@ -367,7 +367,8 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
         # parsed, and what was extracted before stays, even with --force
         sample = os.path.join(SETUP_DIR, "..", "docker", "dev", "mock", "garmin", "samples", "gearstest.fit")
         with open(sample, "rb") as f:
-            damaged = f.read().replace(b"\\", b"")
+            intact = f.read()
+        damaged = intact.replace(b"\\", b"")
         asset_id, path, data = _db_query(config, "SELECT a.asset_id, a.path, a.data FROM fitfiles f "
                                                  "JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %s", (file_id,))[0]
         try:
@@ -387,6 +388,24 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
         suite.start_test("import of a file without a session keeps the rows saved before")
         suite.check(extracted and again == rows and after == session, "import of a file without a session keeps the rows saved before",
                     f"ran={extracted}, {len(again)} rows, fitsession unchanged={after == session}")
+
+        # Right length but a wrong CRC: fitjson says "incomplete", the import warns and saves all the same
+        got = {}
+        try:
+            for name, content in (("wrong CRC", intact[:-1] + bytes([intact[-1] ^ 0xFF])), ("intact", intact)):
+                _db_execute(config, "UPDATE assets SET path = NULL, data = %s WHERE asset_id = %s", (content, asset_id))
+                _db_execute(config, "DELETE FROM fitsession WHERE file_id = %s", (file_id,))
+                _db_execute(config, "DELETE FROM activity_metrics WHERE file_id = %s", (file_id,))
+                output = subprocess.run(["php", "runfitextract.php", str(file_id)], cwd=os.path.join(api_dir, "garmin"),
+                                        capture_output=True, text=True, timeout=60).stdout
+                saved = _db_query(config, "SELECT json FROM fitsession WHERE file_id = %s", (file_id,))
+                got[name] = ("not fully decoded (decode_error)" in output,
+                             bool(saved) and json.loads(saved[0][0]) == session, _metrics_rows(config, file_id) == rows)
+        finally:
+            _db_execute(config, "UPDATE assets SET path = %s, data = %s WHERE asset_id = %s", (path, data, asset_id))
+        suite.start_test("import warns about a file not fully decoded, and saves it")
+        suite.check(got == {"wrong CRC": (True, True, True), "intact": (False, True, True)},
+                    "import warns about a file not fully decoded, and saves it", f"(warned, session, metrics) = {got}")
     finally:
         _db_execute(config, "DELETE FROM activities WHERE summaryId = 'metrics-test'")
 
