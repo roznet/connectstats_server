@@ -278,7 +278,7 @@ Some FIT files stored in 2018 and 2019 are shorter than the size in their header
 
 Likely cause: `sql_helper` ran `stripslashes()` on everything it read until PR #39, so a file read from `assets.data` came out damaged, and was then written to S3 that way.
 
-- The missing bytes can't be put back from the file alone. Asking Garmin again (backfill) is the only way to try.
+- The missing bytes can't be put back from the file alone. Asking Garmin again (backfill) is the way to try, or for one's own account the original files (`garmin-history.md`).
 - **Don't delete or overwrite their `fitsession` rows**: they were extracted from the intact files, and are the only FIT detail left for these activities.
 - `fitjson` finds no session in them, or only part of the data, and exits 0 without saying so (a marker is planned for 2.2.0, [FitFileParser#21](https://github.com/roznet/FitFileParser/issues/21)). Until 2.1.1 it also crashed or ran until the timeout. The import saves nothing from a file without a session, and logs `damaged fit file` when bytes are missing. `GarminProcess::fit_missing_bytes()` detects them, and `reprocess_activity_metrics.php` skips them (counted as `damaged`).
 

@@ -51,7 +51,8 @@ Garmin history for new users: 3 months requested automatically at first use, in 
 → Full doc: backfill.md
 
 ### garmin-history
-Downloading the owner's own old activities and original files with a Garmin personal API key, on their own computer, and correcting them into the Health API's format (`setup/garmin_history/`). The import into the server is not built.
+Downloading the owner's own old activities and original files with a Garmin personal API key, on their own computer, and correcting them into the Health API's format (`setup/garmin_history/`), then adding what the server lacks (`connectstats/import_history.php`, dry run by default, with undo).
+Key exports: `HistoryImport` (`api/lib/HistoryImport.php`)
 → Full doc: garmin-history.md
 
 ### user-deletion

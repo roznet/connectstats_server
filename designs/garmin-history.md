@@ -6,13 +6,15 @@ Garmin's Health API only pushes what is uploaded after connecting, and its backf
 further back than 5 years (`backfill.md`). A Garmin Connect **personal API key** gives access to one's
 own account, with the original files. `setup/garmin_history/` uses it to get years of history.
 
-Two steps, both on the owner's own computer:
+Three steps, the first two on the owner's own computer:
 
 1. `fetch.py` downloads the activity list and the original files, as they are.
 2. `clean.py` turns them into what the server stores, corrected where needed. No network, and it can
    be run again at any time without asking Garmin again.
 
-**Not built: the import into the server.** For the server's owner only for now. A way for other users to
+3. `api/connectstats/import_history.php` adds what the server lacks (below).
+
+For the server's owner only for now. A way for other users to
 send their old files needs its own design first (abuse, trust in files the server didn't get from Garmin).
 
 ```bash
@@ -22,7 +24,8 @@ python3 setup/garmin_history/clean.py ~/garmin-history --fitjson PATH
 python3 setup/garmin_history/test_garmin_history.py    # no network, no fitjson
 ```
 
-Python 3.11 or later, no packages. `fitjson` is built from github.com/roznet/FitFileParser.
+Python 3.11 or later. `clean.py` needs Garmin's SDK to convert TCX files (`requirements.txt`): without it they are
+exported as they are, with a doubt. `fitjson` is built from github.com/roznet/FitFileParser.
 
 ## Rules
 
@@ -64,17 +67,41 @@ The list is not resumed half way, as its pages are by offset: an interrupted lis
 | **`deviceName`** from the file's `creator` device | The personal API doesn't give it |
 | **Same recording uploaded twice** (same start, duration and distance): one is kept | It would count twice in every total. The one kept has a file and a real type, then the lowest id |
 | **`_V2` types** get their former name | The app doesn't know them and drops the activity |
+| **TCX files** are converted to FIT (`tcx.py`) | The server extracts nothing from TCX, and the app reads only running and cycling. Laps and points come from the TCX, the sport, climb, steps and averages from Garmin's summary: a TCX has no climb, and calls a hike "Running". The new file is parsed and compared with the TCX point by point, and dropped if it differs |
+| **Heart rate under 30** is left out | A sensor that reads nothing |
 | **Maximum speed** that isn't possible for the sport is left out, with its pace | A GPS jump. Missing is better than wrong |
 | **Zeros** that mean "not measured" are left out (distance, speed, heart rate...) | As in Garmin's pushes |
 
 Activities that overlap without being the same are both kept, with a doubt.
 
-## For the import
+## Import
 
-- **Replace the summaries the server already has.** Compared on 200 activities of 2018 and 2019, type,
-  duration, calories and heart rate are the same, but Garmin's pushes until about October 2019 had
-  **elevation gain and loss 100 times too small**, and some maximum run cadences halved.
-- **Replace the damaged FIT files** of 2018-2019 (`storage.md`) with these.
-- `file_callback_one` can't be used: it only fetches Garmin's callback URLs and skips old files.
-- Linking an activity and its file by start time fails when two activities share a start: link by `summaryId`.
-- A TCX file gets no `fitsession` or `activity_metrics` row.
+```bash
+# from api/connectstats in the container, as the user that writes data (-u 2000)
+php import_history.php --user=ID --from=FOLDER [--before=2020-01-01]                   # counts only
+php import_history.php --user=ID --from=FOLDER --execute --log=FILE [--limit=10]
+php import_history.php --user=ID --undo=FILE [--execute]
+```
+
+`HistoryImport` (`api/lib/HistoryImport.php`) adds an activity the server doesn't have (by `summaryId`, then by
+start time), and gives its file to one that has none. **It changes nothing else.**
+
+- **The app gets them by its sync cursor**: new rows have ids above the ones it has seen, whatever their date
+  (`api-endpoints.md`).
+- **The activity is inserted last**, in one statement, its file already stored, linked and parsed. Otherwise the app
+  could sync it before its file. Each one is committed on its own: rows of a long transaction would show up below the
+  cursor of an app that synced meanwhile, and never reach it.
+- **The file is linked by `summaryId`**, not by start time.
+- Files are parsed by `reprocess_fit_file()`: session, metrics, best efforts and track, never the weather. No push.
+- **It refuses a user with no activity in common with the export**, so that it can't go to the wrong account.
+- It stops at the first failure, and running it again goes on. The log lists the new ids, for `--undo`, which removes only
+  those. A phone that has synced them keeps its copy.
+
+Not done by the import, and to decide:
+
+- **Summaries the server already has.** Compared on 200 activities of 2018 and 2019, type, duration, calories and heart
+  rate are the same, but Garmin's pushes until about October 2019 had **elevation gain and loss 100 times too small**,
+  and some maximum run cadences halved. Their ids wouldn't change, so the app would only see a correction by reloading all.
+- **The damaged FIT files** of 2018-2019 (`storage.md`): this export has them intact.
+
+Tests: `setup/test_import_history_db.php` (run by `test.py full`).
