@@ -99,11 +99,24 @@ start time), and gives its file to one that has none. **It changes nothing else.
   keeps it after an undo.
 - It also stops when Garmin has pushed the activity, or its file, since the counting: running it again skips it.
 
-Not done by the import, and to decide:
+### Repair
 
-- **Summaries the server already has.** Compared on 200 activities of 2018 and 2019, type, duration, calories and heart
-  rate are the same, but Garmin's pushes until about October 2019 had **elevation gain and loss 100 times too small**,
-  and some maximum run cadences halved. Their ids wouldn't change, so the app would only see a correction by reloading all.
-- **The damaged FIT files** of 2018-2019 (`storage.md`): this export has them intact.
+```bash
+php import_history.php --user=ID --from=FOLDER --repair                                  # counts only
+php import_history.php --user=ID --from=FOLDER --repair --execute --log=FILE --keep=FOLDER2
+```
+
+Corrects what the server has wrong in the activities it already holds, by two narrow rules:
+
+- **Summaries** (`wrong_values()`): Garmin's pushes until about October 2019 had elevation gain and loss 100 times too small, and
+  some run cadences halved. A value is replaced only when it is too small by exactly that factor, in a recording with the
+  same start, duration and distance. Everything else in the summary stays, also where it differs from the export.
+- **Files** (`needs_file()`): damaged ones (`storage.md`) and those announced by Garmin and never stored. Then the session,
+  metrics, best efforts and track are computed as for an import. An intact file is never replaced, even if it isn't the
+  exported one: since 23 January 2026 Garmin's pushes leave its undocumented messages out of the file, the download has them.
+
+The old values are in the log, and the damaged files are copied to `--keep`. `--undo` doesn't take repairs back.
+Ids don't change, so **the app sees corrected summaries only by reloading all**, and a track it already has only by pulling
+down on the activity.
 
 Tests: `setup/test_import_history_db.php` (run by `test.py full`).

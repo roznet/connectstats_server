@@ -3,7 +3,8 @@
  * Import of one user's old activities and files, prepared on their computer by setup/garmin_history/
  * (designs/garmin-history.md). Used by connectstats/import_history.php, never by a web request.
  *
- * Adds what the server lacks and changes nothing else: an activity it has only gets its file, when it has none.
+ * plan() and import() add what the server lacks and change nothing else: an activity it has only gets its file, when it
+ * has none. plan_repair() and repair() correct what it has wrong, by the rules of wrong_values() and needs_file().
  *
  * The activity row is inserted last, in one statement, with its file linked and parsed. The app syncs by
  * activity_id and asks for the file of what it gets: a row inserted first could reach it before its file. Each
@@ -167,8 +168,8 @@ class HistoryImport {
         return $id;
     }
 
-    /** @return array [ file_id, status ] */
-    private function import_file( array $activity, array $file ){
+    /** The content of an exported file, checked. @return array [ type, content ] */
+    private function read_file( array $file ){
         $name = basename( (string)( $file['path'] ?? '' ) );
         $type = strtolower( (string)( $file['fileType'] ?? '' ) );
         $data = @file_get_contents( $this->folder . '/files/' . $name );
@@ -179,6 +180,31 @@ class HistoryImport {
             || ( $type == 'fit' && GarminProcess::fit_missing_bytes( $data ) > 0 ) ){
             throw new \RuntimeException( sprintf( 'file %s is not a complete %s', $name, $type ) );
         }
+
+        return array( $type, $data );
+    }
+
+    private function store_file( $file_id, $type, $data ){
+        $this->process->status->clear( 'assets' );
+        $path = $this->process->file_path_for_file_row( array( 'file_id' => $file_id, 'cs_user_id' => $this->cs_user_id, 'fileType' => $type ) );
+        $this->process->save_file_data( 'fitfiles', $file_id, $path, $data );
+        if( $this->process->status->hasError() ){
+            throw new \RuntimeException( sprintf( 'file %d not stored: %s', $file_id, join( ', ', $this->process->status->messages ) ) );
+        }
+    }
+
+    /** Everything an import computes from a stored file, without the weather. @return string how it was parsed */
+    private function parse_file( $file_id ){
+        $parsed = $this->process->reprocess_fit_file( $file_id, true );
+        if( $parsed['status'] == 'errors' || $parsed['status'] == 'no_data' ){
+            throw new \RuntimeException( sprintf( 'file %d: %s', $file_id, $parsed['message'] ) );
+        }
+        return $parsed['status'];
+    }
+
+    /** @return array [ file_id, status ] */
+    private function import_file( array $activity, array $file ){
+        list( $type, $data ) = $this->read_file( $file );
 
         // A row without content: Garmin pushed the file and it was skipped as too old, or an import stopped here
         $row = $this->sql->query_first_row( sprintf( "SELECT file_id,asset_id,cs_user_id,activity_id FROM fitfiles WHERE summaryId = '%s'", $this->sql->escape( $activity['summaryId'] ) ) );
@@ -197,26 +223,131 @@ class HistoryImport {
             if( $row ){
                 ( $this->log )( array( 'summaryId' => $activity['summaryId'], 'file_id' => $file_id, 'new_row' => false ) );
             }
-            $this->process->status->clear( 'assets' );
-            $path = $this->process->file_path_for_file_row( array( 'file_id' => $file_id, 'cs_user_id' => $this->cs_user_id, 'fileType' => $type ) );
-            $this->process->save_file_data( 'fitfiles', $file_id, $path, $data );
-            if( $this->process->status->hasError() ){
-                throw new \RuntimeException( sprintf( 'file %s not stored: %s', $name, join( ', ', $this->process->status->messages ) ) );
-            }
+            $this->store_file( $file_id, $type, $data );
         }
         if( $type != 'fit' ){
             return array( $file_id, 'not a FIT file' );
         }
-        // Everything an import does, without the weather
-        $parsed = $this->process->reprocess_fit_file( $file_id, true );
-        if( $parsed['status'] == 'errors' || $parsed['status'] == 'no_data' ){
-            throw new \RuntimeException( sprintf( 'file %s: %s', $name, $parsed['message'] ) );
+        return array( $file_id, $this->parse_file( $file_id ) );
+    }
+
+    /** What Garmin's pushes had wrong until October 2019: [ field of the summary => how many times too small ] */
+    const TOO_SMALL = array(
+        'totalElevationGainInMeters' => 100, 'totalElevationLossInMeters' => 100,
+        'averageRunCadenceInStepsPerMinute' => 2, 'maxRunCadenceInStepsPerMinute' => 2,
+    );
+
+    /**
+     *  The values of a stored summary to replace by the exported ones: only those too small by exactly the known factor, to
+     *  the rounding, in a recording that is the same otherwise. One trimmed or edited in Garmin Connect is left alone.
+     *  @return array field => right value
+     */
+    static function wrong_values( array $stored, array $exported ){
+        $far = function( $key, $by ) use ( $stored, $exported ){ return abs( ( $stored[$key] ?? 0 ) - ( $exported[$key] ?? 0 ) ) > $by; };
+        if( $far( 'startTimeInSeconds', 0 ) || $far( 'durationInSeconds', 2 ) || $far( 'distanceInMeters', 20 ) ){
+            return array();
         }
-        return array( $file_id, $parsed['status'] );
+        $wrong = array();
+        foreach( self::TOO_SMALL as $key => $factor ){
+            $old = $stored[$key] ?? 0;
+            $new = $exported[$key] ?? 0;
+            if( $old > 0 && $new > 1.5 * $old && abs( $old * $factor - $new ) <= 1 ){
+                $wrong[$key] = $new;
+            }
+        }
+        return $wrong;
+    }
+
+    /** Whether a file must be replaced: nothing is stored, or bytes are missing. Reads it only if what is computed from it isn't there.
+     *  @return array [ bool, content now or NULL ] */
+    private function needs_file( $file_id ){
+        if( $this->process->fit_file_is_current( $file_id, true, (bool)$this->process->keeps_efforts( $this->cs_user_id ) ) ){
+            return array( false, NULL );
+        }
+        $row = $this->sql->query_first_row( sprintf( "SELECT a.path,a.data FROM fitfiles f JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %d AND f.cs_user_id = %d", $file_id, $this->cs_user_id ) );
+        if( ! $row || ( ! $row['path'] && ! $row['data'] ) ){
+            return array( true, NULL );
+        }
+        $data = $this->process->data_from_asset_row( $row );
+        if( ! $data ){
+            // Said to be stored: the storage may only be slow to answer
+            throw new \RuntimeException( sprintf( 'the storage gave no data for file %d', $file_id ) );
+        }
+        return array( GarminProcess::fit_missing_bytes( $data ) > 0, $data );
     }
 
     /**
-     *  Take back what was logged, and only that. The app keeps what it has already synced.
+     *  What to correct in the activities that the server has, newest first: [ 'activity_id', 'summaryId', 'values', 'file_id', 'file' ],
+     *  with 'file' NULL when it stays. Reads only.
+     *  @return array [ items, counts ]
+     */
+    function plan_repair(){
+        list( , $counts ) = $this->plan(); // refuses the export of somebody else
+        $counts = array( 'in the export' => $counts['in the export'], 'summaries to correct' => 0, 'files to restore' => 0, 'of them damaged' => 0, 'files wrong, not in the export' => 0 );
+        $files = array_column( self::read_lines( $this->folder . '/files.jsonl' ), NULL, 'summaryId' );
+        $items = array();
+        foreach( self::read_lines( $this->folder . '/activities.jsonl' ) as $activity ){
+            $existing = $this->by_summary[ $activity['summaryId'] ] ?? NULL;
+            if( ! $existing ){
+                continue;
+            }
+            $row = $this->sql->query_first_row( sprintf( 'SELECT json FROM activities WHERE activity_id = %d', $existing['activity_id'] ) );
+            $values = self::wrong_values( json_decode( $row['json'] ?? '', true ) ?: array(), $activity );
+            $file = NULL;
+            if( $existing['file_id'] ){
+                list( $needed, $now ) = $this->needs_file( intval( $existing['file_id'] ) );
+                $file = $needed ? $files[ $activity['summaryId'] ] ?? NULL : NULL;
+                $counts['files to restore'] += $file ? 1 : 0;
+                $counts['of them damaged'] += $file && $now ? 1 : 0;
+                $counts['files wrong, not in the export'] += $needed && ! $file ? 1 : 0;
+            }
+            $counts['summaries to correct'] += $values ? 1 : 0;
+            if( $values || $file ){
+                $items[] = array( 'activity_id' => intval( $existing['activity_id'] ), 'summaryId' => $activity['summaryId'], 'start' => $activity['startTimeInSeconds'],
+                                  'values' => $values, 'file_id' => $file ? intval( $existing['file_id'] ) : NULL, 'file' => $file );
+            }
+        }
+        usort( $items, function( $a, $b ){ return $b['start'] <=> $a['start']; } );
+        return array( $items, $counts );
+    }
+
+    /**
+     *  Do one item of plan_repair(). The old values are logged, and a damaged file is copied to $keep before it is replaced.
+     *  Doing it again after a stop goes on: a file is done when what is computed from it is there.
+     *  @return string how the file was parsed or 'summary'
+     */
+    function repair( array $item, $keep ){
+        if( $item['values'] ){
+            $row = $this->sql->query_first_row( sprintf( 'SELECT json FROM activities WHERE activity_id = %d AND cs_user_id = %d', $item['activity_id'], $this->cs_user_id ) );
+            $summary = json_decode( $row['json'] ?? '', true );
+            if( ! is_array( $summary ) ){
+                throw new \RuntimeException( sprintf( 'activity %s is gone', $item['summaryId'] ) );
+            }
+            ( $this->log )( array( 'summaryId' => $item['summaryId'], 'corrected' => $item['activity_id'], 'old' => array_intersect_key( $summary, $item['values'] ) ) );
+            $this->run( sprintf( "UPDATE activities SET json = '%s' WHERE activity_id = %d AND cs_user_id = %d",
+                                 $this->sql->escape( json_encode( array_merge( $summary, $item['values'] ) ) ), $item['activity_id'], $this->cs_user_id ) );
+        }
+        if( ! $item['file'] ){
+            return 'summary';
+        }
+        list( $type, $data ) = $this->read_file( $item['file'] );
+        if( $type != 'fit' ){
+            throw new \RuntimeException( sprintf( 'activity %s: not a FIT file', $item['summaryId'] ) );
+        }
+        list( $needed, $now ) = $this->needs_file( $item['file_id'] );
+        if( $needed ){
+            if( $now && file_put_contents( sprintf( '%s/%d.fit', $keep, $item['file_id'] ), $now ) !== strlen( $now ) ){
+                throw new \RuntimeException( sprintf( 'the old file %d could not be kept', $item['file_id'] ) );
+            }
+            ( $this->log )( array( 'summaryId' => $item['summaryId'], 'restored_file' => $item['file_id'], 'was' => $now ? 'damaged' : 'absent' ) );
+            $this->store_file( $item['file_id'], $type, $data );
+        }
+        return $this->parse_file( $item['file_id'] );
+    }
+
+    /**
+     *  Take back what import() logged, and only that. The app keeps what it has already synced. Corrections stay: their old
+     *  values are in the log, the old files in the folder given to repair().
      *  @param array $entries the lines given to $log
      *  @return array counts of what is (or with $execute false, would be) removed
      */
