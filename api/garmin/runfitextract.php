@@ -66,10 +66,13 @@ if( isset( $argv[1] ) ){
                 try {
                     // fitjson (FitFileParser); phpFITFileAnalysis is kept one release for rollback
                     $doc = $process->fit_import_document( $data );
-                    // fitjson reads a damaged file as far as it can and doesn't say so (2.1.2)
+                    // fitjson reads a damaged file as far as it can, and exits 0
                     $missing = GarminProcess::fit_missing_bytes( $data );
                     if( $missing > 0 ){
                         $process->log( 'ERROR', 'damaged fit file for id %d: %d bytes missing, its values may be partial', $file_id, $missing );
+                    }else if( isset( $doc['incomplete'] ) ){
+                        // Only a warning, and all is saved: some tools write a wrong CRC after good data
+                        $process->log( 'WARNING', 'fit file for id %d not fully decoded (%s), its values may be partial', $file_id, $doc['incomplete'] );
                     }
                     $sessions = $doc['messages']['session'] ?? [];
                     if( count( $sessions ) > 0 ){
