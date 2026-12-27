@@ -131,17 +131,23 @@ check( $import->plan()[1]['already there'] == 5 && $import->plan()[0] === [], 'a
 
 echo "a stop half way\n";
 export( [ 1 => $fit, 6 => $fit ] );
-$stop = new HistoryImport( $p, USER, $work, function( $entry ) use ( &$logged ){
-    $logged[] = $entry;
-    if( isset( $entry['file_id'] ) ){
-        throw new RuntimeException( 'stopped here' );
-    }
-} );
-$items = $stop->plan()[0];
-check( fails( function() use ( $stop, $items ){ $stop->import( $items[0] ); } ) == 'stopped here', 'stopped after the file row' );
-check( $one( "SELECT COUNT(*) FROM activities WHERE summaryId = '990306'" ) == 0, 'the activity is not there before its file' );
+$stopping = function( $key ) use ( $p, $work, &$logged ){
+    $stop = new HistoryImport( $p, USER, $work, function( $entry ) use ( &$logged, $key ){
+        $logged[] = $entry;
+        if( isset( $entry[$key] ) ){
+            throw new RuntimeException( 'stopped here' );
+        }
+    } );
+    return fails( function() use ( $stop ){ $stop->import( $stop->plan()[0][0] ); } );
+};
+$items = ( new HistoryImport( $p, USER, $work ) )->plan()[0];
+$n_files = "SELECT COUNT(*) FROM fitfiles WHERE summaryId = '990306'";
+$n_activities = "SELECT COUNT(*) FROM activities WHERE summaryId = '990306'";
+check( $stopping( 'file_id' ) == 'stopped here' && $one( $n_files ) == 0, 'stopped at the file row: no row that the log may not have' );
+check( $stopping( 'activity_id' ) == 'stopped here' && $one( $n_files ) == 1 && $one( $n_activities ) == 0, 'stopped at the activity: its file is there, not the activity' );
 $again = new HistoryImport( $p, USER, $work, $log );
-check( $again->import( $again->plan()[0][0] ) == 'parsed' && $one( "SELECT COUNT(*) FROM fitfiles WHERE summaryId = '990306'" ) == 1, 'goes on with the same file row' );
+check( $again->import( $again->plan()[0][0] ) == 'parsed' && $one( $n_files ) == 1 && $one( $n_activities ) == 1, 'goes on with the same file row' );
+check( $one( "SELECT f.activity_id = a.activity_id FROM fitfiles f JOIN activities a ON a.file_id = f.file_id WHERE a.summaryId = '990306'" ) == 1, 'and both are linked' );
 check( str_contains( (string)fails( function() use ( $again, $items ){ $again->import( $items[0] ); } ), 'already there' ), 'never twice' );
 
 echo "refusals\n";
