@@ -259,12 +259,16 @@ class HistoryImport {
     }
 
     /** Whether a file must be replaced: nothing is stored, or bytes are missing. Reads it only if what is computed from it isn't there.
+     *  Never a TCX or GPX: only a FIT file tells its size, and nothing is computed from the others.
      *  @return array [ bool, content now or NULL ] */
     private function needs_file( $file_id ){
         if( $this->process->fit_file_is_current( $file_id, true, (bool)$this->process->keeps_efforts( $this->cs_user_id ) ) ){
             return array( false, NULL );
         }
-        $row = $this->sql->query_first_row( sprintf( "SELECT a.path,a.data FROM fitfiles f JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %d AND f.cs_user_id = %d", $file_id, $this->cs_user_id ) );
+        $row = $this->sql->query_first_row( sprintf( "SELECT f.fileType,a.path,a.data FROM fitfiles f LEFT JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %d AND f.cs_user_id = %d", $file_id, $this->cs_user_id ) );
+        if( $row && isset( $row['fileType'] ) && strtolower( $row['fileType'] ) != 'fit' ){
+            return array( false, NULL );
+        }
         if( ! $row || ( ! $row['path'] && ! $row['data'] ) ){
             return array( true, NULL );
         }
@@ -283,7 +287,7 @@ class HistoryImport {
      */
     function plan_repair(){
         list( , $counts ) = $this->plan(); // refuses the export of somebody else
-        $counts = array( 'in the export' => $counts['in the export'], 'summaries to correct' => 0, 'files to restore' => 0, 'of them damaged' => 0, 'files wrong, not in the export' => 0 );
+        $counts = array( 'in the export' => $counts['in the export'], 'summaries to correct' => 0, 'files to restore' => 0, 'of them damaged' => 0, 'files to compute from' => 0, 'files wrong, not in the export' => 0 );
         $files = array_column( self::read_lines( $this->folder . '/files.jsonl' ), NULL, 'summaryId' );
         $items = array();
         foreach( self::read_lines( $this->folder . '/activities.jsonl' ) as $activity ){
@@ -300,6 +304,12 @@ class HistoryImport {
                 $counts['files to restore'] += $file ? 1 : 0;
                 $counts['of them damaged'] += $file && $now ? 1 : 0;
                 $counts['files wrong, not in the export'] += $needed && ! $file ? 1 : 0;
+                // The exported file is stored, but not what is computed from it: a repair stopped between the two
+                $exported = $files[ $activity['summaryId'] ] ?? NULL;
+                if( ! $needed && $now && $exported && hash( 'sha256', $now ) === ( $exported['sha256'] ?? '' ) ){
+                    $file = $exported;
+                    $counts['files to compute from'] += 1;
+                }
             }
             $counts['summaries to correct'] += $values ? 1 : 0;
             if( $values || $file ){
@@ -313,7 +323,7 @@ class HistoryImport {
 
     /**
      *  Do one item of plan_repair(). The old values are logged, and a damaged file is copied to $keep before it is replaced.
-     *  Doing it again after a stop goes on: a file is done when what is computed from it is there.
+     *  Planning and doing it again after a stop goes on: a file is done when what is computed from it is there.
      *  @return string how the file was parsed or 'summary'
      */
     function repair( array $item, $keep ){

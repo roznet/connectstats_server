@@ -115,6 +115,10 @@ Corrects what the server has wrong in the activities it already holds, by two na
   metrics, best efforts and track are computed as for an import. An intact file is never replaced, even if it isn't the
   exported one: since 23 January 2026 Garmin's pushes leave its undocumented messages out of the file, the download has them.
 
+After a stop, run it again: a file that was stored but not yet computed from is counted in `files to compute from`, and
+only that part is done. A file without a session stays in that count, as nothing can be computed from it. Stored TCX and
+GPX files are left alone.
+
 The old values are in the log, and the damaged files are copied to `--keep`. `--undo` doesn't take repairs back.
 Ids don't change, so **the app sees corrected summaries only by reloading all**, and a track it already has only by pulling
 down on the activity.

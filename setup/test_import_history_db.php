@@ -240,7 +240,7 @@ $ids_before = $sql->query_as_array( sprintf( 'SELECT activity_id,file_id FROM ac
 $repairs = [];
 $fix = new HistoryImport( $p, USER, $work, function( $entry ) use ( &$repairs ){ $repairs[] = $entry; } );
 list( $items, $counts ) = $fix->plan_repair();
-check( $counts === [ 'in the export' => 5, 'summaries to correct' => 2, 'files to restore' => 2, 'of them damaged' => 1, 'files wrong, not in the export' => 0 ], 'counts', $counts );
+check( $counts === [ 'in the export' => 5, 'summaries to correct' => 2, 'files to restore' => 2, 'of them damaged' => 1, 'files to compute from' => 0, 'files wrong, not in the export' => 0 ], 'counts', $counts );
 check( array_column( $items, 'summaryId' ) === [ '990308', '990302', '990301' ], 'only what is wrong, newest first', $items );
 check( $summary_of( 1 )['totalElevationGainInMeters'] === 0.82 && $content( 1 ) === $damaged && $repairs === [], 'a plan writes nothing' );
 mkdir( "$work/keep" );
@@ -255,6 +255,19 @@ foreach( [ 1, 2 ] as $id ){
 check( $sql->query_as_array( sprintf( 'SELECT activity_id,file_id FROM activities WHERE cs_user_id = %d ORDER BY activity_id', USER ) ) == $ids_before, 'no new activity, no new id' );
 check( $repairs[0]['old'] === [ 'totalElevationGainInMeters' => 0.81 ] && array_column( $repairs, 'was' ) === [ 'absent', 'damaged' ], 'old values in the log', $repairs );
 check( $fix->plan_repair()[0] === [], 'again: nothing left to do', $fix->plan_repair()[1] );
+// As after a stop between storing a file and computing from it
+$sql->execute_query( sprintf( 'DELETE FROM activity_metrics WHERE file_id = %d', $file_ids[1] ) );
+$logged_before = count( $repairs );
+list( $items, $counts ) = $fix->plan_repair();
+check( array_column( $items, 'summaryId' ) === [ '990301' ] && $counts['files to compute from'] == 1 && $counts['files to restore'] == 0, 'stored but not computed from: planned again', $counts );
+$status = array_map( function( $item ) use ( $fix, $work ){ return $fix->repair( $item, "$work/keep" ); }, $items );
+check( $status === [ 'parsed' ] && $p->fit_file_is_current( $file_ids[1], true, true ) && count( $repairs ) == $logged_before, 'computed, the file not stored again', $status );
+// A TCX has no size to check
+$tcx = "<?xml version='1.0'?><TrainingCenterDatabase/>";
+$sql->execute_query( sprintf( 'DELETE FROM activity_metrics WHERE file_id = %d', $file_ids[3] ) );
+$sql->execute_query( sprintf( "UPDATE fitfiles SET fileType = 'TCX' WHERE file_id = %d", $file_ids[3] ) );
+$p->save_file_data( 'fitfiles', $file_ids[3], $p->file_path_for_file_row( [ 'file_id' => $file_ids[3], 'cs_user_id' => USER, 'fileType' => 'tcx' ] ), $tcx );
+check( $content( 3 ) === $tcx && $fix->plan_repair()[0] === [], 'a stored TCX is left alone', $fix->plan_repair()[1] );
 check( $fix->undo( $repairs, false ) === [ 'activities' => 0, 'files' => 0 ], 'undo leaves corrections alone' );
 $r = $run( "$user --from=$work --repair --execute --log=$work/log" );
 check( $r[0] == 2, 'no repair without a folder for the old files' );
