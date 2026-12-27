@@ -34,9 +34,10 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 - A hole of more than 30 s in the recording ends a window, like a pause (`MAX_WEIGHT_S` of the streams).
 - **Power above 2,500 W is ignored** as a sensor error. To check on real rides.
 - **Heart rate is calculated for every source**, and each point says `strap`, `wrist` or `unknown`. The tool can filter: a wrist sensor can jump and set false bests.
+- **A heart rate above 220 bpm is a sensor error**, and so are the readings next to it, one after the other, as long as they are above 185: a hole (version 5). A strap that reads 235 also reads 210 in the same minute, and either would be a best. On 6,253 activities of one account it changes 13, and the best minute goes from 228 to 210 bpm. What stays under 220 all along can't be told from a hard effort.
 - No smoothing, no monotonic correction, no cap at the activity's maximum: an exact curve can rise slightly in places.
 - **Climb rate is net**: altitude at the end minus altitude at the start, per hour. Noise then only counts at the two ends (2 m over 10 min is 12 m/h), where a sum of rises would add up all of it and need a filter with a threshold to choose. The price: a descent inside the window takes away from it, so on rolling ground it is less than the ascent per hour. Windows that don't climb give no point.
-- **What the altitude does in a pause counts for nothing**: a cable car taken with the timer stopped is no climb. Not calculated for resort skiing, whose lifts run with the timer. A lift recorded in another sport can give a false best ("Too fast to be on foot").
+- **What the altitude does in a pause counts for nothing**: a cable car taken with the timer stopped is no climb. Not calculated for resort skiing, whose lifts run with the timer. An older watch has no mode for skiing and its file says cycling or running: the tool then leaves out the climb rate of an activity that Garmin calls resort skiing, and the pace of one that isn't on foot. That is decided at the question, as the user can correct the type at any time.
 - **Standing still** is the rule of moving time for the sport, and the one for on foot when the sport has none. NULL when the file has neither speed nor distance (a trainer).
 - **Pace** is for running, walking and hiking, on the device's own distance.
 - **Time spent too fast to be on foot is a hole**, for pace and climb rate: below.
@@ -61,11 +62,18 @@ One drive recorded with the timer running holds every best of a long period: a h
 - Without rule 2, the ride recorded as a run kept a 400 m in 69 s, better than any real one of that account.
 
 **Known limits**
-- **A slow lift** (a chairlift, about 2.5 m/s) is not too fast. A limit on the climb rate was left out: no file at hand has one to set it from, and the barometer's own noise over a minute is large.
+- **A slow lift** that climbs less than 0.6 m/s over 5 min, and a GPS altitude that drifts as slowly: two runs of that account keep a false 10 min above 1,400 m/h.
 - The first minute of a drive at the end of a file, when it isn't yet above the limit over a full minute.
 - An e-bike ride filed as cycling: speed can't tell.
 
 A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again.
+
+### Lifted
+
+A cable car or a lift in another sport, and an altitude that jumps (a GPS altitude can start 380 m too low), are climbs of 1,500 to 3,000 m/h over 10 min. From version 5, for climb rate only, in every sport: time in which the altitude rises by more than **0.6 m/s** (2,160 m/h) over 5 min is a hole, with the parts around it as long as every 5 min there is above 0.5 m/s. By the same rules as "too fast": pauses are left out, and what the altitude does in one counts for nothing.
+
+- **Why 5 min**: over one minute, 154 of 6,003 activities of one account pass 1 m/s, most by the noise of a GPS altitude. Over 5 min 19 pass 0.6. The best vertical kilometre ever is at about 0.58 m/s.
+- It changes 23 of 6,253 activities, and no climb rate gets higher.
 
 ### Where the distance runs ahead
 
@@ -82,7 +90,7 @@ When a watch finds the GPS again, the distance catches up: a few hundred metres 
 
 ### How it is proved
 
-`setup/efforts_cases/*.json`: 19 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
+`setup/efforts_cases/*.json`: 22 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a cable car, a jump of the altitude, a wrong heart rate, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
 
 ### Why not the app's algorithm
 

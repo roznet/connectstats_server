@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
-from .data import COMPUTED, MEASURED, Activity, ActivityStore, by_activity, clean_text, format_pace
+from .data import COMPUTED, MEASURED, Activity, ActivityStore, by_activity, clean_text, format_pace, has_pace
 from .detail import scaled
 
 
@@ -37,6 +37,14 @@ METRIC_NOTES = {
 }
 
 
+def makes_sense(metric: str, activity_type: str) -> bool:
+    """An older watch has no mode for skiing: its file says cycling or running, and only Garmin's type, which the user can
+    correct, knows better. The lifts of a resort are no climb, and only what is on foot has a pace."""
+    if metric == "climb_rate":
+        return not activity_type.upper().startswith("RESORT_")
+    return metric != "pace" or has_pace(activity_type)
+
+
 @dataclass(frozen=True)
 class Curve:
     activity: Activity
@@ -54,10 +62,13 @@ def decoded(raw: str | None) -> list[list[Any]] | None:
     return points if isinstance(points, list) else None
 
 
-def curves(activities: Iterable[Activity], rows: list[dict[str, Any]]) -> tuple[list[Curve], int]:
+def curves(metric: str, activities: Iterable[Activity], rows: list[dict[str, Any]]) -> tuple[list[Curve], int]:
     """(the curve of each activity, how many activities have a file but no curve)."""
     found, missing = [], 0
     for a, own in by_activity(activities, rows):
+        if own and not makes_sense(metric, a.activity_type):
+            found.append(Curve(a, [], [], None))
+            continue
         points = decoded(own["points"]) if own else None
         if own is None or points is None:
             missing += 1
@@ -129,7 +140,7 @@ def best_efforts(metric: str, found: list[Curve], top: int = 1) -> list[dict[str
 
 def efforts_view(store: ActivityStore, user: int, metric: str, activities: list[Activity], hr_source: str | None = None, top: int = 1) -> dict[str, Any]:
     """`activities`: without the parents of multisport ones, whose legs count for their own sport."""
-    found, missing = curves(activities, store.efforts(user, metric, activities))
+    found, missing = curves(metric, activities, store.efforts(user, metric, activities))
     with_metric = [c for c in found if c.points or c.joined]
     counts = {"in_range": len(activities), "with_metric": len(with_metric), "not_calculated": missing}
     if hr_source:

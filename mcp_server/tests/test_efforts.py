@@ -72,6 +72,18 @@ async def test_pace_is_a_time_and_a_pace(store, add):
     assert (mile["distance"], mile["distance_km"], mile["avg_pace"]) == ("1 mile", 1.609, "4:09 /km")
 
 
+async def test_skiing_filed_as_another_sport_by_the_watch(store, add):
+    """The file says cycling, so it has curves: the type of the activity decides."""
+    climb = {"climb_rate": ([[600, 4028, 0, 0]], [[1200, 3000, 0, 0, 9]]), "pace": ([[400, 60, 0, 0]], None), "hr": ([[60, 170, 0, 0]], None)}
+    resort = add(1, MAY, climb, "RESORT_SKIING_SNOWBOARDING_WS")
+    tour = add(2, MAY + DAY, {"climb_rate": ([[600, 700, 0, 0]], None), "pace": ([[400, 90, 0, 0]], None)}, "BACKCOUNTRY_SKIING")
+    out = await call(store, metric="climb_rate", start_date="2026-05-01")
+    assert [e["activity_id"] for e in out["best_efforts"]] == [tour] and out["activities"] == {"in_range": 2, "with_metric": 1, "not_calculated": 0}
+    assert (await call(store, metric="climb_rate", activity_id=resort))["best_efforts"] == []
+    assert (await call(store, metric="pace", start_date="2026-05-01"))["best_efforts"] == []
+    assert (await call(store, metric="hr", start_date="2026-05-01"))["best_efforts"][0]["activity_id"] == resort
+
+
 async def test_the_best_three(store, add):
     a, b, c, d = (add(i + 1, MAY + i * DAY, {"power": ([[1200, w, 0, 0]], None)}) for i, w in enumerate((250, 270, 250, 260)))
     one, = (await call(store, metric="power"))["best_efforts"]
