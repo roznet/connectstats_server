@@ -244,6 +244,8 @@ def main() -> int:
     activities = load(folder)
     no_file = folder / "raw/no_file.json"
     known_missing = set(json.loads(no_file.read_text())) if no_file.exists() else set()
+    failed_list = folder / "raw/failed.json"
+    failed = set(json.loads(failed_list.read_text())) if failed_list.exists() else set()
     left_out = duplicates(activities, lambda i: (raw / f"{i}.zip").exists())
     report = {str(i): {"duplicate_of": str(k)} for i, k in left_out.items()}
     kept = [convert(a) for a in activities if a["activityId"] not in left_out]
@@ -259,7 +261,8 @@ def main() -> int:
             key, doubts = summary["summaryId"], []
             if file is None:
                 missing = int(key) in known_missing or "parentSummaryId" in summary
-                doubts.append("no file at Garmin" if missing else "file not downloaded yet")
+                doubts.append("no file at Garmin" if missing else "Garmin fails to give the file" if int(key) in failed
+                              else "file not downloaded yet")
             else:
                 fixes, doubts = fixes + file["fixes"], file["doubts"]
                 if file["device"]:
