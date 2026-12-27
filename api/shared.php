@@ -2210,12 +2210,6 @@ class GarminProcess {
      */
     function file_callback_one( $table, $cbid ){
         
-        if( isset($this->api_config['save_to_s3_bucket'] ) ){
-            $save_to_s3 = $this->api_config['save_to_s3_bucket'];
-        }else{
-            $save_to_s3 = false;
-        }
-        
         $this->status->clear('assets');
 
         $cbid = intval( $cbid );
@@ -2262,8 +2256,6 @@ class GarminProcess {
             }
 
             $path = $this->file_path_for_file_row( $row );
-            $fnamebase = basename( $path );
-            $pathdir = dirname( $path );
 
             if( $user && isset($row['userId']) && !isset($user['userId'])){
                 $this->sql->insert_or_update('tokens', array('userId'=>$row['userId'], 'token_id'=>$user['token_id']), array( 'token_id' ) );
@@ -2322,63 +2314,7 @@ class GarminProcess {
                         $this->log( "ERROR","Failed repeatedly to get callback data for $cbid, skipping" );
                     }
                 }else{
-                    if( $save_to_s3 && $this->verbose ){
-                        $this->log( 'S3', 'save %s to bucket %s', $path, $save_to_s3 );
-                    }
-                    $saved = $save_to_s3 && $this->save_to_s3_bucket($save_to_s3,$path,$data);
-                    if( $save_to_s3 && ! $saved ){
-                        // Garmin's link expires: keep the file in the database rather than lose it
-                        $this->log( 'ERROR', 'S3 write failed for %s, stored in the database', $path );
-                    }
-                    if( $saved ){
-                        $row = array(
-                            'tablename' => $table,
-                            'file_id' => $cbid,
-                            'path' => sprintf( 's3:%s', $path ),
-                            'filename' => $fnamebase,
-                        );
-                        $this->sql->insert_or_update( 'assets', $row, array( 'file_id', 'tablename' ) );
-                        $assetid = $this->sql->insert_id();
-
-                        $this->sql->insert_or_update( $table, array( 'file_id' => $cbid, 'asset_id' => $assetid ), array( 'file_id' ) );
-                        
-                    }else{
-                        $exists = $this->sql->query_first_row(sprintf("SELECT asset_id FROM assets WHERE file_id=%s AND tablename='%s'",$cbid,$table));
-
-                        if( $exists ){
-                            $query = "UPDATE assets SET data=? WHERE file_id=? AND tablename=?";
-                            $stmt = $this->sql->connection->prepare( $query );
-                        }else{
-                            $query = "INSERT INTO assets (data,file_id,tablename) VALUES(?,?,?)";
-                            $stmt = $this->sql->connection->prepare( $query );
-                        }
-                        if( $stmt ){
-                            if( $this->verbose ){
-                                $this->log( 'EXECUTE', $query );
-                            }
-                            $null = NULL;
-                            $stmt->bind_param('bis',$null,$cbid,$table );
-                            $stmt->send_long_data(0,$data);
-                            if (!$stmt->execute()) {
-                                $this->status->error(  "Execute failed: (" . $stmt->errno . ") " . $stmt->error );
-                                if( $this->verbose ){
-                                    $this->log( 'ERROR', "%s [%s]", $stmt->error, $query);
-                                }
-                            }
-                            $stmt->close();
-                        }else{
-                            $this->status->error( sprintf( 'Failed to prepare %s, %s', $query, $this->sql->lasterror ) );
-                        }
-                    }
-
-                    if( $this->status->success() ){
-                        $exists = $this->sql->query_first_row(sprintf("SELECT asset_id FROM assets WHERE file_id=%s AND tablename='%s'",$cbid,$table));
-                        if( isset( $exists['asset_id'] ) ){
-                            $this->sql->insert_or_update( $table, array( 'asset_id' => $exists['asset_id'], 'file_id'=> $cbid ), array( 'file_id' ) );
-                        }else{
-                            $this->status->error( 'Failed to get back asset_id' );
-                        }
-                    }
+                    $this->save_file_data( $table, $cbid, $path, $data );
                 }
             }
         }
@@ -2387,6 +2323,73 @@ class GarminProcess {
         }
     }
 
+
+    /**
+     *  Store the content of a file: in S3 at $path, or in the database when there is no bucket or it refuses the write.
+     *  Links it as the asset of row $cbid of $table (typically fitfiles). Errors go in $this->status.
+     */
+    function save_file_data( $table, $cbid, $path, $data ){
+        $save_to_s3 = $this->api_config['save_to_s3_bucket'] ?? false;
+        $fnamebase = basename( $path );
+
+        if( $save_to_s3 && $this->verbose ){
+            $this->log( 'S3', 'save %s to bucket %s', $path, $save_to_s3 );
+        }
+        $saved = $save_to_s3 && $this->save_to_s3_bucket($save_to_s3,$path,$data);
+        if( $save_to_s3 && ! $saved ){
+            // Garmin's link expires: keep the file in the database rather than lose it
+            $this->log( 'ERROR', 'S3 write failed for %s, stored in the database', $path );
+        }
+        if( $saved ){
+            $row = array(
+                'tablename' => $table,
+                'file_id' => $cbid,
+                'path' => sprintf( 's3:%s', $path ),
+                'filename' => $fnamebase,
+            );
+            $this->sql->insert_or_update( 'assets', $row, array( 'file_id', 'tablename' ) );
+            $assetid = $this->sql->insert_id();
+
+            $this->sql->insert_or_update( $table, array( 'file_id' => $cbid, 'asset_id' => $assetid ), array( 'file_id' ) );
+            
+        }else{
+            $exists = $this->sql->query_first_row(sprintf("SELECT asset_id FROM assets WHERE file_id=%s AND tablename='%s'",$cbid,$table));
+
+            if( $exists ){
+                $query = "UPDATE assets SET data=? WHERE file_id=? AND tablename=?";
+                $stmt = $this->sql->connection->prepare( $query );
+            }else{
+                $query = "INSERT INTO assets (data,file_id,tablename) VALUES(?,?,?)";
+                $stmt = $this->sql->connection->prepare( $query );
+            }
+            if( $stmt ){
+                if( $this->verbose ){
+                    $this->log( 'EXECUTE', $query );
+                }
+                $null = NULL;
+                $stmt->bind_param('bis',$null,$cbid,$table );
+                $stmt->send_long_data(0,$data);
+                if (!$stmt->execute()) {
+                    $this->status->error(  "Execute failed: (" . $stmt->errno . ") " . $stmt->error );
+                    if( $this->verbose ){
+                        $this->log( 'ERROR', "%s [%s]", $stmt->error, $query);
+                    }
+                }
+                $stmt->close();
+            }else{
+                $this->status->error( sprintf( 'Failed to prepare %s, %s', $query, $this->sql->lasterror ) );
+            }
+        }
+
+        if( $this->status->success() ){
+            $exists = $this->sql->query_first_row(sprintf("SELECT asset_id FROM assets WHERE file_id=%s AND tablename='%s'",$cbid,$table));
+            if( isset( $exists['asset_id'] ) ){
+                $this->sql->insert_or_update( $table, array( 'asset_id' => $exists['asset_id'], 'file_id'=> $cbid ), array( 'file_id' ) );
+            }else{
+                $this->status->error( 'Failed to get back asset_id' );
+            }
+        }
+    }
 
     /** Seconds for one S3 request, connection included, unless set before s3() (FitReader) */
     const S3_REQUEST_SECONDS = 30;

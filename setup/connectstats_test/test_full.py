@@ -1441,6 +1441,12 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "backfill integration tests", result.stdout[-3000:] + result.stderr[-500:])
 
+    # Import of old activities prepared by setup/garmin_history: own rows only
+    suite.start_test("history import integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_import_history_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "history import integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
     # 1d. Garmin health data: unit tests, then storing against the database (own rows only)
     suite.start_test("health unit tests")
     result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_health.php")],
