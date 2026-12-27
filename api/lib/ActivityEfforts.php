@@ -255,6 +255,8 @@ class ActivityEfforts {
      * What the distance rises by where it runs ahead of the watch's own speed, as [node => rise]: when the GPS is found
      * again, it goes up faster than anyone keeps up on foot while the watch still says a running speed. That speed counts
      * then. NULL, a hole, for a step faster than any sprinter that no such speed explains.
+     *
+     * A record without a speed explains nothing, on purpose: better an effort too few than a false one.
      */
     private static function jumps( array $line, array $distance, array $speed, float $limit ) : array {
         $rises = [];
