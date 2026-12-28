@@ -148,6 +148,8 @@ foreach( [ NULL, '990211', [] ] as $value ){
     $p->api_config['health_allowed_users'] = $value;
     check( $app->state( A ) === NULL, 'nobody when the list is ' . json_encode( $value ) );
 }
+$p->api_config['health_allowed_users'] = 'all';
+check( $app->state( A ) === 'off' && $app->state( B ) === 'off' && $app->state( 999999999 ) === NULL && ! $app->is_offered( 0 ), 'every user with all' );
 $p->api_config['health_allowed_users'] = $allowed;
 check( $app->days( A, '' ) === NULL && $app->day( A, '2026-12-18' ) === NULL, 'off: an answer of its own, not an empty list' );
 
@@ -155,6 +157,41 @@ function backfills( int $user ) : array {
     global $q;
     return $q( sprintf( "SELECT kind, status, start_ts, end_ts FROM backfills WHERE cs_user_id = %d AND kind LIKE 'h\\_%%' ORDER BY backfill_id", $user ) );
 }
+// Garmin's user/permissions, on localhost: says what $says holds, a list or an HTTP error
+$says = tempnam( sys_get_temp_dir(), 'ha' );
+$router = $says . '.php';
+file_put_contents( $router, '<?php $s = json_decode( file_get_contents( ' . var_export( $says, true ) . ' ), true );'
+                            . ' file_put_contents( ' . var_export( "$says.log", true ) . ', "x", FILE_APPEND );'
+                            . ' if( is_int( $s ) ){ http_response_code( $s ); }else{ print( json_encode( [ "permissions" => $s ] ) ); }' );
+$probe = stream_socket_server( 'tcp://127.0.0.1:0' );
+$port = intval( substr( strrchr( stream_socket_get_name( $probe, false ), ':' ), 1 ) );
+fclose( $probe );
+$server = proc_open( [ PHP_BINARY, '-S', "127.0.0.1:$port", $router ],
+                     [ [ 'file', '/dev/null', 'r' ], [ 'file', '/dev/null', 'a' ], [ 'file', '/dev/null', 'a' ] ], $pipes );
+register_shutdown_function( function() use ( $server, $says, $router ){
+    proc_terminate( $server );
+    array_map( 'unlink', array_filter( [ $says, $router, "$says.log" ], 'file_exists' ) );
+} );
+for( $i = 0; $i < 50 && ! ( $s = @fsockopen( '127.0.0.1', $port ) ); $i++ ){
+    usleep( 100000 );
+}
+if( $s ){
+    fclose( $s );
+}
+$p->api_config['url_oauth2_user_permissions'] = "http://127.0.0.1:$port/permissions";
+$p->oauth2 = new GarminOAuth2( $sql, $p->api_config );
+function garmin_says( $answer ) : void {
+    global $says;
+    file_put_contents( $says, json_encode( $answer ) );
+    file_put_contents( "$says.log", '' );
+}
+function times_asked() : int {
+    global $says;
+    clearstatcache();
+    return filesize( "$says.log" );
+}
+garmin_says( 503 );
+
 function garmin( int $user, ?array $permissions ) : void {
     global $x, $sql;
     $x( sprintf( "REPLACE INTO garmin_oauth2 (userId, access_token, refresh_token, access_expires_ts, refresh_expires_ts, source, permissions) VALUES ('%s', 'at.x', 'rt.x', %d, %d, 'login', %s)",
@@ -167,8 +204,38 @@ garmin( A, [ 'ACTIVITY_EXPORT', 'HISTORICAL_DATA_EXPORT' ] );
 check( $app->state( A ) === 'needs_permission' && $p->maybe_start_health_backfill( A ) === 0 && backfills( A ) == [], 'login without health: needs_permission, nothing asked', backfills( A ) );
 garmin( A, [ 'ACTIVITY_EXPORT', 'HEALTH_EXPORT' ] );
 check( $app->state( A ) === 'on' && $p->maybe_start_health_backfill( A ) === 0 && backfills( A ) == [], 'health without historical data: on, no history asked' );
+$history_missing = [ 'health' => 'on', 'health_history' => 'needs_permission' ];
+check( $p->health_for_app( A ) === $history_missing, 'and the app is told that the month isn\'t coming', $p->health_for_app( A ) );
+$x( 'UPDATE health_settings SET enabled_ts = NOW() - INTERVAL 31 DAY WHERE cs_user_id = ' . A );
+check( $p->health_for_app( A ) === [ 'health' => 'on' ], 'but not a month later' );
+$x( 'UPDATE health_settings SET enabled_ts = NOW() WHERE cs_user_id = ' . A );
+
+// Permissions never read: a login exchanged from OAuth 1.0, most of the users
 garmin( A, NULL );
-check( $app->state( A ) === 'on', 'permissions never read: on' );
+check( $p->health_for_app( A ) === [ 'health' => 'needs_permission' ], 'permissions never read: needs_permission' );
+$received = fn( string $when ) => $x( sprintf( "REPLACE INTO health_summaries (cs_user_id, type, start_ts, calendar_date, duration_s, received_ts) VALUES (%d, 'dailies', 1, '2026-01-01', 1, UNIX_TIMESTAMP(NOW() + INTERVAL %s) * 1000)", A, $when ) );
+$received( '-1 DAY' );
+check( $app->state( A ) === 'needs_permission', 'data from before they turned it on proves nothing' );
+$received( '1 MINUTE' );
+check( $app->state( A ) === 'on', 'data that came since does' );
+$x( 'DELETE FROM health_summaries WHERE cs_user_id = ' . A );
+
+$known = fn() => json_decode( $q( "SELECT permissions FROM garmin_oauth2 WHERE userId = 'ha-a'" )[0]['permissions'] ?? 'null', true );
+check( $app->turn_on( A, $error ) === 'needs_permission' && times_asked() == 1 && $known() === NULL, 'turned on, Garmin doesn\'t answer: still unknown', $known() );
+$x( "DELETE FROM backfills WHERE cs_user_id = " . A );
+garmin_says( [ 'ACTIVITY_EXPORT' ] );
+check( $app->turn_on( A, $error ) === 'needs_permission' && $known() === [ 'ACTIVITY_EXPORT' ] && backfills( A ) == [], 'turned on, Garmin says no: a login is needed, nothing asked', backfills( A ) );
+garmin_says( [ 'ACTIVITY_EXPORT', 'HEALTH_EXPORT' ] );
+check( $app->turn_on( A, $error ) === 'on' && $p->health_for_app( A ) === $history_missing && backfills( A ) == [], 'allowed in Garmin Connect since, without historical data', $p->health_for_app( A ) );
+garmin_says( [ 'ACTIVITY_EXPORT', 'HEALTH_EXPORT', 'HISTORICAL_DATA_EXPORT' ] );
+check( $app->turn_on( A, $error ) === 'on' && $p->health_for_app( A ) === [ 'health' => 'on' ] && count( backfills( A ) ) == 9, 'all of it: the month is asked for', backfills( A ) );
+garmin_says( 503 );
+check( $app->turn_on( A, $error ) === 'on' && times_asked() == 0, 'all known to be allowed: Garmin isn\'t asked' );
+garmin( A, [ 'ACTIVITY_EXPORT', 'HEALTH_EXPORT' ] );
+check( $p->health_for_app( A ) === [ 'health' => 'on' ], 'the month was asked for before: nothing is missing' );
+$x( "UPDATE backfills SET status = 'no_permission' WHERE cs_user_id = " . A );
+check( $p->health_for_app( A ) === $history_missing, 'refused by Garmin: missing' );
+$x( "DELETE FROM backfills WHERE cs_user_id = " . A );
 garmin( A, [ 'ACTIVITY_EXPORT', 'HEALTH_EXPORT', 'HISTORICAL_DATA_EXPORT' ] );
 $p->queue_down = true;
 check( $p->maybe_start_health_backfill( A ) === 0 && backfills( A ) == [], 'queue not reachable: the login goes on, nothing is marked as asked' );

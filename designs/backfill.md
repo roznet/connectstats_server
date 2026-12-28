@@ -178,7 +178,7 @@ One `kind` per health type (`Backfill::HEALTH_KINDS`, short names for the `VARCH
 is only stored while the user's health flag is on.
 
 It starts by itself, a month back, for a user whose flag is on (`maybe_start_health`): at a login that
-grants both health and historical data, or when they turn health on with both granted. Every later login
+grants both health and historical data, or when they turn health on with both granted (Garmin is asked again then, unless both are known to be). Every later login
 asks again only what failed or was refused. The time between a logout and the next login isn't asked for.
 By hand:
 

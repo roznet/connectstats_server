@@ -929,15 +929,10 @@ class GarminProcess {
         }
 
         list( $status, $body ) = $this->oauth2->get_with_access_token( $this->oauth2->url( 'url_oauth2_user_permissions' ), $access_token );
-        $permissions = $status == 200 ? json_decode( $body, true ) : NULL;
-        // Garmin answers {"permissions":["ACTIVITY_EXPORT",...]} (seen 2026-11-22); also accept a bare list
-        if( is_array( $permissions ) && isset( $permissions['permissions'] ) && is_array( $permissions['permissions'] ) ){
-            $permissions = $permissions['permissions'];
-        }
-        if( ! is_array( $permissions ) || ! array_is_list( $permissions ) ){
+        $permissions = GarminOAuth2::permissions_in( $status, $body );
+        if( $permissions === NULL ){
             // Not fatal: the login works, we just can't tell the app about missing permissions
             $this->status->error( sprintf( 'oauth2 permissions failed http=%d', $status ) );
-            $permissions = NULL;
         }
 
         if( ! $this->oauth2->store( $userId, $json, 'login', $permissions ) ){
@@ -3611,11 +3606,12 @@ class GarminProcess {
     /**
      *  Extra field of the login, search and validateuser answers, only there for a user who is offered
      *  health or has it on: array( 'health' => 'off' ), 'on' or 'needs_permission' (HealthApp::state()).
+     *  With 'health_history' => 'needs_permission' when only the last month is missing its permission.
      *  Left out when the database fails: the app then keeps what it last knew.
      */
     function health_for_app( $cs_user_id ){
         $state = intval( $cs_user_id ) > 0 ? $this->health_app()->state( $cs_user_id ) : NULL;
-        return $state ? array( 'health' => $state ) : array();
+        return $state ? $this->health_app()->answer( $cs_user_id, $state ) : array();
     }
 
     function create_notification_table(){

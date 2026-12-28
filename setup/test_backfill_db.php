@@ -281,8 +281,8 @@ fwrite( STDOUT, "Login while a request is in flight\n" );
 $real_oauth2 = $p->oauth2;
 $p->oauth2 = new class( $p->sql, $p->api_config ) extends GarminOAuth2 {
     public $login = NULL;
-    function bearer_request( $method, $url, $userId, $body = null ){
-        $rv = parent::bearer_request( $method, $url, $userId, $body );
+    function bearer_request( $method, $url, $userId, $body = null, $timeout = self::TIMEOUT_S ){
+        $rv = parent::bearer_request( $method, $url, $userId, $body, $timeout );
         if( $this->login ){
             $this->store( $userId, $this->login, 'login', [ 'ACTIVITY_EXPORT', 'HISTORICAL_DATA_EXPORT' ] );
             $this->login = NULL;

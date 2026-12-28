@@ -42,6 +42,9 @@ class HealthApp {
     const ON = 'on';
     const NEEDS_PERMISSION = 'needs_permission';
 
+    /** Value of `health_allowed_users` that offers health to every user */
+    const EVERYBODY = 'all';
+
     /** Rows of health_days per page, default and maximum */
     const MAX_LIMIT = 200;
 
@@ -104,9 +107,12 @@ class HealthApp {
     // The switch
     // =========================================================================
 
-    /** `health_allowed_users`: a list of cs_user_id. Missing, empty or not a list: nobody. */
+    /** `health_allowed_users`: a list of cs_user_id, or 'all'. Missing, empty or anything else: nobody. */
     function is_offered($cs_user_id) {
         $allowed = $this->process->api_config['health_allowed_users'] ?? [];
+        if ($allowed === self::EVERYBODY) {
+            return intval($cs_user_id) > 0;
+        }
         return is_array($allowed) && intval($cs_user_id) > 0
             && in_array(intval($cs_user_id), array_map('intval', $allowed), true);
     }
@@ -118,23 +124,47 @@ class HealthApp {
      */
     function state($cs_user_id) {
         return $this->guarded(function () use ($cs_user_id) {
-            $user = $this->rows('SELECT u.userId, h.enabled, EXISTS (SELECT 1 FROM health_summaries s WHERE s.cs_user_id = u.cs_user_id) AS kept FROM users u LEFT JOIN health_settings h ON h.cs_user_id = u.cs_user_id WHERE u.cs_user_id = ?',
+            $user = $this->rows('SELECT u.userId, h.enabled, UNIX_TIMESTAMP(h.enabled_ts) AS consent, EXISTS (SELECT 1 FROM health_summaries s WHERE s.cs_user_id = u.cs_user_id) AS kept FROM users u LEFT JOIN health_settings h ON h.cs_user_id = u.cs_user_id WHERE u.cs_user_id = ?',
                                 'i', intval($cs_user_id))[0] ?? NULL;
             if (!$user || !intval($user['enabled'])) {
                 return $user && (intval($user['kept']) || $this->is_offered($cs_user_id)) ? self::OFF : NULL;
             }
-            // No credentials: Garmin sends nothing until a new login, which asks for the permission.
-            // Permissions that were never read: nothing known to complain about
+            // No credentials: Garmin sends nothing until a new login, which asks for the permission
             $garmin = $this->rows('SELECT permissions FROM garmin_oauth2 WHERE userId = ?', 's', $user['userId'])[0] ?? NULL;
             $permissions = json_decode($garmin['permissions'] ?? 'null', true);
-            $missing = !$garmin || (is_array($permissions) && !in_array($this->process->health()->permission_name(), $permissions, true));
-            return $missing ? self::NEEDS_PERMISSION : self::ON;
+            if ($garmin && !is_array($permissions)) {
+                // Never read (a login exchanged from OAuth 1.0, or Garmin didn't answer): most likely
+                // not granted, as that takes a new login. Data that came since the consent proves it is
+                $granted = count($this->rows('SELECT 1 FROM health_summaries WHERE cs_user_id = ? AND received_ts >= ? LIMIT 1',
+                                             'ii', intval($cs_user_id), intval($user['consent']) * 1000)) > 0;
+            } else {
+                $granted = $garmin && in_array($this->process->health()->permission_name(), $permissions, true);
+            }
+            return $granted ? self::ON : self::NEEDS_PERMISSION;
         });
     }
 
     /**
+     * The fields the app gets for a state: `health`, and `health_history` when health is on but the
+     * user didn't allow historical data, so that the last month was never asked for. A new login gives it.
+     * Not said any more a month after they turned it on: what it would bring has arrived since.
+     */
+    function answer($cs_user_id, $state) {
+        $missing = $state === self::ON && $this->guarded(function () use ($cs_user_id) {
+            $row = $this->rows('SELECT o.permissions FROM health_settings h JOIN garmin_oauth2 o ON o.userId = h.userId '
+                               . 'WHERE h.cs_user_id = ? AND h.enabled_ts > NOW() - INTERVAL ? DAY',
+                               'ii', intval($cs_user_id), Backfill::HEALTH_MAX_DAYS)[0] ?? NULL;
+            $permissions = json_decode($row['permissions'] ?? 'null', true);
+            return is_array($permissions) && !in_array(Backfill::PERMISSION, $permissions, true)
+                && !$this->process->backfill()->has_health_history($cs_user_id);
+        });
+        return ['health' => $state] + ($missing ? ['health_history' => self::NEEDS_PERMISSION] : []);
+    }
+
+    /**
      * The user turned health on in the app: their consent, recorded with its time. Kept as it is
-     * when health is already on. Garmin's history is asked for if it can be (else at the next login).
+     * when health is already on. Garmin is asked what they allow, unless all is known to be: the last
+     * login may never have told. Then its history is asked for if it can be (else at the next login).
      * @return string|false the new state, or false with $error
      */
     function turn_on($cs_user_id, &$error) {
@@ -147,6 +177,12 @@ class HealthApp {
         if ($state === false || ($state === self::OFF && !$this->process->health()->enable($cs_user_id, 'app'))) {
             $error = 'database';
             return false;
+        }
+        $userId = $this->process->health()->settings($cs_user_id)['userId'] ?? '';
+        $oauth2 = $this->process->oauth2;
+        if ($oauth2->has_permission($userId, $this->process->health()->permission_name()) !== true
+            || $oauth2->has_permission($userId, Backfill::PERMISSION) !== true) {
+            $oauth2->read_permissions($userId);
         }
         $this->process->maybe_start_health_backfill($cs_user_id);
         $state = $this->state($cs_user_id);

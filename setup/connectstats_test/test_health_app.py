@@ -5,6 +5,7 @@ Part of `test.py full`. Users 990306 and 990307 are offered health in the dev co
 Invented, deleted before and after.
 """
 
+import base64
 import json
 import os
 import time
@@ -97,8 +98,18 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
         r = phone.post("health_switch", enabled=1)
         check("on, without Garmin's permission", said(r) == (200, {"health": "needs_permission"}) and fields(tablet) == ["needs_permission"] * 3, said(r))
         check("the consent says it came from the app", rows(f"SELECT enabled, source, enabled_ts IS NOT NULL FROM health_settings WHERE cs_user_id = {MAIN}") == [(1, "app", 1)])
-        execute(f"INSERT INTO garmin_oauth2 (userId, access_token, refresh_token, permissions) VALUES ('mcp-app-{MAIN}', 'a', 'r', '[\"HEALTH_EXPORT\"]')")
+        # A token of the mock: it answers what the user allows
+        token = base64.urlsafe_b64encode(f"mcp-app-{MAIN}".encode()).decode().rstrip("=")
+        execute(f"INSERT INTO garmin_oauth2 (userId, access_token, refresh_token, access_expires_ts, refresh_expires_ts, permissions) "
+                f"VALUES ('mcp-app-{MAIN}', 'at.{token}.x', 'rt.{token}.x', 4000000000, 4000000000, '[\"HEALTH_EXPORT\"]')")
         check("with it", fields(phone) == ["on"] * 3, fields(phone))
+        told = [said(phone.get(n, **f))[1].get("health_history") for n, f in (("validateuser", {}), ("search", {"start": 0, "limit": 1}), ("search", {"after_activity_id": 0}))]
+        check("without historical data, every answer says so", told == ["needs_permission"] * 3, told)
+        execute(f"UPDATE garmin_oauth2 SET permissions = NULL WHERE userId = 'mcp-app-{MAIN}'")
+        check("permissions never read: a login is needed", fields(phone) == ["needs_permission"] * 3, fields(phone))
+        r = phone.post("health_switch", enabled=1)
+        check("turning it on asks Garmin what is allowed, then for the month", said(r) == (200, {"health": "on"}) and fields(phone) == ["on"] * 3
+              and rows(f"SELECT COUNT(*) FROM backfills WHERE cs_user_id = {MAIN} AND kind LIKE 'h\\_%'") == [(9,)], said(r))
         empty = said(phone.get("health_days"))
         check("nothing received yet: an empty list", empty[0] == 200 and {k: empty[1][k] for k in ("days", "recent", "data_since", "more")}
               == {"days": [], "recent": [], "data_since": None, "more": False}, empty)

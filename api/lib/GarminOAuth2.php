@@ -59,6 +59,11 @@ class GarminOAuth2 {
     private $sql;
     private $api_config;
     private $verbose = false;
+
+    /** Seconds for a call to Garmin, and for one that a user waits for in the app */
+    const TIMEOUT_S = 60;
+    const PERMISSIONS_TIMEOUT_S = 10;
+
     // Last failure, for callers that report it
     public $last_error = null;
 
@@ -159,6 +164,48 @@ class GarminOAuth2 {
         $row = $userId ? $this->credentials($userId) : null;
         $permissions = isset($row['permissions']) ? json_decode($row['permissions'], true) : null;
         return is_array($permissions) ? in_array($permission, $permissions, true) : null;
+    }
+
+    /**
+     * The list in Garmin's answer to user/permissions: {"permissions":["ACTIVITY_EXPORT",...]} (seen
+     * 2026-11-22), or a bare list.
+     * @return array|null NULL: not an answer we know
+     */
+    static function permissions_in($status, $body) {
+        $permissions = $status == 200 ? json_decode((string)$body, true) : null;
+        if (is_array($permissions) && is_array($permissions['permissions'] ?? null)) {
+            $permissions = $permissions['permissions'];
+        }
+        return is_array($permissions) && array_is_list($permissions) ? $permissions : null;
+    }
+
+    /**
+     * Ask Garmin what the user allows now, and store it. For users whose login never told (exchanged
+     * from OAuth 1.0), or who may have changed it in Garmin Connect since. A user is waiting: short timeout.
+     * What is stored stays when Garmin doesn't answer, or when they logged in meanwhile (that login read it).
+     * @return bool whether it was read and stored
+     */
+    function read_permissions($userId) {
+        $before = $this->credentials($userId);
+        if (!$before) {
+            return false;
+        }
+        list($status, $body) = $this->bearer_request('GET', $this->url('url_oauth2_user_permissions'), $userId, null, self::PERMISSIONS_TIMEOUT_S);
+        $permissions = self::permissions_in($status, $body);
+        // Read again: the call can refresh the token
+        $after = $this->credentials($userId);
+        if ($permissions === null || !$after || self::logged_in_between($before, $after)) {
+            return false;
+        }
+        $stmt = $this->sql->connection->prepare('UPDATE garmin_oauth2 SET permissions = ? WHERE userId = ? AND access_token = ?');
+        if (!$stmt) {
+            return false;
+        }
+        $perm = json_encode($permissions);
+        $stmt->bind_param('sss', $perm, $userId, $after['access_token']);
+        $ok = $stmt->execute();
+        $stmt->close();
+        return $ok;
     }
 
     function store_permissions($userId, $permissions) {
@@ -381,18 +428,18 @@ class GarminOAuth2 {
      *
      * @return array [http status (0: no token or no response), body]
      */
-    function bearer_request($method, $url, $userId, $body = null) {
+    function bearer_request($method, $url, $userId, $body = null, $timeout = self::TIMEOUT_S) {
         $token = $this->access_token($userId);
         if (!$token) {
             return [0, $this->last_error ?? 'no OAuth 2.0 credentials'];
         }
-        list($status, $data) = $this->http($method, $url, ['Authorization: Bearer ' . $token], $body);
+        list($status, $data) = $this->http($method, $url, ['Authorization: Bearer ' . $token], $body, $timeout);
         if ($status == 401) {
             $token = $this->refresh_user($userId, true, $token);
             if (!$token) {
                 return [401, $data];
             }
-            list($status, $data) = $this->http($method, $url, ['Authorization: Bearer ' . $token], $body);
+            list($status, $data) = $this->http($method, $url, ['Authorization: Bearer ' . $token], $body, $timeout);
         }
         return [$status, $data];
     }
@@ -413,11 +460,11 @@ class GarminOAuth2 {
     /**
      * @return array [http status (0 if no response), body or curl error]
      */
-    function http($method, $url, $headers = [], $body = null) {
+    function http($method, $url, $headers = [], $body = null, $timeout = self::TIMEOUT_S) {
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
         if ($method !== 'GET') {
             curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
         }

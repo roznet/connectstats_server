@@ -28,7 +28,8 @@
  * The user turns Garmin health on or off in the app (designs/api-endpoints.md, "Garmin health").
  *
  * POST token_id, enabled (1 or 0). Off keeps the user's health data. With enabled=0, confirm=delete
- * also deletes it, which Garmin may not send again. Bearer server_token. Returns {health: "on" | "needs_permission" | "off"}.
+ * also deletes it, which Garmin may not send again. Bearer server_token. Returns {health: "on" | "needs_permission" | "off"},
+ * and health_history: "needs_permission" when it is on but the last month can't be asked for.
  */
 
 include_once('../shared.php');
@@ -40,7 +41,7 @@ if ($enabled === '1') {
     if ($state === false) {
         $request->refuse($error);
     }
-    $request->answer(['health' => $state]);
+    $request->answer($request->health->answer($request->cs_user_id, $state));
 }
 if ($enabled !== '0') {
     $request->refuse('bad_request');
