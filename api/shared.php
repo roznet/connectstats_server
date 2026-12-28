@@ -81,6 +81,7 @@ include_once( 'lib/Auth.php' );
 include_once( 'lib/McpPairing.php' );
 include_once( 'lib/McpHistory.php' );
 include_once( 'lib/McpNotices.php' );
+include_once( 'lib/SnapshotReader.php' );
 include_once( 'lib/AppEndpoint.php' );
 include_once( 'lib/McpEndpoint.php' );
 include_once( 'lib/GarminOAuth2.php' );
@@ -88,6 +89,8 @@ include_once( 'lib/Apns.php' );
 include_once( 'lib/Backfill.php' );
 include_once( 'lib/ActivityMetrics.php' );
 include_once( 'lib/ActivityEfforts.php' );
+include_once( 'lib/EffortsHistory.php' );
+include_once( 'lib/EffortsApp.php' );
 include_once( 'lib/ActivityTracks.php' );
 include_once( 'lib/HealthSummary.php' );
 include_once( 'lib/Health.php' );
@@ -535,7 +538,7 @@ class GarminProcess {
                 'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics', 'activity_efforts', 'activity_tracks',
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
                 'health_settings', 'health_summaries', 'health_daily',
-                'mcp_pairings', 'mcp_logins', 'mcp_connections', 'mcp_tokens', 'mcp_history',
+                'mcp_pairings', 'mcp_logins', 'mcp_connections', 'mcp_tokens', 'mcp_history', 'efforts_history',
                 // dynamic tables
                 'notifications', 'notifications_devices', 'notifications_activities',
                 'users_active', 'backfills',
@@ -568,7 +571,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 20;
+        $schema_version = 21;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -708,9 +711,9 @@ class GarminProcess {
             ),
             // One row per session of a FIT file, for stats over time (v13, lib/ActivityMetrics.php)
             'activity_metrics' => ActivityMetrics::COLUMNS,
-            // Best efforts, one row per session and metric, for users who connected a client (v19, lib/ActivityEfforts.php)
+            // Best efforts, one row per session and metric, for every user (v19, lib/ActivityEfforts.php)
             'activity_efforts' => ActivityEfforts::COLUMNS,
-            // A light track per session, for the same users (v20, lib/ActivityTracks.php)
+            // A light track per session, only for users who connected a client (v20, lib/ActivityTracks.php)
             'activity_tracks' => ActivityTracks::COLUMNS,
             // Garmin health data (v14, lib/Health.php, lib/HealthSummary.php): the per-user flag,
             // Garmin's records (latest version only) and one row per user and day
@@ -724,6 +727,8 @@ class GarminProcess {
             'mcp_tokens' => McpPairing::TOKEN_COLUMNS,
             // FIT history of the users who connected a client (v16, lib/McpHistory.php)
             'mcp_history' => McpHistory::COLUMNS,
+            // The best efforts of a user for the app: who asked, how far the job is (v21, lib/EffortsHistory.php)
+            'efforts_history' => EffortsHistory::COLUMNS,
         );
         // Composite keys, set when the table is created
         $keys = array(
@@ -737,6 +742,7 @@ class GarminProcess {
             'mcp_logins' => McpPairing::LOGIN_KEYS,
             'mcp_connections' => McpPairing::CONNECTION_KEYS,
             'mcp_tokens' => McpPairing::TOKEN_KEYS,
+            'efforts_history' => EffortsHistory::KEYS,
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -862,6 +868,7 @@ class GarminProcess {
                 }else{
                     $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) );
                     $cs_user_id = $this->sql->insert_id();
+                    $this->efforts_history()->new_user( $cs_user_id );
                 }
             }else{
                 # Garmin answered without a userId: nothing is stored, the app has to log in again
@@ -952,6 +959,7 @@ class GarminProcess {
         }else{
             $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) );
             $cs_user_id = intval( $this->sql->insert_id() );
+            $this->efforts_history()->new_user( $cs_user_id );
         }
 
         list( $server_token, $server_token_hash ) = Auth::new_server_token();
@@ -1806,16 +1814,17 @@ class GarminProcess {
     }
 
     /**
-     *  Whether this user's best efforts and tracks are kept: they connected an AI client once, also when no connection is live
-     *  now. A history that is `done` doesn't run again, so what arrives in between must have its rows.
+     *  Whether this user's tracks are kept, and best efforts of any age: they connected an AI client once, also when no
+     *  connection is live now. A history that is `done` doesn't run again, so what arrives in between must have its rows.
+     *  Everyone else has best efforts only: of every new file, and of the past they asked for in the app (EffortsHistory).
      *  @return bool|null NULL when the database can't say
      */
-    function keeps_efforts( $cs_user_id ){
+    function has_ai_client( $cs_user_id ){
         $res = $this->sql->connection->query( sprintf( 'SELECT 1 FROM mcp_history WHERE cs_user_id = %d', $cs_user_id ) );
         return $res ? $res->num_rows > 0 : NULL;
     }
 
-    /** What is calculated from the records of a file for these users: table => [its class, the column of its version, how many key columns] */
+    /** What is calculated from the records of a file: table => [its class, the column of its version, how many key columns] */
     const FROM_RECORDS = array(
         'activity_efforts' => array( ActivityEfforts::class, 'efforts_version', 3 ),
         'activity_tracks' => array( ActivityTracks::class, 'tracks_version', 2 ),
@@ -1832,8 +1841,8 @@ class GarminProcess {
     }
 
     /**
-     *  Save the rows of a table of FROM_RECORDS for a FIT file, if its user's are kept. $doc is the document that
-     *  was just parsed: never parse a file for this alone.
+     *  Save the rows of a table of FROM_RECORDS for a FIT file. Best efforts are for every user. Tracks are GPS positions,
+     *  so only for users with an AI client. $doc is the document that was just parsed: never parse a file for this alone.
      *  $damaged: bytes are missing, so what the records say can't be trusted. Then, and when the document came
      *  without its records, rows with NULL points say that nothing is known, and the file isn't tried again. They
      *  don't replace what an intact copy gave.
@@ -1848,7 +1857,10 @@ class GarminProcess {
                 $user = $this->sql->query_first_row( sprintf( 'SELECT cs_user_id FROM fitfiles WHERE file_id = %d', $file_id ) );
                 $cs_user_id = $user['cs_user_id'] ?? NULL;
             }
-            $keeps = $cs_user_id === NULL ? false : $this->keeps_efforts( $cs_user_id );
+            if( $cs_user_id === NULL ){
+                return 0;
+            }
+            $keeps = $table !== 'activity_tracks' || $this->has_ai_client( $cs_user_id );
             if( $keeps === false ){
                 return 0;
             }
@@ -1906,6 +1918,18 @@ class GarminProcess {
         return $this->sql->query_first_row( sprintf( 'SELECT 1 AS found FROM %s WHERE file_id = %d AND points IS NOT NULL LIMIT 1', $table, $file_id ) ) !== null;
     }
 
+    private function has_efforts( $file_id ){
+        return $this->sql->query_first_row( sprintf( 'SELECT 1 AS found FROM activity_efforts WHERE file_id = %d LIMIT 1', $file_id ) ) !== null;
+    }
+
+    /**
+     *  The best efforts of a file got their activity, or another one: the app reads them by when they changed
+     *  (EffortsApp), and it skipped them while they had none.
+     */
+    function efforts_were_linked( $file_id ){
+        return $this->sql->connection->query( sprintf( 'UPDATE activity_efforts SET ts = CURRENT_TIMESTAMP WHERE file_id = %d', $file_id ) );
+    }
+
     private function is_current( $table, $file_id ){
         list( $class, $version ) = self::FROM_RECORDS[$table];
         $row = $this->sql->query_first_row( sprintf( 'SELECT MIN(%s) AS v FROM %s WHERE file_id = %d', $version, $table, $file_id ) );
@@ -1915,14 +1939,14 @@ class GarminProcess {
     /**
      *  Whether a FIT file needs no reprocessing: activity_metrics has it at the current version and,
      *  $with_fitsession, its fitsession has fitjson's format. phpFITFileAnalysis wrote `sport` as a
-     *  number there, fitjson as a name. $with_efforts, for users whose best efforts are kept: the tables of FROM_RECORDS too.
+     *  number there, fitjson as a name. $from_records: tables of FROM_RECORDS that must be up to date too, true for all.
      */
-    function fit_file_is_current( $file_id, $with_fitsession, $with_efforts = false ){
+    function fit_file_is_current( $file_id, $with_fitsession, $from_records = array() ){
         $current = $this->sql->query_first_row( sprintf( 'SELECT MIN(metrics_version) AS v FROM activity_metrics WHERE file_id = %d', $file_id ) );
         if( ! isset( $current['v'] ) || intval( $current['v'] ) < ActivityMetrics::VERSION ){
             return false;
         }
-        foreach( $with_efforts ? array_keys( self::FROM_RECORDS ) : array() as $table ){
+        foreach( $from_records === true ? array_keys( self::FROM_RECORDS ) : ( $from_records ?: array() ) as $table ){
             if( ! $this->is_current( $table, $file_id ) ){
                 return false;
             }
@@ -1936,14 +1960,18 @@ class GarminProcess {
     }
 
     /**
-     *  Fill activity_metrics from a FIT file already stored, activity_efforts and activity_tracks if its user's are kept, and,
-     *  $with_fitsession, rewrite its fitsession in fitjson's format. Never fetches weather. For reprocess_activity_metrics.php
-     *  and McpHistory.
+     *  Fill activity_metrics from a FIT file already stored, and, $with_fitsession, rewrite its fitsession in fitjson's
+     *  format. Never fetches weather. For reprocess_activity_metrics.php, McpHistory, HistoryImport and EffortsHistory.
+     *  $efforts says whose best efforts are calculated:
+     *      'kept'  of a user with an AI client, with the track, and of a file that has them already. Not the past of
+     *              somebody who didn't ask
+     *      'new'   the same, and of anybody: the file is new to the server
+     *      'app'   of anybody, never the track, and the file isn't left in the S3 cache (EffortsHistory)
      *  @return array status, rows, sport, message. status: 'parsed', 'no_session', 'no_data',
      *          'damaged' (shorter than its header says: never parsed), 'unreadable' (fitjson can't
      *          read it), or 'errors' (the database refused a write)
      */
-    function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0 ){
+    function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0, $efforts = 'kept' ){
         $rv = array( 'status' => 'no_data', 'rows' => 0, 'sport' => NULL, 'message' => 'no data' );
         $file = $this->sql->query_first_row( sprintf(
             'SELECT f.file_id, f.cs_user_id, f.fileType, a.path, a.data FROM fitfiles f JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %d', $file_id ) );
@@ -1954,7 +1982,7 @@ class GarminProcess {
         if( $sleep_ms > 0 ){
             usleep( $sleep_ms * 1000 );
         }
-        $data = $this->data_from_asset_row( $file );
+        $data = $this->data_from_asset_row( $file, $efforts != 'app' );
         if( ! $data || strlen( $data ) == 0 ){
             return $rv;
         }
@@ -1976,7 +2004,14 @@ class GarminProcess {
             $this->fit_extract( $file_id, array( 'session' => $sessions[0] ), false );
         }
         // Both, also when the first fails
-        $kept = array( $this->save_activity_efforts( $file_id, $doc, $file['cs_user_id'] ), $this->save_activity_tracks( $file_id, $doc, $file['cs_user_id'] ) );
+        $kept = array();
+        // When the database can't say, they are saved: never fewer than the user should have
+        if( $efforts != 'kept' || $this->has_efforts( $file_id ) || $this->has_ai_client( $file['cs_user_id'] ) !== false ){
+            $kept[] = $this->save_activity_efforts( $file_id, $doc, $file['cs_user_id'] );
+        }
+        if( $efforts != 'app' ){
+            $kept[] = $this->save_activity_tracks( $file_id, $doc, $file['cs_user_id'] );
+        }
         if( in_array( false, $kept, true ) ){
             return array( 'status' => 'errors', 'message' => 'database write failed' ) + $rv;
         }
@@ -2510,7 +2545,8 @@ class GarminProcess {
         }
     }
 
-    function retrieve_from_s3_bucket($bucket,$path){
+    /** $cache: keep a copy for the next reader. Not for jobs that go through many files once */
+    function retrieve_from_s3_bucket($bucket,$path,$cache = true){
         if( ! self::is_safe_storage_path( $path ) ){
             return NULL;
         }
@@ -2531,7 +2567,9 @@ class GarminProcess {
                 $response = $s3->getObject( $bucket, $path );
                 if( isset( $response->body ) ){
                     $data = $response->body;
-                    $this->save_to_s3_cache_if_applicable($path, $data );
+                    if( $cache ){
+                        $this->save_to_s3_cache_if_applicable($path, $data );
+                    }
                 }else{
                     $data = NULL;
                 }
@@ -2751,6 +2789,7 @@ class GarminProcess {
             //
             //
             // Link activities / fitfiles on userId, startTimeInSeconds
+            $linked_file_id = NULL;
             if( $table == 'activities' ){
                 $other_table = 'fitfiles';
                 $other_key = 'file_id';
@@ -2789,6 +2828,9 @@ class GarminProcess {
                         array_push( $to_set, sprintf( '%s = %d', $other_key, $found[$other_key] ) );
                     }
 
+                    if( ! $nothing_to_do ){
+                        $linked_file_id = $table == 'activities' ? $found['file_id'] : $fullrow['file_id'];
+                    }
                     if( $nothing_to_do && $this->verbose ){
                         $this->log( 'INFO', 'Links already done for %s.%s=%s and %s.%s=%s', $table, $table_key, $fullrow[$table_key], $other_table, $other_key, $found[$other_key] );
                     }
@@ -2804,6 +2846,9 @@ class GarminProcess {
                 if( ! $this->sql->execute_query( $query ) ){
                     $this->log( "ERROR",  $this->sql->lasterror );
                 }
+            }
+            if( $linked_file_id ){
+                $this->efforts_were_linked( $linked_file_id );
             }
         }
     }
@@ -2881,6 +2926,7 @@ class GarminProcess {
             if( $found ){
                 $query = sprintf( 'UPDATE activities SET file_id = %s WHERE activity_id = %s', $found['file_id'], $one['activity_id'] );
                 $this->sql->execute_query( $query );
+                $this->efforts_were_linked( $found['file_id'] );
             }else{
                 if( $this->verbose ){
                     $this->log( 'INFO', 'Missing activity for %s', strftime("%Y-%m-%d, %H:%M:%S", $startTime ) );
@@ -3147,7 +3193,7 @@ class GarminProcess {
         }
     }
     
-    function data_from_asset_row($row){
+    function data_from_asset_row($row, $cache = true){
         $rv = NULL;
         if( isset( $row['path'] ) ){
             if( substr( $row['path'], 0, 3 ) == 's3:' ){
@@ -3159,7 +3205,7 @@ class GarminProcess {
                         $this->log( 'S3', 'Retrieve %s from s3 bucket %s', $s3_path, $s3_bucket);
                     }
                 
-                    $rv = $this->retrieve_from_s3_bucket( $s3_bucket, $s3_path);
+                    $rv = $this->retrieve_from_s3_bucket( $s3_bucket, $s3_path, $cache );
                 }
             }
         }
@@ -3471,6 +3517,8 @@ class GarminProcess {
     private $mcp = NULL;
     private $mcp_history = NULL;
     private $mcp_notices = NULL;
+    private $efforts_history = NULL;
+    private $efforts_app = NULL;
 
     /** Garmin health data: flag, pushes, deletes (lib/Health.php) */
     function health(){
@@ -3502,6 +3550,22 @@ class GarminProcess {
             $this->mcp_history = new McpHistory( $this );
         }
         return $this->mcp_history;
+    }
+
+    /** The best efforts of the last 12 months for the app: the job and the cleanup (lib/EffortsHistory.php) */
+    function efforts_history(){
+        if( $this->efforts_history === NULL ){
+            $this->efforts_history = new EffortsHistory( $this );
+        }
+        return $this->efforts_history;
+    }
+
+    /** Best efforts as the app gets them (lib/EffortsApp.php) */
+    function efforts_app(){
+        if( $this->efforts_app === NULL ){
+            $this->efforts_app = new EffortsApp( $this );
+        }
+        return $this->efforts_app;
     }
 
     /** Pushes about pairings and new connections (lib/McpNotices.php) */

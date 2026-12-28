@@ -111,6 +111,8 @@ $queue->add_task('php runfitfiles.php 456', '/path/to/cwd', time() + 60);
 | callback | runcallback.php | Download FIT file |
 | fitextract | runfitextract.php | Extract FIT session data |
 | backfill | runbackfill.php | Send one Garmin backfill window, paced (backfill.md) |
+| history | mcp_history.php | FIT history of a user who connected an AI client ([mcp-auth](mcp-auth.md)) |
+| efforts | efforts_history.php --run | Best efforts of the last 12 months for the app: not per user, 20 s for the first in line ([best-efforts](best-efforts.md), "The job") |
 | maintenance | maintenance.php | Database cleanup (e.g. from /api/garmin/maintenance.php) |
 | notification | activity.php / push.php | Send push notifications (from /api/notifications/) |
 

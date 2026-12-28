@@ -29,6 +29,7 @@
  * Import fills it for new files (runfitextract); this does the past ones, and refills rows
  * written by an older ActivityMetrics::VERSION. For users who connected an AI client it does the same
  * with activity_efforts and activity_tracks (ActivityEfforts::VERSION, ActivityTracks::VERSION).
+ * Best efforts that another user's file has already are brought up to date when it is parsed.
  *
  * Usage: php reprocess_activity_metrics.php [options]   (from api/connectstats)
  *
@@ -107,7 +108,9 @@ $start = microtime(true);
 $stop = false;
 
 foreach ($users as $cs_user_id) {
-    $with_efforts = $process->keeps_efforts($cs_user_id) === true;
+    // Also the best efforts and the track of users with an AI client. Best efforts of the others are brought
+    // up to date where a file has them, but a file isn't parsed for them alone: the app's job does that
+    $from_records = $process->has_ai_client($cs_user_id) === true;
     // Newest first: the recent files matter most if a run is stopped
     $file_ids = $process->sql->query_as_array(sprintf(
         'SELECT DISTINCT file_id FROM activities WHERE cs_user_id = %d AND file_id IS NOT NULL ORDER BY file_id DESC', $cs_user_id));
@@ -115,7 +118,7 @@ foreach ($users as $cs_user_id) {
         $file_id = intval($f['file_id']);
         $counts['files'] += 1;
 
-        if (!$force && $process->fit_file_is_current($file_id, $with_fitsession, $with_efforts)) {
+        if (!$force && $process->fit_file_is_current($file_id, $with_fitsession, $from_records)) {
             $counts['current'] += 1;
             continue;
         }

@@ -36,8 +36,8 @@
  *                              extract the first session into the table fitsession
  *                            - if gps coordinate exist fetch weather information
  *                            - save one row per session in activity_metrics (lib/ActivityMetrics.php)
- *                            - for users who connected an AI client, their best efforts (lib/ActivityEfforts.php) and a light
- *                              track (lib/ActivityTracks.php)
+ *                            - save the best efforts (lib/ActivityEfforts.php) and, only for users who connected an
+ *                              AI client, a light track (lib/ActivityTracks.php)
  */
 
 

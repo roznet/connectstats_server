@@ -11,7 +11,7 @@ import time
 from .client import ConnectStatsClient, Response
 from .config import Config
 from .runner import TestSuite
-from . import test_bugreport, test_delete_user, test_health_app, test_mcp_app, test_queue, test_schema
+from . import test_bugreport, test_delete_user, test_efforts_app, test_health_app, test_mcp_app, test_queue, test_schema
 
 
 # __file__ is setup/connectstats_test/test_full.py → up 2 = setup/, up 3 = project root
@@ -287,7 +287,7 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
           and row["power_zones"] is None and row["climb_split_m"] is None and row["best_efforts"] is None)
     suite.check(ok, "activity_metrics: external sensors, nothing that isn't there", f"sensors={sensors}")
 
-    # Best efforts and tracks: only for users who connected an AI client, and only from then on
+    # Best efforts for everyone, tracks only for users who connected an AI client
     def efforts() -> dict:
         return dict(_db_query(config, "SELECT metric, points FROM activity_efforts WHERE file_id = %s", (file_id,)))
 
@@ -297,17 +297,21 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     def extract() -> bool:
         return _run_php("runfitextract.php", [str(file_id)], os.path.join(api_dir, "garmin"), verbose=suite.verbose)
 
-    suite.start_test("import: no best efforts for a user without an AI client")
-    suite.check(extract() and efforts() == {}, "import: no best efforts for a user without an AI client", f"got {efforts()}")
-    suite.start_test("import: nor a track")
-    suite.check(tracks() == [], "import: nor a track", f"got {tracks()}")
+    def complete(got: dict) -> bool:
+        hr = {p[0]: p for p in json.loads(got.get("hr") or "[]")}
+        return got.get("power") == "[]" and got.get("pace") == "[]" and hr.get(3600, [])[1:2] == [144.1] and len(hr) == 11
+
+    ran, got = extract(), efforts()
+    suite.start_test("import: best efforts for a user without an AI client")
+    suite.check(ran and complete(got), "import: best efforts for a user without an AI client", f"ran={ran}, got {got}")
+    suite.start_test("import: but no track")
+    suite.check(tracks() == [], "import: but no track", f"got {tracks()}")
+    _db_execute(config, "DELETE FROM activity_efforts WHERE file_id = %s", (file_id,))
     _db_execute(config, "INSERT INTO mcp_history (cs_user_id, history_state, started_at, updated_at) VALUES (%s, 'done', 1, UNIX_TIMESTAMP())", (cs_user_id,))
     try:
         ran, got = extract(), efforts()
-        hr = {p[0]: p for p in json.loads(got.get("hr") or "[]")}
         suite.start_test("import: best efforts for a user with one, also with no live connection")
-        suite.check(ran and got.get("power") == "[]" and got.get("pace") == "[]" and hr.get(3600, [])[1:2] == [144.1] and len(hr) == 11,
-                    "import: best efforts for a user with one, also with no live connection", f"ran={ran}, got {got}")
+        suite.check(ran and complete(got), "import: best efforts for a user with one, also with no live connection", f"ran={ran}, got {got}")
         track = (tracks() or [(None,) * 7])[0]
         suite.start_test("import: and the track, around where the ride started")
         suite.check(track[:2] == (cs_user_id, 1646136217) and track[2] <= 57.44959 <= track[3] and track[4] <= -2.36461 <= track[5] and 500 < len(track[6]) < 10000,
@@ -672,7 +676,8 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
                              "AND table_name = 'activity_efforts' ORDER BY index_name, seq_in_index")
     suite.start_test("upgrade from v18 creates activity_efforts with its keys")
     suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"), ("PRIMARY", "metric"),
-                                             ("user_metric_start", "cs_user_id"), ("user_metric_start", "metric"), ("user_metric_start", "start_time")],
+                                             ("user_metric_start", "cs_user_id"), ("user_metric_start", "metric"), ("user_metric_start", "start_time"),
+                                             ("user_ts", "cs_user_id"), ("user_ts", "ts"), ("user_ts", "file_id")],
                 "upgrade from v18 creates activity_efforts with its keys", f"got {keys}")
 
     # From the version before the tracks (v19, production's now)
@@ -685,6 +690,19 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     suite.start_test("upgrade from v19 creates activity_tracks with its keys")
     suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"), ("user_start", "cs_user_id"), ("user_start", "start_time")],
                 "upgrade from v19 creates activity_tracks with its keys", f"got {keys}")
+
+    # From the version before the best efforts for the app (v20, production's now): a table and a column
+    _db_execute(config, "DROP TABLE efforts_history")
+    _db_execute(config, "ALTER TABLE mcp_history DROP COLUMN efforts_version")
+    _db_execute(config, "DELETE FROM `schema`")
+    _db_execute(config, "INSERT INTO `schema` (version) VALUES (20)")
+    client.post_json("api/garmin/deregistration", {"deregistrations": []})
+    keys = _db_query(config, "SELECT index_name, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() "
+                             "AND table_name = 'efforts_history' ORDER BY index_name, seq_in_index")
+    added = _db_query(config, "SELECT is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mcp_history' AND column_name = 'efforts_version'")
+    suite.start_test("upgrade from v20 creates efforts_history and extends mcp_history")
+    suite.check([tuple(k) for k in keys] == [("PRIMARY", "cs_user_id"), ("state_requested", "history_state"), ("state_requested", "requested_at")] and [tuple(a) for a in added] == [("YES",)],
+                "upgrade from v20 creates efforts_history and extends mcp_history", f"keys={keys}, column={added}")
 
     # From the version before the MCP sign-in (v14): the request that upgrades is a deregistration,
     # which also ends MCP access, on tables that didn't exist when it started
@@ -1691,6 +1709,13 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_mcp_notices_db.php")],
                             cwd=garmin_dir, capture_output=True, text=True, timeout=120)
     suite.check(result.returncode == 0, "MCP notices and FIT history integration tests", result.stdout[-3000:] + result.stderr[-500:])
+
+    # 13f2. Best efforts for the app: the job for the past ones, the cleanup, the answers
+    suite.start_test("best efforts for the app integration tests")
+    result = subprocess.run(["php", os.path.join(PROJECT_ROOT, "setup", "test_efforts_app_db.php")],
+                            cwd=garmin_dir, capture_output=True, text=True, timeout=120)
+    suite.check(result.returncode == 0, "best efforts for the app integration tests", result.stdout[-3000:] + result.stderr[-500:])
+    test_efforts_app.run(client, config, suite)
 
     # 13g. The app's MCP endpoints over HTTP
     test_mcp_app.run(client, config, suite)

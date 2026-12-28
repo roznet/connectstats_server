@@ -75,6 +75,7 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: s
             ("INSERT INTO notifications_devices (device_token, cs_user_id) VALUES (%s, %s)", (f"dev-{user}", user)),
             ("INSERT INTO `usage` (cs_user_id, status) VALUES (%s, 1)", (user,)),
             ("INSERT INTO mcp_history (cs_user_id, started_at, updated_at) VALUES (%s, 1, 1)", (user,)),
+            ("INSERT IGNORE INTO efforts_history (cs_user_id, since_ts, efforts_version, created_at, requested_at, updated_at, used_at) VALUES (%s, 1, 1, 1, 1, 1, 1)", (user,)),
             ("INSERT INTO mcp_tokens (token_hash, kind, connection_id, scopes, resource, created_at, expires_at) "
              "VALUES (SHA2(%s, 256), 'refresh', %s, 'activities:read', 'r', 1, 4000000000)", (garmin_id, connection)),
             ("INSERT INTO mcp_logins (login_id, browser_hash, step, client_id, client_name, browser, redirect_uri, oauth_state, code_challenge, scopes, created_at, expires_at) "

@@ -49,6 +49,8 @@ class McpHistory {
         'started_at' => 'BIGINT(20) UNSIGNED NOT NULL',
         'updated_at' => 'BIGINT(20) UNSIGNED NOT NULL',
         'finished_at' => 'BIGINT(20) UNSIGNED',
+        // ActivityEfforts::VERSION that all of it was calculated with (v21), once done. NULL: not known, as before v21
+        'efforts_version' => 'SMALLINT UNSIGNED',
     ];
 
     /** Seconds one task works, and at most half of what the queue lets a task run */
@@ -74,7 +76,7 @@ class McpHistory {
      */
     function start($cs_user_id) {
         $id = intval($cs_user_id);
-        $n = $this->change("INSERT IGNORE INTO mcp_history (cs_user_id, started_at, updated_at) VALUES ($id, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())");
+        $n = $this->change("INSERT IGNORE INTO mcp_history (cs_user_id, started_at, updated_at, efforts_version) VALUES ($id, UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), " . ActivityEfforts::VERSION . ')');
         if ($n === 0) {
             $n = $this->change("UPDATE mcp_history SET history_state = 'running', attempts = 0, updated_at = UNIX_TIMESTAMP() WHERE cs_user_id = $id AND " . self::STUCK);
         }
@@ -91,7 +93,7 @@ class McpHistory {
      */
     function again($cs_user_id) {
         $id = intval($cs_user_id);
-        $n = $this->change("UPDATE mcp_history SET history_state = 'running', next_file_id = NULL, attempts = 0, started_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP(), finished_at = NULL "
+        $n = $this->change("UPDATE mcp_history SET history_state = 'running', next_file_id = NULL, attempts = 0, started_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP(), finished_at = NULL, efforts_version = " . ActivityEfforts::VERSION . ' '
                            . "WHERE cs_user_id = $id AND history_state IN ('done', 'failed')");
         if ($n === 0) {
             return NULL;
@@ -162,7 +164,9 @@ class McpHistory {
         }
         $res = $this->sql->connection->query("SELECT UNIX_TIMESTAMP() - started_at FROM mcp_history WHERE cs_user_id = $id");
         $this->report($id, $counts, sprintf('done, %d s after its start', $res ? $res->fetch_row()[0] ?? 0 : 0));
-        return $this->change("UPDATE mcp_history SET history_state = 'done', finished_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP() WHERE cs_user_id = $id") !== false;
+        return $this->change("UPDATE mcp_history SET history_state = 'done', finished_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP(), "
+                             // A deploy in between: the first files may have the version before
+                             . 'efforts_version = IF(efforts_version = ' . ActivityEfforts::VERSION . ", efforts_version, NULL) WHERE cs_user_id = $id") !== false;
     }
 
     /** Try the file again later, or give up on it: the daily cleanup then starts again with the next one */

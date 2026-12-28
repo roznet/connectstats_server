@@ -49,10 +49,10 @@ class TestProcess extends GarminProcess {
     /** Slow enough for a task to run out of time after one file */
     public $slow = false;
     public $parsed = 0;
-    function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0 ){
+    function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0, $efforts = 'kept' ){
         $this->parsed += 1;
         usleep( $this->slow ? 300000 : 0 );
-        return parent::reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms );
+        return parent::reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms, $efforts );
     }
     function taken(){
         $tasks = $this->tasks;
@@ -250,6 +250,9 @@ check( $r == [ false, 1, FILE0 + 4, [ [ $next[0], 120 ] ] ], 'a failed write: th
 check( $history->run( A ) && $p->taken() == [] && $row()['history_state'] == 'done' && $row()['finished_at'] > 0 && $sport( 1 ) == 'cycling' && $sport( 3 ) == 'cycling' && $sport( 2 ) == 2
        && $one( 'SELECT COUNT(*) FROM activity_metrics WHERE cs_user_id = ' . A ) == 3, 'then all of it, an unreadable file included', $row() );
 check( $history->start( A ) && $history->run( A ) && $p->taken() == [], 'done is done' );
+check( $row()['efforts_version'] == ActivityEfforts::VERSION && $p->efforts_history()->has_whole_history( A ) === true, 'and says with which calculation' );
+$x( "UPDATE mcp_history SET history_state = 'running', efforts_version = efforts_version - 1 WHERE cs_user_id = " . A );
+check( $history->run( A ) && $row()['history_state'] == 'done' && $row()['efforts_version'] === NULL && $p->efforts_history()->has_whole_history( A ) === false, 'not when it began with another one', $row() );
 
 // Best efforts (api/lib/ActivityEfforts.php)
 $efforts = function( $n ) use ( $sql ){ return array_column( $sql->query_as_array( 'SELECT metric, points FROM activity_efforts WHERE file_id = ' . ( FILE0 + $n ) . ' ORDER BY metric' ), 'points', 'metric' ); };
@@ -326,7 +329,11 @@ check( $r === [ false, 'errors', 'cycling' ], 'a failed write is an error to try
 $x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
 $x( 'DELETE FROM activity_tracks WHERE cs_user_id = ' . A );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );
-check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 0 && $efforts( 3 ) == [] && $p->save_activity_tracks( FILE0 + 3, $doc ) === 0 && $track( 3 ) == [] && $p->keeps_efforts( A ) === true && $p->keeps_efforts( B ) === false, 'nothing for a user who never connected a client' );
+check( $p->reprocess_fit_file( FILE0 + 3, false )['status'] == 'parsed' && $efforts( 3 ) == [] && $track( 3 ) == [] && $p->has_ai_client( A ) === true && $p->has_ai_client( B ) === false, 'the past of a user who never connected a client, nor asked: nothing' );
+check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full && $p->save_activity_tracks( FILE0 + 3, $doc ) === 0 && $track( 3 ) == [], 'a new file of theirs: best efforts, never a track' );
+$x( 'UPDATE activity_efforts SET efforts_version = 0 WHERE file_id = ' . ( FILE0 + 3 ) );
+check( $p->reprocess_fit_file( FILE0 + 3, false )['status'] == 'parsed' && $p->fit_file_is_current( FILE0 + 3, false, [ 'activity_efforts' ] ) && $track( 3 ) == [], 'once there, they are brought up to date with the rest' );
+$x( 'DELETE FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . A . ' WHERE file_id = ' . ( FILE0 + 3 ) );
 $x( 'UPDATE mcp_history SET history_state = \'running\', next_file_id = NULL WHERE cs_user_id = ' . A );
 $x( 'RENAME TABLE activities TO activities_gone' );

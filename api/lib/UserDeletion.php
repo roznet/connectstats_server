@@ -53,6 +53,7 @@ class UserDeletion {
         'users_usage' => 'cs_user_id',
         'users_active' => 'cs_user_id',
         'mcp_history' => 'cs_user_id',
+        'efforts_history' => 'cs_user_id',
         'health_settings' => 'cs_user_id',
         // What the steps above are found by
         'activities' => 'activity_id',

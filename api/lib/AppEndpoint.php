@@ -25,8 +25,8 @@
  */
 
 /**
- * What the app's endpoints with a JSON answer and named errors share (connectstats/mcp_*.php and
- * health_*.php, designs/api-endpoints.md): who is asking, and how a refusal is answered.
+ * What the app's endpoints with a JSON answer and named errors share (connectstats/mcp_*.php,
+ * health_*.php and efforts*.php, designs/api-endpoints.md): who is asking, and how a refusal is answered.
  *
  * - An OAuth 1.0 login gets 403 `login_needed` where a server_token (Bearer) is required, whatever
  *   its signature: it's told to log in again and nothing else. Never 401 for it, as the app signs
