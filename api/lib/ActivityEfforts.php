@@ -32,7 +32,8 @@
  * Pure: no database, no I/O. GarminProcess::save_activity_efforts() stores the rows.
  *
  * What is computed is proved by setup/efforts_cases/, files that the app's own version must pass too.
- * Bump VERSION when a definition changes: the history job refills older rows (McpHistory::again()).
+ * Bump VERSION when a definition changes: the history job refills older rows (McpHistory::again()) and,
+ * for the app, EffortsHistory does when a user opens it.
  */
 class ActivityEfforts {
 
@@ -90,6 +91,8 @@ class ActivityEfforts {
     const KEYS = [
         'PRIMARY KEY (`file_id`, `session_index`, `metric`)',
         'INDEX `user_metric_start` (`cs_user_id`, `metric`, `start_time`)',
+        // What changed since the app's last sync (EffortsApp). Tables from before v21 get it by hand
+        'INDEX `user_ts` (`cs_user_id`, `ts`, `file_id`)',
     ];
 
     /**

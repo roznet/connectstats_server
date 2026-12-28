@@ -1,13 +1,14 @@
 # Best Efforts and Sections
 
-> Best power, heart rate, pace and climb rate per activity and over a date range, for the MCP server (issue #82, schema v19), and a light track per activity, to find every pass over a point or a section (issue #86, schema v20). Both **built**. The tools' common rules are in [mcp-tools](mcp-tools.md), ingestion in [health-mcp](health-mcp.md).
+> Best power, heart rate, pace and climb rate per activity and over a date range, for the MCP server (issue #82, schema v19) and for the app (issue #101, schema v21), and a light track per activity, to find every pass over a point or a section (issue #86, schema v20). All **built**. The tools' common rules are in [mcp-tools](mcp-tools.md), ingestion in [health-mcp](health-mcp.md).
 
 ## Intent
 
 Answer "is my 5 min power better than six weeks ago?" and "every time I climbed this road" without opening FIT files at query time.
 
 - **Calculated once, at import**, where the records are already parsed. A question reads stored rows.
-- **Only for users who connected an AI client**: nothing else reads these rows.
+- **Best efforts for every user, tracks only for those who connected an AI client.** The app shows the curves too. Tracks are GPS positions that nothing else reads.
+- **The past of a user who was there before only when they ask**: their files are stored, but going through all of them for everyone would be hours of work for people who may never look. See "For the app".
 - **Exact, and defined here**. The app has its own calculation today, which reads power too low (below). It moves to this definition later: roznet/connectstats#186.
 
 ## The calculation
@@ -66,7 +67,7 @@ One drive recorded with the timer running holds every best of a long period: a h
 - The first minute of a drive at the end of a file, when it isn't yet above the limit over a full minute.
 - An e-bike ride filed as cycling: speed can't tell.
 
-A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again.
+A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again. The app's users come by themselves: "For the app", "A new version".
 
 ### Lifted
 
@@ -121,6 +122,7 @@ One row per session of a file (multisport: one per leg) and metric: a curve is o
 | `joined` | JSON, NULL when no better: the same, with the paused seconds |
 
 - **Index (`cs_user_id`, `metric`, `start_time`)**, created with the table: `ensure_schema()` doesn't add one later. A query then reads one user's rows, whatever the size of the table.
+- **Index `user_ts` (`cs_user_id`, `ts`, `file_id`)**: what changed since the app's last sync. A table from before v21 gets it by hand ([database-schema](database-schema.md)). Without it a sync reads all of the user's rows: slower, same answer.
 - **Every session has a row for each metric**, with `points` `[]` when it wasn't recorded, is too short, or isn't for that sport. That separates "no power meter" from "not calculated yet", and gives the number of activities with data.
 - **`points` NULL: nothing is known**, because the file is damaged or its records couldn't be read. The tool counts it as not calculated. The file isn't tried again before a new version, and such a row never replaces curves from an intact copy, not even those of an older version.
 - Sport and HR source come from `activity_metrics` by its key.
@@ -141,28 +143,74 @@ One row per session (schema v20). `api/lib/ActivityTracks.php` has the columns.
 | `min_lat`, `max_lat`, `min_lon`, `max_lon` | the box around the track, to skip it without reading it. NULL without a position |
 | `points` | the compressed track. Empty: no position was recorded. NULL: nothing is known, as for `activity_efforts` |
 
-Both tables are written by `GarminProcess::save_from_records()`, with the same rules: same users, NULL rows, versions, and an intact copy never replaced by a damaged one.
-
-It puts GPS tracks in the database, hence MCP users only.
+Both tables are written by `GarminProcess::save_from_records()`, with the same rules: NULL rows, versions, and an intact copy never replaced by a damaged one. The users differ: that is where a track is refused to a user without a row in `mcp_history` (`has_ai_client()`), whoever calls it.
 
 ### Size
 
 From sample files, before the database's overhead:
 
-| | Per activity | 3,000 activities | If it were every user, per year (~580,000 activities) |
+| | Per activity | 3,000 activities | Every user, per year (~580,000 activities) |
 |---|---|---|---|
 | Efforts | ~0.6 KB | ~2 MB | ~0.35 GB |
-| Track | ~0.2 KB per km: 2 KB for a 10 km run, 8 KB for a 40 km ride | 6 to 25 MB | 1 to 4 GB |
+| Track | ~0.2 KB per km: 2 KB for a 10 km run, 8 KB for a 40 km ride | 6 to 25 MB | 1 to 4 GB (not stored) |
 
 Everything can be rebuilt from the FIT files.
 
 ## Filling and deleting
 
-- **New files**: at import, for users with a row in `mcp_history`, so who connected a client once. Not only while a connection is live: the history of a user who comes back doesn't run again, and would have a gap. Saved last, by `GarminProcess::save_activity_efforts()` and `save_activity_tracks()`, which never throw: a failure loses the best efforts or the track of one file, not its import.
+- **New files**: at import. Best efforts for everyone, the track for users with a row in `mcp_history`, so who connected a client and didn't end it more than 30 days ago. Not only while a connection is live: somebody who comes back within that time would have a gap. Saved last, by `GarminProcess::save_activity_efforts()` and `save_activity_tracks()`, which never throw: a failure loses the best efforts or the track of one file, not its import.
 - **History**: the job of a first connection (`lib/McpHistory.php`), newest files first. Each task logs its files and seconds, the last one the time since the start. `history_notice` covers the time until it ends.
+- **The past, for the app**: another job, below.
+- **Any other look at a stored file** (`reprocess_activity_metrics.php`) brings best efforts that are there up to date, and doesn't add them for a user without an AI client: past curves come from one place.
 - **Again, by hand**: users whose history is already `done` need it once more after a new version: `mcp_history_again.php --user=N | --all`, dry run without `--execute`. It leaves a `running` history alone, whose newest files can then miss the new version: run it again for that user.
 - **With the user's other data**: `cleanup_inactive_users.php` (by the index) and `delete_user.php` delete the rows. The MCP's MySQL user has SELECT on them (`create_db_user.sh`), so that script runs before the new MCP service starts. It refuses to run before the newest table is there.
-- **After a disconnect**: rows are deleted 30 days later (decided 2026-12-25, **not built**). Connecting again before that is quick, and after it the history job fills them again in minutes: 608 s for 2,697 files on production, 4.4 per second.
+- **Daily cleanup** (`efforts_history.php --cleanup`, worker's crontab; it only counts without `--execute`):
+  1. **30 days after the last AI client ended** (disconnected, or expired unused): the `mcp_history` row and the tracks go. Connecting again before that is quick, and after it the history job fills them again in minutes: 608 s for 2,697 files on production, 4.4 per second.
+  2. **A year without opening the app's graph**, and no AI client: back to `none`.
+  3. **Best efforts older than 12 months** go for everyone without an AI client. Someone who uses the graph keeps what the app was told is complete, even as that date gets older than 12 months.
+  All of it can be calculated again from the files. A row without a start time (a file without records) stays.
+
+## For the app
+
+The app shows the user's curves over the last 12 months. It gets them from `GET efforts` and asks for the past with `POST efforts_start`: the contract is in [api-endpoints](api-endpoints.md), "Best efforts". Code: `lib/EffortsApp.php` (the answers), `lib/EffortsHistory.php` (the job, the cleanup), `connectstats/efforts_history.php` (its command line).
+
+One row per user in `efforts_history`. No row is `none`.
+
+| State | |
+|---|---|
+| `none` | Never asked, or cleaned up. Curves of new files are there all the same |
+| `processing` | In the line, or being calculated |
+| `ready` | Complete from `since_ts` on |
+| `failed` | Given up. The user can ask again |
+
+- **A new user is `ready` from the start**, complete from the first day of their first Garmin backfill: all their files are new ones.
+- **A user with an AI client doesn't ask**: connecting it was asking. Their whole history is `McpHistory`'s work, as before. `mcp_history.efforts_version` says with which calculation it went through; when that is today's, the app gets `ready` with the date of the first curve. While it runs, or when the version isn't known (histories from before v21), the last 12 months are done by the app's job, which skips what is up to date.
+
+### The job
+
+Like `McpHistory`: short tasks, newest files first, the position moved before each file is parsed, so that one that kills its task isn't met again. What differs:
+
+- **One user at a time on the whole server, in the order they asked.** A task isn't for a user: it takes the first in line. A MySQL lock (`GET_LOCK`) keeps a second one from working, and whoever holds it looks at the line again after letting go, as somebody may have come whose task found it taken.
+- **20 s per task**, against a minute for `McpHistory`: anybody can ask for this one, and Garmin's files wait behind it.
+- **It writes `activity_efforts`, and `activity_metrics` where missing.** Never `fitsession` nor `activity_tracks`. The files it reads don't stay in the storage cache, which is for files that are asked for again.
+- **A failed write** is tried again after 2, 4, 8 and 16 minutes, and the others wait, as the database is the same for them. After five the user is `failed` and the next gets their turn.
+- **Five files in a row that the storage doesn't give** is a storage that is down: `failed`, not `ready` with nothing. A single missing or damaged file is passed.
+- **A task that was lost**: when nobody in the line has moved for 30 minutes, the next request of any waiting user, or the daily cleanup, queues another. That is also what finishes a request made while the queue didn't answer.
+- **A file that arrives meanwhile** is saved by its import, under the same key: never twice.
+- Files of a user who is inactive for the server aren't downloaded (issue #51), so they have no curve either.
+
+### What the app may believe
+
+- **`ready` and the curves come from one snapshot of the database**: never `ready` over curves that aren't all there.
+- **The position of a file is the `ts` of its last written row**, in seconds. As for the health days, a row is seen only when its write commits, after its `ts`: each sync goes back 10 minutes, and a file can come twice.
+- **A file without its activity isn't sent**, as the app couldn't place it. When the two are linked later, its rows get a new `ts` (`efforts_were_linked()`), else no sync would ever find them.
+- **Missing is not empty**: `null` or absent is not calculated, an empty list is not recorded.
+
+### A new version
+
+The app must never compare curves of two definitions. So only rows of today's `ActivityEfforts::VERSION` are sent, and the cursor holds the version: after a deploy that changes it, the next sync starts again with `reset`. A user who was `ready` goes back in the line by themselves when the app asks, for as far back as before, and is `processing` meanwhile. Nothing is calculated for users who don't open it. For users with an AI client, `mcp_history_again.php` is still to be run by hand.
+
+**Not done**: more than 12 months on request, and one calculation instead of two (roznet/connectstats#186).
 
 ## Speed
 
@@ -237,9 +285,11 @@ It replaces the index of map cells planned before: one user's tracks, most of th
 
 1. [x] `activity_efforts`, the calculation with its shared test files, import and history job, `get_best_efforts`
 2. [x] Measure the history job, then set the delay after a disconnect: 30 days
-   - [ ] Delete the rows 30 days after a disconnect
+   - [x] Delete the rows 30 days after a disconnect (issue #101)
 3. [x] `activity_tracks` and the section tool (issue #86)
 4. [ ] The app: roznet/connectstats#186
+   - [x] The server's curves for the app (issue #101)
+   - [ ] Its graph on them: roznet/connectstats#210
 5. [ ] Later: threshold heart rate and critical power from the curves, by the rules of the app's `training-zones.md`
 
 ## Acceptance tests

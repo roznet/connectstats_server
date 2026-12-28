@@ -37,6 +37,11 @@
  */
 class HealthApp {
 
+    use SnapshotReader;
+
+    /** For SnapshotReader's log */
+    const LOG = 'health for the app';
+
     // Values of the `health` field in the app's answers. Without the field, health isn't offered
     const OFF = 'off';
     const ON = 'on';
@@ -458,46 +463,9 @@ class HealthApp {
      * @return mixed its answer; NULL: off; false: the database failed
      */
     private function if_on($cs_user_id, callable $read) {
-        return $this->guarded(function () use ($cs_user_id, $read) {
-            $conn = $this->sql->connection;
-            if (!$conn->begin_transaction(MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT)) {
-                throw new RuntimeException('begin ' . $conn->errno);
-            }
-            try {
-                $settings = $this->rows('SELECT enabled, UNIX_TIMESTAMP(enabled_ts) AS consent FROM health_settings WHERE cs_user_id = ?', 'i', $cs_user_id)[0] ?? NULL;
-                return $settings && intval($settings['enabled']) == 1 ? $read(intval($settings['consent'])) : NULL;
-            } finally {
-                $conn->rollback();
-            }
+        return $this->snapshot(function () use ($cs_user_id, $read) {
+            $settings = $this->rows('SELECT enabled, UNIX_TIMESTAMP(enabled_ts) AS consent FROM health_settings WHERE cs_user_id = ?', 'i', $cs_user_id)[0] ?? NULL;
+            return $settings && intval($settings['enabled']) == 1 ? $read(intval($settings['consent'])) : NULL;
         });
-    }
-
-    private function guarded(callable $f) {
-        try {
-            return $f();
-        } catch (RuntimeException $e) {
-            error_log('health for the app: database error, ' . $e->getMessage());
-            return false;
-        }
-    }
-
-    /** All rows of a query. A failure is an exception, so that it's never read as "no data" */
-    private function rows($query, $types = '', ...$params) {
-        $conn = $this->sql->connection;
-        $stmt = $conn->prepare($query);
-        if (!$stmt) {
-            throw new RuntimeException('prepare ' . $conn->errno);
-        }
-        if ($types !== '') {
-            $stmt->bind_param($types, ...$params);
-        }
-        $res = $stmt->execute() ? $stmt->get_result() : false;
-        $rows = $res ? $res->fetch_all(MYSQLI_ASSOC) : NULL;
-        $errno = $stmt->errno;
-        $stmt->close();
-        if ($rows === NULL) {
-            throw new RuntimeException('query ' . $errno);
-        }
-        return $rows;
     }
 }

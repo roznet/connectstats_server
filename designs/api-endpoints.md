@@ -404,6 +404,55 @@ How to sync:
 
 ---
 
+### Best efforts
+
+The user's best power, heart rate and pace per activity, for the app's graph over the last 12 months. Code: `api/lib/EffortsApp.php`, `AppEndpoint.php`. What the values are, and who has them: [best-efforts](best-efforts.md), "For the app".
+
+`Authorization` and `token_id` as everywhere; both work with an OAuth 1.0 login too. Errors are `{"error": "<value>"}`: 400 `bad_request`, 405 `method_not_allowed`, 503 `database` (nothing is known: try again). 401 has an empty body. A server from before this answers 404.
+
+**`POST /api/connectstats/efforts_start`**: calculate the last 12 months. Asking again while it's `processing` or `ready` changes nothing; after `failed` it's another try.
+```json
+{ "state": "processing", "files_done": 0, "files_total": 212, "data_since": null }
+```
+
+**`GET /api/connectstats/efforts`**: the state, and the curves that changed since the last sync. `since` is the `cursor` of the last answer (absent the first time), `limit` the files per page (default and max 200).
+```json
+{ "state": "ready", "files_done": null, "files_total": null, "data_since": "2025-12-28",
+  "efforts_version": 5, "reset": false,
+  "curves": [
+    { "file_id": 1234, "activity_id": 5678, "efforts_version": 5,
+      "sessions": [
+        { "session": 0, "start_ts": 1797546600,
+          "power": { "points": [ [5, 612, 1204, 0], [300, 268, 802, 0] ], "joined": [ [1200, 241, 310, 0, 45] ] },
+          "hr": { "points": [ [60, 171, 900, 0] ], "joined": [] },
+          "pace": { "points": [], "joined": [] } } ] } ],
+  "cursor": "1.5.1790000000.1797635000.1234.0", "more": false }
+```
+
+| `state` | |
+|---|---|
+| `none` | Never asked: offer it. Also after a year without use. `curves` has the files that came in since best efforts are kept for everyone: fewer than 12 months, so don't present them as such |
+| `processing` | On its way. `files_done` and `files_total` say how far; waiting for another user looks like 0 |
+| `ready` | Complete from `data_since` on. A new user's date can be later than 12 months ago |
+| `failed` | It didn't work. Offer to ask again |
+
+Treat any other value as `none` without the offer.
+
+How to sync:
+1. `reset: true` → delete the stored curves first. It comes without a cursor, or with one the server can't continue from: a new calculation, or data that was cleaned up and asked for again. The old curves can stay on the screen until the state is `ready`, but never next to new ones.
+2. Store `curves` by **`file_id`**, each replacing all the sessions of the earlier one. They come in the order they changed, and one can come twice. Not by `activity_id`: it can change for a file, from the leg of a multisport to its parent, and several files can have the same one.
+3. Store `cursor` with that page, and ask again while `more` is true. The cursor is opaque.
+4. Ask while `processing` too: finished files come as they are done.
+
+- `activity_id` is a number here and is `cs_activity_id` in `search`, a string there. For the leg of a multisport it's the parent's.
+- A point is `[duration in s, value, start in the session in s, seconds standing still or null]`. For `pace` it's `[distance in m, seconds, start, standing still]`. `joined`: the windows that are better when they may go over a pause, with the paused seconds as a fifth value.
+- **`null` instead of a metric: not calculated** (an unreadable file). So is an activity that never comes. **`"points": []`: not recorded**, too short, or not a metric of that sport. Weeks without a power meter must not look like lost fitness.
+- Cycling has no `pace`. `climb_rate` isn't sent.
+- **Every answer has one `efforts_version`.** When it changes, `reset` is true, and a user who was `ready` is `processing` until everything is calculated again. They don't have to ask.
+- What the cleanup takes away isn't announced: use `data_since` for how far the curves are complete.
+
+---
+
 ## Garmin Webhook Receivers
 
 These endpoints receive POST requests from Garmin Health API. Garmin does not sign them. Two protections:

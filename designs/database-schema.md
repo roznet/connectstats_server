@@ -205,7 +205,7 @@ which strict mode rejects for DECIMAL columns.
 ### activity_efforts
 
 Best power, heart rate, pace and climb rate, one row per session of a FIT file and metric (schema v19).
-Only for users with a row in `mcp_history`. Columns and keys are in `api/lib/ActivityEfforts.php`; what the
+For every user since v21, before that only with a row in `mcp_history`. Columns and keys are in `api/lib/ActivityEfforts.php`; what the
 values mean, who fills and deletes them: designs/best-efforts.md.
 
 ```sql
@@ -220,13 +220,40 @@ CREATE TABLE activity_efforts (
     joined TEXT,                        -- JSON, better values across pauses, or NULL
     ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (file_id, session_index, metric),
-    INDEX user_metric_start (cs_user_id, metric, start_time)
+    INDEX user_metric_start (cs_user_id, metric, start_time),
+    INDEX user_ts (cs_user_id, ts, file_id)      -- v21. What changed since the app's last sync
+);
+```
+
+`user_ts` has to be created by hand on a table from before v21 (`ensure_schema()` doesn't manage indexes); `test.py schema` fails without it:
+
+```sql
+ALTER TABLE activity_efforts ADD INDEX user_ts (cs_user_id, ts, file_id);
+```
+
+### efforts_history
+
+Schema v21. One row per user of the app's best efforts: whether their last 12 months are calculated, and how far. No row: never asked.
+Columns and keys are in `api/lib/EffortsHistory.php`; the rules in designs/best-efforts.md, "For the app".
+
+```sql
+CREATE TABLE efforts_history (
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL PRIMARY KEY,
+    history_state VARCHAR(16) NOT NULL DEFAULT 'processing',  -- processing | ready | failed
+    since_ts BIGINT(20) UNSIGNED NOT NULL,       -- complete from this date, once ready
+    efforts_version SMALLINT UNSIGNED NOT NULL,  -- ActivityEfforts::VERSION of the job
+    next_file_id BIGINT(20) UNSIGNED,            -- files below this one are left. NULL: all
+    files_done, files_total, attempts, unread INT UNSIGNED NOT NULL DEFAULT 0,
+    retry_at BIGINT(20) UNSIGNED,                -- after a failed write
+    created_at, requested_at, updated_at, used_at BIGINT(20) UNSIGNED NOT NULL,  -- used_at: to the day
+    finished_at BIGINT(20) UNSIGNED,
+    INDEX state_requested (history_state, requested_at)
 );
 ```
 
 ### activity_tracks
 
-A light track, one row per session of a FIT file (schema v20), for the same users. Columns, keys and the format of `points`
+A light track, one row per session of a FIT file (schema v20), only for users with a row in `mcp_history`. Columns, keys and the format of `points`
 are in `api/lib/ActivityTracks.php`; the rules in designs/best-efforts.md, "Sections".
 
 ```sql
@@ -479,7 +506,7 @@ Connections of AI clients to a user's data (schema v15; design in [mcp-auth](mcp
 | `mcp_logins` | sign-in in a browser | `login_id`, `browser_hash` (cookie), `step` (open, typed, done, failed), `client_id`, `client_name`, `browser`, `redirect_uri`, `oauth_state`, `code_challenge`, `scopes`, `wrong_codes`, `created_at`, `expires_at` |
 | `mcp_connections` | user, client and approval | `connection_id`, `cs_user_id`, `pairing_id`, `client_id`, `client_name`, `browser`, `scopes`, `created_at`, `last_used_at`, `expires_at`, `revoked_at`, `revoked_why` (user, logout, deregistered, health_off, refresh_refused, dormant, inactive, admin, code_reused, refresh_reused) |
 | `mcp_tokens` | authorization code, access or refresh token | `token_hash`, `kind`, `connection_id`, `login_id` (codes), `scopes`, `resource`, `created_at`, `expires_at`, `used_at` |
-| `mcp_history` (v16) | user who connected once | `cs_user_id`, `history_state` (running, done, failed), `next_file_id` (files from this one up were tried), `attempts` (of the next file), `started_at`, `updated_at`, `finished_at`. Written by PHP only (`api/lib/McpHistory.php`) |
+| `mcp_history` (v16) | user who connected, until 30 days after their last connection ended | `cs_user_id`, `history_state` (running, done, failed), `next_file_id` (files from this one up were tried), `attempts` (of the next file), `started_at`, `updated_at`, `finished_at`, `efforts_version` (v21: the best efforts' calculation it went through with, NULL: not known). Written by PHP only (`api/lib/McpHistory.php`) |
 
 Keys: unique `code_hash`, `browser_hash`, `pairing_id` (one connection per pairing) and `token_hash`; indexes on `cs_user_id`, `login_id`, `connection_id`, `expires_at` and (`kind`, `expires_at`). `mcp_pair.php --cleanup` (daily) deletes codes, sign-ins and access tokens a day after they expire, and connections with all their tokens 90 days after they ended.
 

@@ -139,6 +139,10 @@ class HistoryImport {
         if( $item['action'] == 'file' ){
             $this->run( sprintf( 'UPDATE fitfiles SET activity_id = %d WHERE file_id = %d', $activity_id, $file_id ) );
         }
+        if( $file_id ){
+            // Calculated before the activity had its file
+            $this->process->efforts_were_linked( $file_id );
+        }
         return $status;
     }
 
@@ -195,7 +199,7 @@ class HistoryImport {
 
     /** Everything an import computes from a stored file, without the weather. @return string how it was parsed */
     private function parse_file( $file_id ){
-        $parsed = $this->process->reprocess_fit_file( $file_id, true );
+        $parsed = $this->process->reprocess_fit_file( $file_id, true, 0, 'new' );
         if( $parsed['status'] == 'errors' || $parsed['status'] == 'no_data' ){
             throw new \RuntimeException( sprintf( 'file %d: %s', $file_id, $parsed['message'] ) );
         }
@@ -262,7 +266,7 @@ class HistoryImport {
      *  Never a TCX or GPX: only a FIT file tells its size, and nothing is computed from the others.
      *  @return array [ bool, content now or NULL ] */
     private function needs_file( $file_id ){
-        if( $this->process->fit_file_is_current( $file_id, true, (bool)$this->process->keeps_efforts( $this->cs_user_id ) ) ){
+        if( $this->process->fit_file_is_current( $file_id, true, $this->process->has_ai_client( $this->cs_user_id ) ?: array() ) ){
             return array( false, NULL );
         }
         $row = $this->sql->query_first_row( sprintf( "SELECT f.fileType,a.path,a.data FROM fitfiles f LEFT JOIN assets a ON a.asset_id = f.asset_id WHERE f.file_id = %d AND f.cs_user_id = %d", $file_id, $this->cs_user_id ) );
