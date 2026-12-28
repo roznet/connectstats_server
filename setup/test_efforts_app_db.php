@@ -293,6 +293,7 @@ $x( "UPDATE activities SET parent_activity_id = {$activity[18]} WHERE activity_i
 check( $app->curves( OLD, $got[1]['cursor'] )['curves'][0]['activity_id'] === $activity[18], 'a leg of a multisport goes by its parent, as in search' );
 $two = $doc;
 $two['messages']['session'][] = [ 'start_time' => 1700000000 ] + $doc['messages']['session'][0];
+$two['efforts']['sessions'][] = $doc['efforts']['sessions'][0];
 $p->save_activity_efforts( FILE0 + 18, $two );
 $s = array_column( $app->curves( OLD, $got[1]['cursor'] )['curves'], 'sessions', 'file_id' )[FILE0 + 18];
 check( array_column( $s, 'session' ) === [ 0, 1 ] && array_column( $s, 'start_ts' ) === [ 1646136217, 1700000000 ], 'each session of a file', $s );

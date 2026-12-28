@@ -489,7 +489,7 @@ class ActivityMetrics {
     /**
      * The records of a session, forward in time only. NULL when it has none.
      * @return array|null keep: their indexes in the columns; active: the seconds the timer ran since the
-     *         record before; paused: [[from, to], ...] between the two, only for those with a pause
+     *         record before
      */
     static function session_records( array $session, array $columns, array $events, bool $single ) : ?array {
         $start = self::num( $session['start_time'] ?? null );
@@ -500,7 +500,6 @@ class ActivityMetrics {
         $end = $single ? INF : $start + ( self::num( $session['total_elapsed_time'] ?? null ) ?? INF );
         $keep = [];
         $active = [];
-        $paused = [];
         $pauses = self::pauses( $events );
         $p = 0;
         $last = null;
@@ -514,7 +513,6 @@ class ActivityMetrics {
                 $to = min( $t, $pauses[$p][1] );
                 if( $to > $from ){
                     $step -= $to - $from;
-                    $paused[count( $keep )][] = [ $from, $to ];
                 }
                 if( $pauses[$p][1] > $t ){
                     break;
@@ -525,7 +523,7 @@ class ActivityMetrics {
             $active[] = max( 0, $step );
             $last = $t;
         }
-        return [ 'keep' => $keep, 'active' => $active, 'paused' => $paused ];
+        return [ 'keep' => $keep, 'active' => $active ];
     }
 
     /**

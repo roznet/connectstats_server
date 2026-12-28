@@ -1,7 +1,7 @@
 <?php
 /*
  * The best efforts of designs/best-efforts.md calculated the slow way: second by second, trying every window.
- * It shares nothing with api/lib/ActivityEfforts.php but the definition, so it can prove it.
+ * It shares nothing with the calculation of fitjson (FitFileParser, `BestEfforts`) but the definition, so it can prove it.
  *
  *   php setup/efforts_reference.php --write     make setup/efforts_cases/*.json again (all invented)
  *

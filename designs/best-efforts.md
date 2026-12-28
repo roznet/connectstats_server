@@ -9,11 +9,11 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 - **Calculated once, at import**, where the records are already parsed. A question reads stored rows.
 - **Best efforts for every user, tracks only for those who connected an AI client.** The app shows the curves too. Tracks are GPS positions that nothing else reads.
 - **The past of a user who was there before only when they ask**: their files are stored, but going through all of them for everyone would be hours of work for people who may never look. See "For the app".
-- **Exact, and defined here**. The app has its own calculation today, which reads power too low (below). It moves to this definition later: roznet/connectstats#186.
+- **Exact, and defined here**. The app moves to this definition too, from its own calculation, which reads power too low (below): roznet/connectstats#186.
 
 ## The calculation
 
-`api/lib/ActivityEfforts.php`: pure functions, from a parsed document to rows. They take the session's records, its pauses and the rule for standing still from `ActivityMetrics`, so moving time and best efforts agree on them.
+`fitjson` does it, while it parses the file: "One calculation, in Swift" below. The rule for standing still is the one of moving time (`ActivityMetrics`).
 
 1. Running total at each record: value x seconds since the record before. A record stands for the time since the one before it, as in `get_interval_stats`.
 2. The best average over `T` is the largest rise of the total over `T`, divided by `T`. The total is made of straight lines, so the best window starts or ends on a record. Checking only those, with two pointers, is exact and linear per duration. No resampling.
@@ -67,7 +67,7 @@ One drive recorded with the timer running holds every best of a long period: a h
 - The first minute of a drive at the end of a file, when it isn't yet above the limit over a full minute.
 - An e-bike ride filed as cycling: speed can't tell.
 
-A change to any rule of the calculation needs a new `ActivityEfforts::VERSION`, the cases below made again, and the history run again. The app's users come by themselves: "For the app", "A new version".
+A change to any rule of the calculation needs a new version ("One calculation, in Swift" has the steps), the cases below made again, and the history run again. The app's users come by themselves: "For the app", "A new version".
 
 ### Lifted
 
@@ -91,7 +91,7 @@ When a watch finds the GPS again, the distance catches up: a few hundred metres 
 
 ### How it is proved
 
-`setup/efforts_cases/*.json`: 22 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a cable car, a jump of the altitude, a wrong heart rate, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` compares both on these and on random activities, and checks some values worked out by hand. The app is to run the same files.
+`setup/efforts_cases/*.json`: 22 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a cable car, a jump of the altitude, a wrong heart rate, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` runs these and random activities through the binary (`fitjson efforts`, which takes columns instead of a FIT file), and checks some values worked out by hand. FitFileParser has a copy of the files and runs them too.
 
 ### Why not the app's algorithm
 
@@ -105,14 +105,17 @@ Compared with a script that ports it, at its default step of 10 s, on two sample
 
 It takes one instant every 10 s, averages one sample too many, and lowers later points to keep the curve falling. A steadier ride was much closer, heart rate was within about 1 bpm, and pace within a second except one 400 m (2.3 s). It also calculates every possible duration, so its work grows with the square of the length.
 
-### One calculation instead of two
+### One calculation, in Swift
 
-There are two today, at the same version: `ActivityEfforts` here, and `BestEfforts` in Swift, a library of [FitFileParser](https://github.com/roznet/FitFileParser), which the app uses. Both run the same test files. The server is moving to the Swift one through `fitjson` (issue #105), so that a rule is changed once.
+`fitjson` calculates the curves (`fitjson activity --efforts`), with the `BestEfforts` library of [FitFileParser](https://github.com/roznet/FitFileParser) that the app uses too (issue #105). So a rule is changed once. `api/lib/ActivityEfforts.php` has the table, the version it expects and the rows it makes of the output.
 
-- **Why not two, as decided first**: the reason was that the core is about 15 lines, and a binary shared across repositories costs more than it saves. The rules that came after it (vehicles, lifts, jumps, sensor errors) made it about 500 lines on each side, and the server runs that binary anyway.
-- **`fitjson activity --efforts`** (2.4.0) adds `efforts` to the document: `version`, and per session and metric the `points` and `joined` as stored here. `fit_activity_summary()` passes the option on when asked. Nothing asks yet but the comparison.
-- **Compared before switching**: `connectstats/compare_efforts.php` calculates both on a sample of stored files and prints what differs. It only reads. Same means the same text in the table, so that the switch needs no new version. Files are drawn by primary key, then taken by sport and device in turn: a plain sample would have few of the rare ones.
-- Until the switch, a rule is changed on both sides. What must stay shared after it is the definition above and the files that prove it.
+- **Until December 2026 there were two**, in PHP here and in Swift for the app, held together by the same test files. The reason was that the core is about 15 lines, and a binary shared across repositories costs more than it saves. The rules that came after it (vehicles, lifts, jumps, sensor errors) made it about 500 lines on each side, and the server ran that binary anyway.
+- **Compared before the switch** on 600 production files of 42 sports and 87 devices, 8,890 points: none different, two apart by 0.1 m/h. Those are halves that are not exact in binary (55.849999999999994), which PHP's `round()` rounded down and Swift, which multiplies by 10 first, rounds up. Accepted, so the version stayed 5 and nothing was calculated again: a row from before can be 0.1 off what the same file gives today.
+- **The version is checked at every file.** A `fitjson` with another version than `ActivityEfforts::VERSION`, or too old for the option, is a mistake of the image: nothing is stored, the log has an error, and the history jobs try again. A NULL row would say that the file was tried with this version, and it would never be done.
+- **A file that fails with its curves is parsed again without them** (`fit_import_document()`): the activity never depends on them. Its rows have `points` NULL, and the log says why. After a timeout the records are left out at once, not to wait another minute for the same.
+- Moving time and tracks (`ActivityMetrics`, `ActivityTracks`) are still calculated in PHP from the records, with their own copy of the rules for pauses and standing still. A change to those is a change on both sides.
+
+**To change a rule**: the definition above, `setup/efforts_reference.php` and its cases (`--write`) here. Then in FitFileParser: the cases copied, `BestEfforts`, its version, a release. Then here, in one commit: `fitjson` in `docker/Dockerfile` and `ActivityEfforts::VERSION`. The suite fails when the two don't match.
 
 ## Storage
 
@@ -221,7 +224,7 @@ The app must never compare curves of two definitions. So only rows of today's `A
 
 ## Speed
 
-Measured on a Mac, so slower on the server:
+A 12-hour file in the container on a Mac, parsed with its curves: 546 ms, against 1,099 ms when PHP calculated them. PHP's memory peaked at 57 MB instead of 239 on a set of 53 files. On production, 600 files: 2.2 s for all curves, against 16.3 s. The PHP numbers of before, for one curve, and the reading of stored ones:
 
 | Step | Time |
 |---|---|
@@ -230,7 +233,7 @@ Measured on a Mac, so slower on the server:
 | Best of 60 stored curves | 0.3 ms |
 | Best of 2,900 stored curves | 11 ms |
 
-The last two are without the database's read, not measured yet. All four metrics of a 12-hour file with pauses, in the cloud: 0.38 s and 19 MB of memory; a 1-hour ride: 9 ms.
+The last two are without the database's read, not measured yet.
 
 Tracks, in the cloud: 0.16 s for a 12-hour file. A search over 3,000 tracks of 6.5 KB with the database's read, on one CPU: 0.1 s when none is near, **5 to 13 s when all of them pass the place**, such as home. About 2 to 4 ms per track near it, mostly decoding.
 
@@ -266,7 +269,7 @@ It replaces the index of map cells planned before: one user's tracks, most of th
 
 ### The track
 
-`api/lib/ActivityTracks.php`, pure functions like `ActivityEfforts`. A point about every 25 m, and more where the line needs them: **every record left out is within 5 m north and east of the line at its own time**. So corners stay, and so does the moment when someone stops, which a point every 25 m alone would lose. One look at each record, however long the stop.
+`api/lib/ActivityTracks.php`, pure functions from the parsed document to rows. A point about every 25 m, and more where the line needs them: **every record left out is within 5 m north and east of the line at its own time**. So corners stay, and so does the moment when someone stops, which a point every 25 m alone would lose. One look at each record, however long the stop.
 
 - **No line over a hole**: more than 50 m after more than 30 s without a position (tunnel, train in a pause), or faster than 100 m/s (a jump). A place in the middle wasn't seen passed. The totals go on, so a section over a tunnel still counts.
 - Distance is the device's, or along the line without one. Heart rate and power weigh 30 s at most per record, as in the streams. Power over 2,500 W is ignored, 0 W everywhere is no meter.
@@ -297,7 +300,7 @@ It replaces the index of map cells planned before: one user's tracks, most of th
 4. [ ] The app: roznet/connectstats#186
    - [x] The server's curves for the app (issue #101)
    - [ ] Its graph on them: roznet/connectstats#210
-   - [ ] One calculation, `fitjson`'s (issue #105): the comparison is built, to run on production, then the switch
+   - [x] One calculation, `fitjson`'s (issue #105)
 5. [ ] Later: threshold heart rate and critical power from the curves, by the rules of the app's `training-zones.md`
 
 ## Acceptance tests
