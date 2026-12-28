@@ -188,7 +188,7 @@ One row per user in `efforts_history`. No row is `none`.
 
 | State | |
 |---|---|
-| `none` | Never asked, or cleaned up. Curves of new files are there all the same |
+| `none` | Never asked, or cleaned up. Curves of new files are there all the same. Sent as `not_offered` to who may not ask |
 | `processing` | In the line, or being calculated |
 | `ready` | Complete from `since_ts` on |
 | `failed` | Given up. The user can ask again |
@@ -196,11 +196,23 @@ One row per user in `efforts_history`. No row is `none`.
 - **A new user is `ready` from the start**, complete from the first day of their first Garmin backfill: all their files are new ones.
 - **A user with an AI client doesn't ask**: connecting it was asking. Their whole history is `McpHistory`'s work, as before. `mcp_history.efforts_version` says with which calculation it went through; when that is today's, the app gets `ready` with the date of the first curve. While it runs, or when the version isn't known (histories from before v21), the last 12 months are done by the app's job, which skips what is up to date.
 
+### Who may ask
+
+`efforts_history_allowed_users` in `config.php`: a list of `cs_user_id`, or `'all'`. Missing, empty or anything else is nobody. It is there because the app alone would decide otherwise, and taking the offer back would need an app release. The plan (issue #104): the owner's accounts first, then everybody at once.
+
+- **It is about the past only.** New files get their curves at import for every user, and new users are `ready`, whatever it says.
+- **It is an off switch**: the job passes over everybody who isn't in it, those in the line included. They keep their row, and still read `processing`. When they are allowed again, their next request or the daily cleanup starts the line, by the rule for a lost task.
+- **A new version while it is off**: a `ready` user who opens the app goes in the line, and waits there. Keeping them `ready` would be the kinder answer and a wrong one, as curves of the old version aren't sent.
+- **An AI client doesn't get around it**: the app's job for the last 12 months doesn't start for such a user. `McpHistory` has its own list (`mcp_allowed_users`), and when it is through, the app has everything.
+- **`efforts_history.php --start=N` ignores it.** `by_hand` in the row says so to the job, which would pass over them otherwise. It lasts for that request: the next one is the app's.
+- `efforts_history.php --status` shows the setting as the server reads it, and who is paused.
+- The setting of the health switch is read by the same function (`GarminProcess::users_in_setting()`).
+
 ### The job
 
 Like `McpHistory`: short tasks, newest files first, the position moved before each file is parsed, so that one that kills its task isn't met again. What differs:
 
-- **One user at a time on the whole server, in the order they asked.** A task isn't for a user: it takes the first in line. A MySQL lock (`GET_LOCK`) keeps a second one from working, and whoever holds it looks at the line again after letting go, as somebody may have come whose task found it taken.
+- **One user at a time on the whole server, in the order they asked.** A task isn't for a user: it takes the first in line who isn't paused. A MySQL lock (`GET_LOCK`) keeps a second one from working, and whoever holds it looks at the line again after letting go, as somebody may have come whose task found it taken.
 - **20 s per task**, against a minute for `McpHistory`: anybody can ask for this one, and Garmin's files wait behind it.
 - **It writes `activity_efforts`, and `activity_metrics` where missing.** Never `fitsession` nor `activity_tracks`. The files it reads don't stay in the storage cache, which is for files that are asked for again.
 - **A failed write** is tried again after 2, 4, 8 and 16 minutes, and the others wait, as the database is the same for them. After five the user is `failed` and the next gets their turn.

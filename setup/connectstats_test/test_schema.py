@@ -38,7 +38,7 @@ KEY_COLUMNS = {
     "mcp_connections": ["connection_id", "cs_user_id", "client_id", "scopes", "expires_at", "revoked_at", "revoked_why"],
     "mcp_tokens": ["token_hash", "kind", "connection_id", "resource", "expires_at", "used_at"],
     "mcp_history": ["cs_user_id", "history_state", "next_file_id", "attempts", "updated_at", "efforts_version"],
-    "efforts_history": ["cs_user_id", "history_state", "since_ts", "efforts_version", "next_file_id", "files_done", "files_total", "requested_at", "finished_at", "used_at"],
+    "efforts_history": ["cs_user_id", "history_state", "since_ts", "efforts_version", "next_file_id", "files_done", "files_total", "requested_at", "finished_at", "used_at", "by_hand"],
 }
 
 # Composite keys, created with the table: table -> {index name: columns}

@@ -84,6 +84,9 @@ if( ! $verbose ){
 }
 $p = new TestProcess();
 $p->ensure_schema();
+/** Who may ask. Everybody, but where it is tested */
+$setting = function( $value ) use ( $p ){ $p->api_config[EffortsHistory::SETTING] = $value; };
+$setting( 'all' );
 if( ! $p->sql->table_exists( 'dev' ) ){
     fwrite( STDERR, "no `dev` table: local database only\n" );
     exit( 2 );
@@ -315,6 +318,69 @@ $x( "UPDATE efforts_history SET history_state = 'processing', efforts_version = 
 $x( 'UPDATE activity_efforts SET efforts_version = efforts_version - 1 WHERE cs_user_id = ' . SECOND );
 check( $history->run() && $p->parsed() == [ 21, 20 ] && $row( SECOND )['files_done'] == 2 && $row( SECOND )['efforts_version'] == ActivityEfforts::VERSION, 'a new version in the middle of the job: from the newest file again', $row( SECOND ) );
 $p->taken();
+
+fwrite( STDOUT, "Who may ask\n" );
+$state = function( $id ) use ( $app ){ return $app->curves( $id, '' )['state']; };
+$x( 'DELETE FROM efforts_history WHERE cs_user_id IN (' . join( ',', [ QUIET, BROKEN ] ) . ')' );
+unset( $p->api_config[EffortsHistory::SETTING] );
+$a = $app->curves( QUIET, '' );
+check( $a['state'] === 'not_offered' && $a['files_total'] === NULL && $a['data_since'] === NULL && count( $a['curves'] ) == 1, 'without the setting nobody: a state of its own, with the curves of new files', $a );
+check( $app->start( QUIET ) === [ 'state' => 'not_offered', 'files_done' => NULL, 'files_total' => NULL, 'data_since' => NULL ] && $row( QUIET ) === NULL && $p->taken() == [], 'asking anyway starts nothing', $row( QUIET ) );
+$file( 2, QUIET, 0, $fit );
+$new_curves = $p->save_activity_efforts( FILE0 + 2, $doc );
+check( $new_curves === 4 && $have( QUIET ) == [ 1, 2 ], 'and new files still get theirs', $new_curves );
+foreach( [ NULL, [], '', 'ALL', (string)QUIET, QUIET, true, [ 'all' ], [ true, [ QUIET ] ], [ OLD ] ] as $value ){
+    $setting( $value );
+    check( $state( QUIET ) === 'not_offered', 'not with ' . json_encode( $value ) );
+}
+check( $p->users_in_setting( EffortsHistory::SETTING ) === [ OLD ], 'the list as numbers' );
+foreach( [ 'all', [ OLD, QUIET ], [ (string)QUIET ] ] as $value ){
+    $setting( $value );
+    check( $state( QUIET ) === 'none', 'offered with ' . json_encode( $value ) );
+}
+$setting( [ QUIET ] );
+check( $state( OLD ) === 'ready' && $state( FRESH ) === 'ready' && $app->start( OLD )['state'] === 'ready' && $p->taken() == [], 'who has a row keeps seeing their state' );
+$x( "INSERT INTO efforts_history (cs_user_id, history_state, since_ts, efforts_version, created_at, requested_at, updated_at, used_at) VALUES (" . BROKEN . ", 'failed', 1, " . ActivityEfforts::VERSION . ', 1, 1, 1, UNIX_TIMESTAMP())' );
+$before = $row( BROKEN );
+check( $app->start( BROKEN )['state'] === 'failed' && $row( BROKEN ) == $before && $p->taken() == [], 'after a failure, no other try' );
+
+fwrite( STDOUT, "Turned off while people wait\n" );
+$setting( 'all' );
+$x( 'DELETE FROM activity_efforts WHERE cs_user_id IN (' . SECOND . ',' . QUIET . ')' );
+$x( 'DELETE FROM efforts_history WHERE cs_user_id IN (' . SECOND . ',' . QUIET . ')' );
+$app->start( SECOND );
+$x( 'UPDATE efforts_history SET requested_at = requested_at - 5 WHERE cs_user_id = ' . SECOND );
+$app->start( QUIET );
+$p->taken();
+$p->parsed();
+$setting( [ QUIET ] );
+check( $history->run() && $p->parsed() == [ 2, 1 ] && $p->taken() == [] && $state( QUIET ) === 'ready', 'the job passes over the first in line, who is paused, and does not come back for them' );
+$a = $app->curves( SECOND, '' );
+check( $a['state'] === 'processing' && $a['files_done'] === 0 && $a['files_total'] === 2 && $a['data_since'] === NULL, 'who still sees where they were', $a );
+$x( 'UPDATE efforts_history SET updated_at = updated_at - 1900 WHERE cs_user_id = ' . SECOND );
+check( $state( SECOND ) === 'processing' && $history->wake() === false && $p->taken() == [], 'a line of paused ones only is not woken up' );
+$setting( [ SECOND ] );
+check( $state( SECOND ) === 'processing' && $p->taken() == [ $run ] && $history->run() && $p->parsed() == [ 21, 20 ] && $state( SECOND ) === 'ready', 'on again: it goes on without asking', $row( SECOND ) );
+
+$setting( [] );
+$x( 'UPDATE activity_efforts SET efforts_version = efforts_version - 1 WHERE cs_user_id = ' . SECOND );
+$x( 'UPDATE efforts_history SET efforts_version = efforts_version - 1 WHERE cs_user_id = ' . SECOND );
+$a = $app->curves( SECOND, '' );
+check( $a['state'] === 'processing' && $a['curves'] === [] && $p->taken() == [] && $history->run() && $p->parsed() == [], 'a new version while it is off: never "ready" without the curves, and nothing is calculated', $a );
+$other_app = $app->start( SECOND, true );
+check( $other_app['state'] === 'processing' && $p->taken() == [ $run ] && $history->run() && $p->parsed() == [ 21, 20 ] && $state( SECOND ) === 'ready', 'started by hand: a paused one too, whatever the setting says', $row( SECOND ) );
+$x( 'DELETE FROM efforts_history WHERE cs_user_id = ' . QUIET );
+check( $app->start( QUIET, true )['state'] === 'processing' && $p->taken() == [ $run ] && $history->run() && $state( QUIET ) === 'ready' && $row( QUIET )['by_hand'] == 1, 'or one who never asked', $row( QUIET ) );
+$x( 'UPDATE efforts_history SET efforts_version = efforts_version - 1 WHERE cs_user_id = ' . QUIET );
+check( $state( QUIET ) === 'processing' && $row( QUIET )['by_hand'] == 0 && $p->taken() == [], 'by hand is for that time only' );
+$x( 'DELETE FROM efforts_history WHERE cs_user_id IN (' . QUIET . ',' . BROKEN . ')' );
+$x( 'INSERT INTO mcp_history (cs_user_id, started_at, updated_at) VALUES (' . QUIET . ', UNIX_TIMESTAMP(), UNIX_TIMESTAMP())' );
+check( $state( QUIET ) === 'not_offered' && $row( QUIET ) === NULL && $p->taken() == [], 'connecting an AI client does not get around it' );
+$x( "UPDATE mcp_history SET history_state = 'done', efforts_version = " . ActivityEfforts::VERSION . ' WHERE cs_user_id = ' . QUIET );
+check( $state( QUIET ) === 'ready' && $p->taken() == [], 'but what was calculated for it is there' );
+$x( 'DELETE FROM mcp_history WHERE cs_user_id = ' . QUIET );
+$p->parsed();
+$setting( 'all' );
 
 fwrite( STDOUT, "With an AI client\n" );
 $file( 41, CLIENT, 700, $fit );

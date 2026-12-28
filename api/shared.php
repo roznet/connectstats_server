@@ -571,7 +571,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 21;
+        $schema_version = 22;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -3533,6 +3533,24 @@ class GarminProcess {
     private $mcp_notices = NULL;
     private $efforts_history = NULL;
     private $efforts_app = NULL;
+
+    /**
+     *  A setting that says who gets a feature: a list of cs_user_id, or 'all'.
+     *  @return true|int[] true: everybody. Missing, empty or anything else: nobody
+     */
+    function users_in_setting( $key ){
+        $allowed = $this->api_config[$key] ?? [];
+        if( $allowed === 'all' ){
+            return true;
+        }
+        return is_array( $allowed ) ? array_values( array_filter( array_map( 'intval', array_filter( $allowed, 'is_numeric' ) ), function( $id ){ return $id > 0; } ) ) : [];
+    }
+
+    /** Whether the user gets the feature of that setting */
+    function is_user_in_setting( $key, $cs_user_id ){
+        $allowed = $this->users_in_setting( $key );
+        return intval( $cs_user_id ) > 0 && ( $allowed === true || in_array( intval( $cs_user_id ), $allowed, true ) );
+    }
 
     /** Garmin health data: flag, pushes, deletes (lib/Health.php) */
     function health(){

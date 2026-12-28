@@ -28,7 +28,7 @@
  * The user asks for the best efforts of their last 12 months (designs/api-endpoints.md, "Best efforts").
  *
  * POST token_id. Returns {state, files_done, files_total, data_since}. Asking again while they are processed, or ready,
- * changes nothing. Also for an OAuth 1.0 login: there is no other field that its signature would have to cover.
+ * changes nothing, nor does asking without being allowed (config `efforts_history_allowed_users`). Also for an OAuth 1.0 login: there is no other field that its signature would have to cover.
  */
 
 include_once('../shared.php');

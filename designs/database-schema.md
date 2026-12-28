@@ -233,7 +233,7 @@ ALTER TABLE activity_efforts ADD INDEX user_ts (cs_user_id, ts, file_id);
 
 ### efforts_history
 
-Schema v21. One row per user of the app's best efforts: whether their last 12 months are calculated, and how far. No row: never asked.
+Schema v21, `by_hand` v22. One row per user of the app's best efforts: whether their last 12 months are calculated, and how far. No row: never asked.
 Columns and keys are in `api/lib/EffortsHistory.php`; the rules in designs/best-efforts.md, "For the app".
 
 ```sql
@@ -247,6 +247,7 @@ CREATE TABLE efforts_history (
     retry_at BIGINT(20) UNSIGNED,                -- after a failed write
     created_at, requested_at, updated_at, used_at BIGINT(20) UNSIGNED NOT NULL,  -- used_at: to the day
     finished_at BIGINT(20) UNSIGNED,
+    by_hand TINYINT UNSIGNED NOT NULL DEFAULT 0, -- v22. Started on the server: the job ignores efforts_history_allowed_users
     INDEX state_requested (history_state, requested_at)
 );
 ```

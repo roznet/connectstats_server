@@ -410,7 +410,7 @@ The user's best power, heart rate and pace per activity, for the app's graph ove
 
 `Authorization` and `token_id` as everywhere; both work with an OAuth 1.0 login too. Errors are `{"error": "<value>"}`: 400 `bad_request`, 405 `method_not_allowed`, 503 `database` (nothing is known: try again). 401 has an empty body. A server from before this answers 404.
 
-**`POST /api/connectstats/efforts_start`**: calculate the last 12 months. Asking again while it's `processing` or `ready` changes nothing; after `failed` it's another try.
+**`POST /api/connectstats/efforts_start`**: calculate the last 12 months. Asking again while it's `processing` or `ready` changes nothing; after `failed` it's another try. A user who isn't in the setting `efforts_history_allowed_users` (a list of `cs_user_id`, or `'all'`; default nobody) starts nothing, and gets their state: 200, not an error.
 ```json
 { "state": "processing", "files_done": 0, "files_total": 212, "data_since": null }
 ```
@@ -432,9 +432,10 @@ The user's best power, heart rate and pace per activity, for the app's graph ove
 | `state` | |
 |---|---|
 | `none` | Never asked: offer it. Also after a year without use. `curves` has the files that came in since best efforts are kept for everyone: fewer than 12 months, so don't present them as such |
-| `processing` | On its way. `files_done` and `files_total` say how far; waiting for another user looks like 0 |
+| `not_offered` | Never asked, and may not for now: don't offer it. `curves` as for `none`. It becomes `none` without notice, when the setting changes |
+| `processing` | On its way. `files_done` and `files_total` say how far; waiting for another user looks like 0, and while the server has it turned off they stand still, for as long as that takes |
 | `ready` | Complete from `data_since` on. A new user's date can be later than 12 months ago |
-| `failed` | It didn't work. Offer to ask again |
+| `failed` | It didn't work. Offer to ask again. The answer can be `failed` once more, at once, when the user isn't allowed any more |
 
 Treat any other value as `none` without the offer.
 
