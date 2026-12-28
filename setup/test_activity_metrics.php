@@ -182,6 +182,11 @@ case "$data $*" in
     "bad all"*) exit 3;;
     "records"*--no-records*) ;;
     "records"*) exit 3;;
+    "curves "*--efforts*) echo "a trap" >&2; exit 132;;
+    "too old"*--efforts*) echo "unknown option --efforts" >&2; exit 1;;
+    "time ou"*--no-records*) ;;
+    "time ou"*--efforts*) exit 124;;
+    "time ou"*) exit 99;;
 esac
 echo "{\"schema\":1,\"messages\":{},\"args\":\"$*\"}"
 SH );
@@ -195,7 +200,11 @@ $args = function( string $data ) use ( $process ){
         return $e->getMessage();
     }
 };
-check( 'import parses the records', $args( 'a normal file' ) === 'activity -', $args( 'a normal file' ) );
+check( 'import parses the records, with the best efforts', $args( 'a normal file' ) === 'activity --efforts -', $args( 'a normal file' ) );
+$failed = function( string $data ) use ( $process ){ return $process->fit_import_document( $data )['efforts_failed'] ?? null; };
+check( 'without the best efforts when they fail, and says why', $args( 'curves fail' ) === 'activity -' && $failed( 'curves fail' ) === 'fitjson exit 132: a trap' && $failed( 'a normal file' ) === null, $failed( 'curves fail' ) );
+check( 'or when fitjson does not know them', $args( 'too old for it' ) === 'activity -' && strpos( $failed( 'too old for it' ), 'unknown option' ) !== false );
+check( 'after a timeout: at once without the records', $args( 'time out' ) === 'activity --no-records -', $args( 'time out' ) );
 check( 'not those of a huge file', $args( str_repeat( 'x', GarminProcess::FIT_RECORDS_MAX_BYTES + 1 ) ) === 'activity --no-records -' );
 check( 'nor when that fails: the rest is kept', $args( 'records fail' ) === 'activity --no-records -', $args( 'records fail' ) );
 check( 'a file that never parses fails', strpos( $args( 'bad all' ), 'fitjson exit 3' ) === 0, $args( 'bad all' ) );

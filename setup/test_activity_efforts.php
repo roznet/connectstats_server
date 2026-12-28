@@ -1,11 +1,12 @@
 <?php
 /*
- * Unit tests of ActivityEfforts (api/lib/ActivityEfforts.php): the shared cases of setup/efforts_cases/, and random
- * activities against the slow calculation of efforts_reference.php. No database, no fitjson binary.
+ * Tests of the best efforts that fitjson calculates, through `fitjson efforts`: the shared cases of setup/efforts_cases/,
+ * and random activities against the slow calculation of efforts_reference.php. And of the rows that ActivityEfforts
+ * (api/lib/ActivityEfforts.php) makes of them. No database.
  *
- *   php setup/test_activity_efforts.php      exit 0 when every check passes
+ *   php setup/test_activity_efforts.php [fitjson]     exit 0 when every check passes
  *
- * Also run by `test.py full`.
+ * fitjson: the binary, by default the image's. Also run by `test.py full`.
  */
 
 if( php_sapi_name() != 'cli' ){
@@ -26,10 +27,37 @@ function check( $label, $ok, $detail = '' ){
     }
 }
 
+$fitjson = $argv[1] ?? '/usr/local/bin/fitjson';
+if( ! is_executable( $fitjson ) ){
+    fwrite( STDERR, "no fitjson at $fitjson: run it in the container, or give its path\n" );
+    exit( 2 );
+}
+
+/** The document with its best efforts, as import gets it from a FIT file */
+function calculated( array $doc ) : array {
+    global $fitjson;
+    $proc = proc_open( [ $fitjson, 'efforts', '-' ], [ [ 'pipe', 'r' ], [ 'pipe', 'w' ] ], $pipes );
+    foreach( [ 'messages', 'records' ] as $part ){ // {}, not []
+        $doc[$part] = isset( $doc[$part] ) ? (object) $doc[$part] : null;
+    }
+    if( isset( $doc['records']->columns ) ){
+        $doc['records']->columns = (object) $doc['records']->columns;
+    }
+    fwrite( $pipes[0], json_encode( array_filter( $doc ) ) );
+    fclose( $pipes[0] );
+    $efforts = json_decode( stream_get_contents( $pipes[1] ), true );
+    fclose( $pipes[1] );
+    if( proc_close( $proc ) != 0 || ! is_array( $efforts ) ){
+        echo "FAIL fitjson efforts gave no answer\n";
+        exit( 1 );
+    }
+    return [ 'messages' => (array) ( $doc['messages'] ?? [] ), 'efforts' => $efforts ];
+}
+
 /** session index => metric => row */
 function efforts( array $case ) : array {
     $rows = [];
-    foreach( ActivityEfforts::from_fit( [ 'messages' => [ 'session' => $case['sessions'], 'event' => $case['events'] ], 'records' => [ 'columns' => $case['columns'] ] ] ) as $row ){
+    foreach( ActivityEfforts::from_fit( calculated( [ 'messages' => [ 'session' => $case['sessions'], 'event' => $case['events'] ], 'records' => [ 'columns' => $case['columns'] ] ] ) ) as $row ){
         $rows[$row['session_index']][$row['metric']] = $row;
     }
     return $rows;
@@ -110,16 +138,35 @@ check( '2 h of climb at 360 m/h', $point( $long['climb_rate']['points'], 7200 )[
 
 // No record at all isn't a metric that wasn't recorded
 $session = [ 'sport' => 'cycling', 'start_time' => 1000, 'total_elapsed_time' => 900 ];
-$points = function( array $doc ){ return array_column( ActivityEfforts::from_fit( $doc ), 'points', 'metric' ); };
+$points = function( array $doc ){ return array_column( ActivityEfforts::from_fit( calculated( $doc ) ), 'points', 'metric' ); };
 check( 'imported without its records: NULL', $points( [ 'messages' => [ 'session' => [ $session ] ] ] ) === array_fill_keys( ActivityEfforts::METRICS, null ) );
 check( 'a file that holds no record: empty', $points( [ 'messages' => [ 'session' => [ $session ] ], 'records' => [ 'columns' => [] ] ] ) === array_fill_keys( ActivityEfforts::METRICS, [] ) );
-check( 'no session: no row', ActivityEfforts::from_fit( [] ) === [] );
+check( 'no session: no row', ActivityEfforts::from_fit( [] ) === [] && ActivityEfforts::from_fit( calculated( [ 'messages' => [ 'activity' => [] ], 'records' => [ 'columns' => [] ] ] ) ) === [] );
 $zeros = [ 'timestamp' => range( 1000, 1900 ), 'power' => array_fill( 0, 901, 0 ) ];
 check( '0 W all along: no power meter', $points( [ 'messages' => [ 'session' => [ $session ] ], 'records' => [ 'columns' => $zeros ] ] )['power'] === [] );
-$row = ActivityEfforts::from_fit( [ 'messages' => [ 'session' => [ $session ] ], 'records' => [ 'columns' => [ 'power' => array_fill( 0, 901, 100 ) ] + $zeros ] ] )[0];
+$row = ActivityEfforts::from_fit( calculated( [ 'messages' => [ 'session' => [ $session ] ], 'records' => [ 'columns' => [ 'power' => array_fill( 0, 901, 100 ) ] + $zeros ] ] ) )[0];
 check( 'no speed: standing still is not known', $row['points'][0] === [ 5, 100, 0, null ] && $row['start_time'] === 1000 && $row['efforts_version'] === ActivityEfforts::VERSION, $row );
 $back = [ 'timestamp' => [ 1000, 1100, 1090, 1110, 1130 ], 'power' => [ 9, 9, 900, 200, 200 ] ];
 check( 'a clock set back: only forward', $point( $points( [ 'messages' => [ 'session' => [ $session ] ], 'records' => [ 'columns' => $back ] ] )['power'], 30 ) == [ 30, 200, 100, null ] );
+
+// What isn't calculated, and what must not be stored
+$made = calculated( [ 'messages' => [ 'session' => [ $session ] ], 'records' => [ 'columns' => $back ] ] );
+check( 'fitjson has the version of ActivityEfforts', $made['efforts']['version'] === ActivityEfforts::VERSION, $made['efforts']['version'] );
+$refused = function( array $change ) use ( $made ){
+    try {
+        ActivityEfforts::from_fit( $change + $made );
+    } catch( \Exception $e ){
+        return get_class( $e );
+    }
+    return null;
+};
+check( 'without its efforts: NULL', array_column( ActivityEfforts::from_fit( [ 'efforts' => null ] + $made ), 'points' ) === [ null, null, null, null ] );
+check( 'another version of the definition', $refused( [ 'efforts' => [ 'version' => 4 ] + $made['efforts'] ] ) === 'UnexpectedValueException'
+    && $refused( [ 'efforts' => [ 'sessions' => $made['efforts']['sessions'] ] ] ) === 'UnexpectedValueException' );
+check( 'a fitjson that does not know the option', $refused( [ 'efforts' => null, 'efforts_failed' => 'fitjson exit 1: fitjson: unknown option --efforts' ] ) === 'UnexpectedValueException' );
+check( 'but one that fails on this file is NULL', $refused( [ 'efforts' => null, 'efforts_failed' => 'fitjson exit 132: ' ] ) === null );
+check( 'curves of other sessions, or without a metric', $refused( [ 'efforts' => [ 'sessions' => [] ] + $made['efforts'] ] ) === 'RuntimeException'
+    && $refused( [ 'efforts' => [ 'sessions' => [ [ 'power' => $made['efforts']['sessions'][0]['power'] ] ] ] + $made['efforts'] ] ) === 'RuntimeException' );
 
 // Random activities against every window, one at a time
 mt_srand( 2026 );

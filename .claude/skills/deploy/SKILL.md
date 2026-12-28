@@ -179,7 +179,9 @@ Queries by hand on production:
      ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose exec -T worker sh -c "grep -h \"can.t process fit file\" /var/www/log/\$(date +%Y%m%d)/task_*.log | sed -E \"s/.*Error: //\" | cut -c1-80 | sort | uniq -c | sort -rn | head"'
      ```
      A few `no messages decoded` / `not a FIT file` for broken uploads is fine; anything
-     else repeated (timeout, `cannot start`, `unexpected output`) → roll back.
+     else repeated (timeout, `cannot start`, `unexpected output`) → roll back. The same with the pattern
+     `activity_efforts` for the best efforts, which `fitjson` calculates: `fitjson has version` or `too old`
+     means that no file gets its curves → roll back.
   Roll back = the previous commit (phpFITFileAnalysis is kept one release for that).
 
 - **activity_metrics changed** (schema v13 first, `lib/ActivityMetrics.php`, `save_activity_metrics`):

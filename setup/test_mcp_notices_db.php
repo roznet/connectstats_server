@@ -319,6 +319,7 @@ check( $p->save_activity_efforts( FILE0 + 3, $summary ) === 4 && $efforts( 3 ) =
 check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full, 'until a good copy comes' );
 $two = $doc;
 $two['messages']['session'][] = [ 'start_time' => 1 ] + $doc['messages']['session'][0];
+$two['efforts']['sessions'][] = $doc['efforts']['sessions'][0];
 check( $p->save_activity_efforts( FILE0 + 3, $two ) === 8 && $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full
        && $one( 'SELECT COUNT(*) FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) ) == 4, 'a session that the file has no more goes' );
 check( $p->save_activity_efforts( FILE0 + 3, [ 'messages' => [ 'session' => [ 'broken' ] ], 'records' => [] ] ) === 0 && $efforts( 3 ) == $full, 'a broken document never throws, and changes nothing' );
@@ -326,6 +327,14 @@ $x( 'RENAME TABLE activity_efforts TO activity_efforts_gone' );
 $r = [ $p->save_activity_efforts( FILE0 + 3, $doc ), $p->reprocess_fit_file( FILE0 + 3, true )['status'], $sport( 3 ) ];
 $x( 'RENAME TABLE activity_efforts_gone TO activity_efforts' );
 check( $r === [ false, 'errors', 'cycling' ], 'a failed write is an error to try again', $r );
+$other = [ 'efforts' => [ 'version' => ActivityEfforts::VERSION - 1 ] + $doc['efforts'] ] + $doc;
+$old = [ 'efforts' => NULL, 'efforts_failed' => 'fitjson exit 1: fitjson: unknown option --efforts' ] + $doc;
+check( $p->save_activity_efforts( FILE0 + 3, $other ) === false && $p->save_activity_efforts( FILE0 + 3, $old ) === false && $efforts( 3 ) == $full, 'a fitjson of another version, or too old: nothing changes' );
+$x( 'DELETE FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) );
+check( $p->save_activity_efforts( FILE0 + 3, $other ) === false && $p->save_activity_efforts( FILE0 + 3, $old ) === false && $efforts( 3 ) == []
+       && ! $p->fit_file_is_current( FILE0 + 3, false, [ 'activity_efforts' ] ), 'nor is anything stored, so the file is still to be done', $efforts( 3 ) );
+check( $p->save_activity_efforts( FILE0 + 3, [ 'efforts' => NULL, 'efforts_failed' => 'fitjson exit 132: a trap' ] + $doc ) === 4 && $efforts( 3 ) === $nothing,
+       'curves that fail for this file: NULL, and not tried again', $efforts( 3 ) );
 $x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
 $x( 'DELETE FROM activity_tracks WHERE cs_user_id = ' . A );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );

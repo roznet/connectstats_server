@@ -1704,7 +1704,7 @@ class GarminProcess {
      *  Runs `fitjson activity --no-records -` (without that option for $with_records) with the data on stdin, no shell, under a timeout.
      *  $with_records: also ['records' => ['count' => n, 'columns' => [field => [a value per record]]]], several times the size.
      *  $with_efforts: also ['efforts' => ['version' => n, 'sessions' => [metric => ['points', 'joined']]]], the best efforts as
-     *  fitjson calculates them. Needs 2.4.0: an older one refuses the option, with exit code 1.
+     *  fitjson calculates them, also without the records. Needs 2.4.0: an older one refuses the option, with exit code 1.
      *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
      *  A file it couldn't fully decode also has 'incomplete' => 'truncated' or 'decode_error' (since 2.2.0), with exit code 0:
      *  a warning, as a wrong CRC after good data gives it too.
@@ -1740,16 +1740,24 @@ class GarminProcess {
     const FIT_RECORDS_MAX_BYTES = 8000000;
 
     /**
-     *  The document to import a file from: with its records, for moving_s, when that is safe. Running out of
-     *  memory can't be caught and would lose the session too, so not for a huge file; and if parsing with
-     *  records fails, the rest is still worth having. Throws like fit_activity_summary().
+     *  The document to import a file from: with its best efforts and its records, for moving_s, when that is safe.
+     *  Running out of memory can't be caught and would lose the session too, so not for a huge file; and if parsing
+     *  with them fails, the rest is still worth having: first without the best efforts, which are calculated and can fail
+     *  on their own ('efforts_failed' then says why), then without the records. Throws like fit_activity_summary().
      */
     function fit_import_document( string $data ){
         if( strlen( $data ) <= self::FIT_RECORDS_MAX_BYTES ){
             try {
-                return $this->fit_activity_summary( $data, 60, true );
+                return $this->fit_activity_summary( $data, 60, true, true );
             } catch( \RuntimeException $e ){
-                // Again without them, below: that failure is the one that counts
+                $failed = $e;
+            }
+            try {
+                if( $failed->getCode() != 124 ){ // a timeout: not another minute for the same
+                    return $this->fit_activity_summary( $data, 60, true ) + array( 'efforts_failed' => $failed->getMessage() );
+                }
+            } catch( \RuntimeException $e ){
+                // Again without the records, below: that failure is the one that counts
             }
         }
         return $this->fit_activity_summary( $data );
@@ -1821,10 +1829,10 @@ class GarminProcess {
         return $res ? $res->num_rows > 0 : NULL;
     }
 
-    /** What is calculated from the records of a file: table => [its class, the column of its version, how many key columns] */
+    /** What is calculated from the records of a file: table => [its class, the column of its version, how many key columns, the part of the document it needs] */
     const FROM_RECORDS = array(
-        'activity_efforts' => array( ActivityEfforts::class, 'efforts_version', 3 ),
-        'activity_tracks' => array( ActivityTracks::class, 'tracks_version', 2 ),
+        'activity_efforts' => array( ActivityEfforts::class, 'efforts_version', 3, 'efforts' ),
+        'activity_tracks' => array( ActivityTracks::class, 'tracks_version', 2, 'records' ),
     );
 
     /** The best efforts of a FIT file, one row per session and metric (lib/ActivityEfforts.php). See save_from_records() */
@@ -1841,13 +1849,15 @@ class GarminProcess {
      *  Save the rows of a table of FROM_RECORDS for a FIT file. Best efforts are for every user. Tracks are GPS positions,
      *  so only for users with an AI client. $doc is the document that was just parsed: never parse a file for this alone.
      *  $damaged: bytes are missing, so what the records say can't be trusted. Then, and when the document came
-     *  without its records, rows with NULL points say that nothing is known, and the file isn't tried again. They
-     *  don't replace what an intact copy gave.
+     *  without its records or its best efforts, rows with NULL points say that nothing is known, and the file isn't tried
+     *  again. They don't replace what an intact copy gave.
+     *  When fitjson has another version of the best efforts than ActivityEfforts, nothing is saved: a mistake of the
+     *  image, not of the file, so the file must be tried again.
      *  Never throws: import calls it last, and must keep the rest.
-     *  @return int|false rows saved, or false on a database error
+     *  @return int|false rows saved, or false on a database error or the wrong fitjson
      */
     private function save_from_records( $table, $file_id, array $doc, $cs_user_id, $damaged ){
-        list( $class, , $keys ) = self::FROM_RECORDS[$table];
+        list( $class, , $keys, $needs ) = self::FROM_RECORDS[$table];
         $file_id = intval( $file_id );
         try {
             if( $cs_user_id === NULL ){
@@ -1866,16 +1876,22 @@ class GarminProcess {
                 return false;
             }
             if( $damaged ){
-                unset( $doc['records'] );
+                unset( $doc[$needs] );
             }
             try {
                 $rows = $class::from_fit( $doc );
+                if( $needs == 'efforts' && isset( $doc['efforts_failed'] ) ){
+                    $this->log( 'ERROR', '%s of file %d not calculated: %s', $table, $file_id, $doc['efforts_failed'] );
+                }
+            } catch( \UnexpectedValueException $e ){
+                $this->log( 'ERROR', '%s not saved for file %d: %s', $table, $file_id, $e->getMessage() );
+                return false;
             } catch( \Throwable $e ){
                 $this->log( 'ERROR', '%s of file %d not calculated: %s', $table, $file_id, $e->getMessage() );
-                unset( $doc['records'] );
+                unset( $doc[$needs] );
                 $rows = $class::from_fit( $doc );
             }
-            if( ! isset( $doc['records'] ) && ( $this->is_current( $table, $file_id ) || $this->has_points( $table, $file_id ) ) ){
+            if( ! isset( $doc[$needs] ) && ( $this->is_current( $table, $file_id ) || $this->has_points( $table, $file_id ) ) ){
                 return 0;
             }
             $db = $this->sql->connection;
@@ -1966,7 +1982,8 @@ class GarminProcess {
      *      'app'   of anybody, never the track, and the file isn't left in the S3 cache (EffortsHistory)
      *  @return array status, rows, sport, message. status: 'parsed', 'no_session', 'no_data',
      *          'damaged' (shorter than its header says: never parsed), 'unreadable' (fitjson can't
-     *          read it), or 'errors' (the database refused a write)
+     *          read it), or 'errors' (the database refused a write, or
+     *          fitjson has another version of the best efforts): to try again
      */
     function reprocess_fit_file( $file_id, $with_fitsession, $sleep_ms = 0, $efforts = 'kept' ){
         $rv = array( 'status' => 'no_data', 'rows' => 0, 'sport' => NULL, 'message' => 'no data' );
@@ -2010,7 +2027,7 @@ class GarminProcess {
             $kept[] = $this->save_activity_tracks( $file_id, $doc, $file['cs_user_id'] );
         }
         if( in_array( false, $kept, true ) ){
-            return array( 'status' => 'errors', 'message' => 'database write failed' ) + $rv;
+            return array( 'status' => 'errors', 'message' => 'write failed, or the wrong fitjson: see the log' ) + $rv;
         }
         return array( 'status' => $saved == 0 ? 'no_session' : 'parsed', 'rows' => $saved, 'sport' => $sessions[0]['sport'] ?? NULL, 'message' => '' );
     }

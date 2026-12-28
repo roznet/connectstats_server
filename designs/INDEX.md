@@ -94,5 +94,5 @@ The MCP server's tools: daily health, the activity tools with laps, splits, stre
 → Full doc: mcp-tools.md
 
 ### best-efforts
-Best power, heart rate, pace and climb rate per activity and over a date range, calculated at import for every user (built: `lib/ActivityEfforts.php`, `activity_efforts`, `get_best_efforts`), the last 12 months of existing users for the app on request (`lib/EffortsHistory.php`, `lib/EffortsApp.php`, `efforts_history`), and light tracks to find every pass over a point or a section (built: `lib/ActivityTracks.php`, `activity_tracks`, `find_section_efforts`), for MCP users only. The definition the app will share.
+Best power, heart rate, pace and climb rate per activity and over a date range, calculated at import for every user by `fitjson` (built: `lib/ActivityEfforts.php`, `activity_efforts`, `get_best_efforts`), the last 12 months of existing users for the app on request (`lib/EffortsHistory.php`, `lib/EffortsApp.php`, `efforts_history`), and light tracks to find every pass over a point or a section (built: `lib/ActivityTracks.php`, `activity_tracks`, `find_section_efforts`), for MCP users only. The definition the app will share.
 → Full doc: best-efforts.md
