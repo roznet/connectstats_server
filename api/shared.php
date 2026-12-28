@@ -1703,14 +1703,16 @@ class GarminProcess {
      *  image at /usr/local/bin/fitjson; config 'fitjson_path' overrides it).
      *  Runs `fitjson activity --no-records -` (without that option for $with_records) with the data on stdin, no shell, under a timeout.
      *  $with_records: also ['records' => ['count' => n, 'columns' => [field => [a value per record]]]], several times the size.
+     *  $with_efforts: also ['efforts' => ['version' => n, 'sessions' => [metric => ['points', 'joined']]]], the best efforts as
+     *  fitjson calculates them. Needs 2.4.0: an older one refuses the option, with exit code 1.
      *  Returns the decoded document (schema 1): ['messages' => ['session' => [...], ...], 'units' => ...].
      *  A file it couldn't fully decode also has 'incomplete' => 'truncated' or 'decode_error' (since 2.2.0), with exit code 0:
      *  a warning, as a wrong CRC after good data gives it too.
      *  Throws on any failure (binary missing, not a FIT file, timeout, bad JSON), with the exit code.
      */
-    function fit_activity_summary( string $data, int $timeout_seconds = 60, bool $with_records = false ){
+    function fit_activity_summary( string $data, int $timeout_seconds = 60, bool $with_records = false, bool $with_efforts = false ){
         $binary = $this->api_config['fitjson_path'] ?? '/usr/local/bin/fitjson';
-        $command = [ 'timeout', strval( $timeout_seconds ), $binary, 'activity', ...( $with_records ? [] : [ '--no-records' ] ), '-' ];
+        $command = [ 'timeout', strval( $timeout_seconds ), $binary, 'activity', ...( $with_records ? [] : [ '--no-records' ] ), ...( $with_efforts ? [ '--efforts' ] : [] ), '-' ];
         $pipes = [];
         $proc = proc_open( $command, [ 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'] ], $pipes );
         if( ! is_resource( $proc ) ){

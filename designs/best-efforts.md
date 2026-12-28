@@ -105,7 +105,14 @@ Compared with a script that ports it, at its default step of 10 s, on two sample
 
 It takes one instant every 10 s, averages one sample too many, and lowers later points to keep the curve falling. A steadier ride was much closer, heart rate was within about 1 bpm, and pace within a second except one 400 m (2.3 s). It also calculates every possible duration, so its work grows with the square of the length.
 
-**PHP here, Swift in the app, the same test files.** The app's plan (`stats-graphs-modernization.md`, 7.1) was one Swift package running on both sides. The core is about 15 lines, and a binary shared across repositories costs more than it saves. What must be shared is the definition above and the files that prove it: input columns and expected results as JSON, invented or anonymised, run by both test suites.
+### One calculation instead of two
+
+There are two today, at the same version: `ActivityEfforts` here, and `BestEfforts` in Swift, a library of [FitFileParser](https://github.com/roznet/FitFileParser), which the app uses. Both run the same test files. The server is moving to the Swift one through `fitjson` (issue #105), so that a rule is changed once.
+
+- **Why not two, as decided first**: the reason was that the core is about 15 lines, and a binary shared across repositories costs more than it saves. The rules that came after it (vehicles, lifts, jumps, sensor errors) made it about 500 lines on each side, and the server runs that binary anyway.
+- **`fitjson activity --efforts`** (2.4.0) adds `efforts` to the document: `version`, and per session and metric the `points` and `joined` as stored here. `fit_activity_summary()` passes the option on when asked. Nothing asks yet but the comparison.
+- **Compared before switching**: `connectstats/compare_efforts.php` calculates both on a sample of stored files and prints what differs. It only reads. Same means the same text in the table, so that the switch needs no new version. Files are drawn by primary key, then taken by sport and device in turn: a plain sample would have few of the rare ones.
+- Until the switch, a rule is changed on both sides. What must stay shared after it is the definition above and the files that prove it.
 
 ## Storage
 
@@ -210,7 +217,7 @@ Like `McpHistory`: short tasks, newest files first, the position moved before ea
 
 The app must never compare curves of two definitions. So only rows of today's `ActivityEfforts::VERSION` are sent, and the cursor holds the version: after a deploy that changes it, the next sync starts again with `reset`. A user who was `ready` goes back in the line by themselves when the app asks, for as far back as before, and is `processing` meanwhile. Nothing is calculated for users who don't open it. For users with an AI client, `mcp_history_again.php` is still to be run by hand.
 
-**Not done**: more than 12 months on request, and one calculation instead of two (roznet/connectstats#186).
+**Not done**: more than 12 months on request.
 
 ## Speed
 
@@ -290,6 +297,7 @@ It replaces the index of map cells planned before: one user's tracks, most of th
 4. [ ] The app: roznet/connectstats#186
    - [x] The server's curves for the app (issue #101)
    - [ ] Its graph on them: roznet/connectstats#210
+   - [ ] One calculation, `fitjson`'s (issue #105): the comparison is built, to run on production, then the switch
 5. [ ] Later: threshold heart rate and critical power from the curves, by the rules of the app's `training-zones.md`
 
 ## Acceptance tests

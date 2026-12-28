@@ -306,6 +306,16 @@ def _test_activity_metrics(config: Config, suite: TestSuite, api_dir: str, file_
     suite.check(ran and complete(got), "import: best efforts for a user without an AI client", f"ran={ran}, got {got}")
     suite.start_test("import: but no track")
     suite.check(tracks() == [], "import: but no track", f"got {tracks()}")
+
+    # Before the server takes its curves from fitjson (issue #105)
+    compare = os.path.join(api_dir, "connectstats")
+    suite.start_test("best efforts: the same from fitjson as from PHP, for one file and for a sample")
+    suite.check(_run_php("compare_efforts.php", [f"--file={file_id}"], compare, verbose=suite.verbose)
+                and _run_php("compare_efforts.php", ["--sample=5"], compare, verbose=suite.verbose),
+                "best efforts: the same from fitjson as from PHP, for one file and for a sample")
+    suite.start_test("best efforts: comparing nothing is a failure")
+    suite.check(not _run_php("compare_efforts.php", ["--file=999999999"], compare, verbose=suite.verbose),
+                "best efforts: comparing nothing is a failure")
     _db_execute(config, "DELETE FROM activity_efforts WHERE file_id = %s", (file_id,))
     _db_execute(config, "INSERT INTO mcp_history (cs_user_id, history_state, started_at, updated_at) VALUES (%s, 'done', 1, UNIX_TIMESTAMP())", (cs_user_id,))
     try:
