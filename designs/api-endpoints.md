@@ -341,9 +341,11 @@ Three endpoints for the user's own Garmin health days and the switch. Code: `api
 | absent | Not offered to this user, or the database failed. Show nothing, or what was last known |
 | `"off"` | Offered, turned off |
 | `"on"` | On. Garmin sends the data by itself |
-| `"needs_permission"` | On, but the last Garmin login didn't grant health (or there is none): nothing arrives. Offer a new login |
+| `"needs_permission"` | On, but the user doesn't allow health at Garmin, there is no Garmin login, or we don't know (a login exchanged from OAuth 1.0) and nothing has arrived since they turned it on. Offer a new login |
 
-Treat any other value as absent. It is offered to the users listed in the config key `health_allowed_users`; one whose switch is on, or who has data kept, has the field anyway, so that they can turn it off and delete it.
+**`"health_history": "needs_permission"`** comes beside `"health": "on"`, in the same answers and in the one of the switch, when the user allows health but not historical data: new days arrive, the last month was never asked for. Offer a new login with historical data ticked, and don't announce the last month. Absent otherwise, and from a month after they turned health on: there is nothing left to get.
+
+Treat any other value as absent. It is offered to the users listed in the config key `health_allowed_users`, or to everybody when it is `'all'`; one whose switch is on, or who has data kept, has the field anyway, so that they can turn it off and delete it.
 
 **All of them**
 - `Authorization` and `token_id` as everywhere. Reading also works with an OAuth 1.0 login; the switch needs `Bearer <server_token>`.
@@ -394,7 +396,7 @@ How to sync:
 ```json
 { "health": "needs_permission" }
 ```
-- **On** is the user's consent, recorded with its time. The answer is `on` or `needs_permission`: then offer a Garmin login, with health and historical data ticked. The last month is asked from Garmin at that login, or at once if it's granted already.
+- **On** is the user's consent, recorded with its time. The answer is `on` or `needs_permission`: then offer a Garmin login, with health and historical data ticked. Garmin is asked there and then what the user allows, unless both permissions are known to be granted. It can take 10 seconds. The last month is asked from Garmin at that login, or at once if it's granted already.
 - **Off** (`enabled=0` alone) stops storing and keeps the data on the server. Neither the app nor Claude can read it until it's on again. Then every phone gets it all again (`reset`), and the last month is asked from Garmin, for the days it was off.
 - **Delete** (`enabled=0` and `confirm=delete`) turns it off and deletes all the user's health data on the server. It works when health is off already. Ask before: Garmin gives a month back at most, and may refuse a period it has already sent. Any other value of `confirm` is a `confirmation_needed`, and nothing changes.
 - After off and on again, Claude's connections keep activities and no longer have health: the user connects Claude again to share it. Say so when they turn it on.

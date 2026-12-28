@@ -267,6 +267,13 @@ class Backfill {
         return $row ? true : false;
     }
 
+    /** Whether any health history was asked for, and neither refused nor failed */
+    function has_health_history($cs_user_id) {
+        $row = $this->sql->query_first_row(sprintf("SELECT backfill_id FROM backfills WHERE cs_user_id = %d AND kind IN ('%s') AND status NOT IN ('%s', '%s') LIMIT 1",
+                                                   intval($cs_user_id), implode("','", array_keys(self::HEALTH_KINDS)), self::NO_PERMISSION, self::FAILED));
+        return $row ? true : false;
+    }
+
     /** @return array|null [from_ts, to_ts] still owed to the user for lack of permission */
     function refused_range($cs_user_id, $kind) {
         $row = $this->sql->query_first_row(sprintf("SELECT MIN(start_ts) AS from_ts, MAX(end_ts) AS to_ts FROM backfills WHERE cs_user_id = %d AND kind = '%s' AND status = '%s'",

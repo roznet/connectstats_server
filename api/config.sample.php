@@ -132,7 +132,7 @@ $api_config = array(
     // real login). Storing depends on the flag alone; without this permission the app is told
     // 'needs_permission' and no health history is asked for.
     //'health_permission' => 'HEALTH_EXPORT',
-    // Who is offered the health switch in the app: a list of cs_user_id, as numbers. Default: nobody.
+    // Who is offered the health switch in the app: a list of cs_user_id, as numbers, or 'all'. Default: nobody.
     // A user whose flag is on sees it anyway, so that they can turn it off.
     //'health_allowed_users' => array( ),
     // Garmin's health backfill endpoint, the type's name is appended (default below)
