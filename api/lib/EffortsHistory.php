@@ -30,6 +30,9 @@
  * Every new file has its best efforts from the import. The past ones of a user who was there before are calculated here, once
  * they ask. New users have a row that says `ready` from the start. No row: never asked.
  *
+ * `efforts_history_allowed_users` says who may ask, and is an off switch: whoever isn't in it (any more) stays in the line, but
+ * the job passes over them until they are, or until somebody starts them by hand.
+ *
  * Like McpHistory: short tasks (connectstats/efforts_history.php --run), files from the newest to the oldest, and
  * `next_file_id` moves before each one is parsed, so one that kills its task isn't met again. Different from it:
  *
@@ -69,6 +72,8 @@ class EffortsHistory {
         'finished_at' => 'BIGINT(20) UNSIGNED',
         // When the app last asked for the curves, to the day
         'used_at' => 'BIGINT(20) UNSIGNED NOT NULL',
+        // Started on the server (efforts_history.php --start): the job doesn't look at the setting (v22)
+        'by_hand' => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
     ];
     const KEYS = ['INDEX `state_requested` (`history_state`, `requested_at`)'];
 
@@ -87,6 +92,9 @@ class EffortsHistory {
     const UNUSED_DAYS = 365;
     /** An AI client disconnected for this long: tracks and older best efforts go */
     const DISCONNECTED_DAYS = 30;
+
+    /** The setting: a list of cs_user_id, or 'all' (GarminProcess::users_in_setting()) */
+    const SETTING = 'efforts_history_allowed_users';
 
     const TASK = 'php ../connectstats/efforts_history.php --run';
 
@@ -110,6 +118,20 @@ class EffortsHistory {
     // Asking
     // =========================================================================
 
+    /** Whether the user may ask for their last 12 months */
+    function is_offered($cs_user_id) {
+        return $this->process->is_user_in_setting(self::SETTING, $cs_user_id);
+    }
+
+    /** SQL condition: whose turn can come. The others are paused */
+    private function not_paused() {
+        $allowed = $this->process->users_in_setting(self::SETTING);
+        if ($allowed === true) {
+            return '1';
+        }
+        return count($allowed) ? sprintf('(by_hand = 1 OR cs_user_id IN (%s))', implode(',', $allowed)) : 'by_hand = 1';
+    }
+
     /**
      * A user who just signed up: all their files are new ones, their first Garmin backfill included.
      * A failure only means that they have to ask. @return bool
@@ -121,18 +143,27 @@ class EffortsHistory {
     /**
      * Put the user in the line, unless they are in it or have everything. A `ready` one is there again when the calculation
      * has a new version. Files that are up to date are skipped.
+     *
+     * Who may not ask doesn't get in the line, with one exception: a `ready` one with curves of an older version. These aren't
+     * sent, so `ready` would be wrong. They wait there, paused.
+     * @param bool $by_hand whatever the setting says
      * @return bool false if the database failed. If the queue does, the user is in the line and wake() finds them
      */
-    function start($cs_user_id) {
+    function start($cs_user_id, $by_hand = false) {
         $id = intval($cs_user_id);
         $since = self::months_ago();
-        $n = $this->insert($id, self::PROCESSING, $since);
+        $may = $by_hand || $this->is_offered($id);
+        $n = $may ? $this->insert($id, self::PROCESSING, $since) : 0;
         if ($n === 0) {
             // What was complete further back stays so
             $n = $this->change(sprintf("UPDATE efforts_history SET history_state = '%s', since_ts = LEAST(since_ts, %d), efforts_version = %d, next_file_id = NULL, files_done = 0, files_total = 0, "
-                                       . "attempts = 0, unread = 0, retry_at = NULL, requested_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP(), finished_at = NULL "
-                                       . "WHERE cs_user_id = %d AND (history_state = '%s' OR (history_state = '%s' AND efforts_version < %d))",
-                                       self::PROCESSING, $since, ActivityEfforts::VERSION, $id, self::FAILED, self::READY, ActivityEfforts::VERSION));
+                                       . "attempts = 0, unread = 0, retry_at = NULL, requested_at = UNIX_TIMESTAMP(), updated_at = UNIX_TIMESTAMP(), finished_at = NULL, by_hand = 0 "
+                                       . "WHERE cs_user_id = %d AND ((history_state = '%s' AND %d) OR (history_state = '%s' AND efforts_version < %d))",
+                                       self::PROCESSING, $since, ActivityEfforts::VERSION, $id, self::FAILED, $may, self::READY, ActivityEfforts::VERSION));
+        }
+        if ($n !== false && $by_hand) {
+            // Also when in the line already, maybe paused
+            $n = $this->change(sprintf("UPDATE efforts_history SET by_hand = 1 WHERE cs_user_id = %d AND history_state = '%s'", $id, self::PROCESSING));
         }
         if ($n === false) {
             return false;
@@ -141,7 +172,9 @@ class EffortsHistory {
             // For the app until their turn comes
             $this->change(sprintf("UPDATE efforts_history SET files_total = (SELECT COUNT(DISTINCT file_id) %s) WHERE cs_user_id = %d AND next_file_id IS NULL",
                                   $this->files_of($id, $since), $id));
-            $this->queue();
+            if ($may) {
+                $this->queue();
+            }
         }
         return true;
     }
@@ -159,7 +192,7 @@ class EffortsHistory {
         }
         $row = $res->fetch_assoc();
         if (!$row) {
-            // Connecting an AI client was asking, for more than this
+            // Connecting an AI client was asking, for more than this. The setting still counts for the job here
             $client = $whole ? true : $this->process->has_ai_client($id);
             if (!$client) {
                 return $client !== NULL;
@@ -185,14 +218,15 @@ class EffortsHistory {
         return $res ? $res->num_rows > 0 : NULL;
     }
 
-    /** Queue a task if the line stands still. At most one per STALE, however many ask */
+    /** Queue a task if the line stands still. At most one per STALE, however many ask. Also what goes on with it when the setting is on again */
     function wake() {
-        $res = $this->sql->connection->query(sprintf("SELECT MAX(updated_at) + %d <= UNIX_TIMESTAMP() AS stale FROM efforts_history WHERE history_state = '%s'", self::STALE, self::PROCESSING));
+        $line = sprintf("history_state = '%s' AND %s", self::PROCESSING, $this->not_paused());
+        $res = $this->sql->connection->query(sprintf("SELECT MAX(updated_at) + %d <= UNIX_TIMESTAMP() AS stale FROM efforts_history WHERE %s", self::STALE, $line));
         if (!$res || !intval($res->fetch_assoc()['stale'] ?? 0)) {
             return false;
         }
-        $n = $this->change(sprintf("UPDATE efforts_history SET updated_at = UNIX_TIMESTAMP() WHERE history_state = '%s' AND updated_at + %d <= UNIX_TIMESTAMP() ORDER BY requested_at, cs_user_id LIMIT 1",
-                                   self::PROCESSING, self::STALE));
+        $n = $this->change(sprintf("UPDATE efforts_history SET updated_at = UNIX_TIMESTAMP() WHERE %s AND updated_at + %d <= UNIX_TIMESTAMP() ORDER BY requested_at, cs_user_id LIMIT 1",
+                                   $line, self::STALE));
         return $n > 0 && $this->queue();
     }
 
@@ -242,9 +276,10 @@ class EffortsHistory {
         return $ok && $user !== false;
     }
 
-    /** @return array|null|false the first in line, with `waits` when it isn't time for its retry. NULL: nobody. false: the database failed */
+    /** @return array|null|false the first in line who isn't paused, with `waits` when it isn't time for its retry. NULL: nobody. false: the database failed */
     private function first() {
-        $res = $this->sql->connection->query(sprintf("SELECT *, COALESCE(retry_at > UNIX_TIMESTAMP(), 0) AS waits FROM efforts_history WHERE history_state = '%s' ORDER BY requested_at, cs_user_id LIMIT 1", self::PROCESSING));
+        $res = $this->sql->connection->query(sprintf("SELECT *, COALESCE(retry_at > UNIX_TIMESTAMP(), 0) AS waits FROM efforts_history WHERE history_state = '%s' AND %s ORDER BY requested_at, cs_user_id LIMIT 1",
+                                                     self::PROCESSING, $this->not_paused()));
         return $res ? $res->fetch_assoc() : false;
     }
 
@@ -444,7 +479,7 @@ class EffortsHistory {
     // Database
     // =========================================================================
 
-    /** @return int|false 1, or 0 when the user has a row */
+    /** Names no column newer than v21: a login doesn't upgrade the schema. @return int|false 1, or 0 when the user has a row */
     private function insert($cs_user_id, $state, $since) {
         return $this->change(sprintf("INSERT IGNORE INTO efforts_history (cs_user_id, history_state, since_ts, efforts_version, created_at, requested_at, updated_at, used_at) "
                                      . "VALUES (%d, '%s', %d, %d, UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), UNIX_TIMESTAMP())",

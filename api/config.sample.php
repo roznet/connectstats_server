@@ -135,6 +135,10 @@ $api_config = array(
     // Who is offered the health switch in the app: a list of cs_user_id, as numbers, or 'all'. Default: nobody.
     // A user whose flag is on sees it anyway, so that they can turn it off.
     //'health_allowed_users' => array( ),
+    // Who may ask for the best efforts of their last 12 months in the app (designs/best-efforts.md, "Who may
+    // ask"): a list of cs_user_id, as numbers, or 'all'. Default: nobody. New files have theirs for every user
+    // whatever this says. It is an off switch too: without a user, their request waits until they are back.
+    //'efforts_history_allowed_users' => array( ),
     // Garmin's health backfill endpoint, the type's name is appended (default below)
     //'url_oauth2_backfill_health' => 'https://apis.garmin.com/wellness-api/rest/backfill/',
 

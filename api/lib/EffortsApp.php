@@ -38,7 +38,10 @@ class EffortsApp {
 
     const LOG = 'best efforts for the app';
 
+    /** Never asked */
     const NONE = 'none';
+    /** Never asked, and may not (EffortsHistory::SETTING) */
+    const NOT_OFFERED = 'not_offered';
 
     /** Files per page, default and maximum */
     const MAX_LIMIT = 200;
@@ -64,11 +67,12 @@ class EffortsApp {
     }
 
     /**
-     * The user asked for the last 12 months. Nothing changes when they are on their way, or there.
+     * The user asked for the last 12 months. Nothing changes when they are on their way, or there, or aren't offered.
+     * @param bool $by_hand started on the server, whatever the setting says
      * @return array|false status(). false: the database failed
      */
-    function start($cs_user_id) {
-        if (!$this->history->prepare($cs_user_id) || !$this->history->start($cs_user_id)) {
+    function start($cs_user_id, $by_hand = false) {
+        if (!$this->history->prepare($cs_user_id) || !$this->history->start($cs_user_id, $by_hand)) {
             return false;
         }
         return $this->snapshot(function () use ($cs_user_id) {
@@ -126,7 +130,7 @@ class EffortsApp {
     /** @return array [the state for the app, the time of the request for the cursor] */
     private function status($id) {
         $row = $this->rows('SELECT history_state, since_ts, files_done, files_total, created_at FROM efforts_history WHERE cs_user_id = ?', 'i', $id)[0] ?? NULL;
-        $state = $row['history_state'] ?? self::NONE;
+        $state = $row['history_state'] ?? ($this->history->is_offered($id) ? self::NONE : self::NOT_OFFERED);
         $since = $row && $state == EffortsHistory::READY ? intval($row['since_ts']) : NULL;
         $whole = $this->history->has_whole_history($id);
         if ($whole === NULL) {

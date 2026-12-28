@@ -48,6 +48,9 @@ $api_config = array(
     'mcp_allowed_users' => array( 990207, 990301, 990302, 990304 ),
     // Who is offered the health switch: the users of setup/connectstats_test/test_health_app.py, and test_mcp.py's
     'health_allowed_users' => array( 990306, 990307, 990301 ),
+    // Who may ask for the best efforts of their last 12 months: one of the two users of
+    // setup/connectstats_test/test_efforts_app.py, and the first user test.py full registers, to try it by hand
+    'efforts_history_allowed_users' => array( 990227, 990207 ),
     'mcp_url' => 'http://localhost:8090/mcp',
 
     'tmp' => '/var/www/tmp',

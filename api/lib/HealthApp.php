@@ -47,9 +47,6 @@ class HealthApp {
     const ON = 'on';
     const NEEDS_PERMISSION = 'needs_permission';
 
-    /** Value of `health_allowed_users` that offers health to every user */
-    const EVERYBODY = 'all';
-
     /** Rows of health_days per page, default and maximum */
     const MAX_LIMIT = 200;
 
@@ -114,12 +111,7 @@ class HealthApp {
 
     /** `health_allowed_users`: a list of cs_user_id, or 'all'. Missing, empty or anything else: nobody. */
     function is_offered($cs_user_id) {
-        $allowed = $this->process->api_config['health_allowed_users'] ?? [];
-        if ($allowed === self::EVERYBODY) {
-            return intval($cs_user_id) > 0;
-        }
-        return is_array($allowed) && intval($cs_user_id) > 0
-            && in_array(intval($cs_user_id), array_map('intval', $allowed), true);
+        return $this->process->is_user_in_setting('health_allowed_users', $cs_user_id);
     }
 
     /**

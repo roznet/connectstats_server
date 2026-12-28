@@ -30,8 +30,8 @@
  *
  * Usage (from api/connectstats, in the app or worker container):
  *   php efforts_history.php --run                   one task's work, for the first user in line (the queue runs this)
- *   php efforts_history.php --status                users by state, and the line
- *   php efforts_history.php --start=N               as if user N had asked in the app
+ *   php efforts_history.php --status                who may ask, users by state, and the line
+ *   php efforts_history.php --start=N               as if user N had asked in the app, whether they may or not
  *   php efforts_history.php --cleanup [--execute]   daily cleanup (worker's crontab). Without --execute it only counts
  *
  * Exit code: 0 done, 1 something failed, 2 usage.
@@ -73,12 +73,15 @@ case 'status':
     if (!$states || !$line) {
         failed('Reading efforts_history failed');
     }
+    $allowed = $process->users_in_setting(EffortsHistory::SETTING);
+    printf("%s: %s\n", EffortsHistory::SETTING, $allowed === true ? 'everybody' : (count($allowed) ? implode(', ', $allowed) : 'nobody'));
     foreach ($states as $r) {
         printf("%-10s %d users\n", $r['history_state'], $r['n']);
     }
     foreach ($line as $r) {
-        printf("user %d: %s, %d of %d files, asked %sZ, last moved %sZ%s\n", $r['cs_user_id'], $r['history_state'], $r['files_done'], $r['files_total'],
-               gmdate('Y-m-d H:i', $r['requested_at']), gmdate('Y-m-d H:i', $r['updated_at']), $r['attempts'] ? ", {$r['attempts']} failed writes" : '');
+        printf("user %d: %s, %d of %d files, asked %sZ, last moved %sZ%s%s\n", $r['cs_user_id'], $r['history_state'], $r['files_done'], $r['files_total'],
+               gmdate('Y-m-d H:i', $r['requested_at']), gmdate('Y-m-d H:i', $r['updated_at']), $r['attempts'] ? ", {$r['attempts']} failed writes" : '',
+               intval($r['by_hand']) ? ', started by hand' : ($history->is_offered($r['cs_user_id']) ? '' : ', paused: not in the setting'));
     }
     exit(0);
 
@@ -98,7 +101,7 @@ $user = $process->sql->connection->query("SELECT 1 FROM users WHERE cs_user_id =
 if (!$user || !$user->num_rows) {
     failed("no user $id");
 }
-$status = $process->efforts_app()->start($id);
+$status = $process->efforts_app()->start($id, true);
 if ($status === false) {
     failed('Starting failed');
 }

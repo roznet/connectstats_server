@@ -106,7 +106,11 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
         check("asked again: ready", again == (200, {"state": "ready", "files_done": None, "files_total": None, "data_since": got["data_since"]}), again)
         check("the cursor goes back as it came", said(phone.get("efforts", since=got["cursor"]))[1]["reset"] is False)
         theirs = said(other.get("efforts"))
-        check("another user gets nothing of it", theirs[0] == 200 and theirs[1]["state"] == "none" and theirs[1]["curves"] == [], theirs)
+        check("another user gets nothing of it", theirs[0] == 200 and theirs[1]["state"] == "not_offered" and theirs[1]["curves"] == [], theirs)
+        # Only MAIN is in the stack's efforts_history_allowed_users (docker/dev/config.php)
+        r = said(other.post("efforts_start"))
+        check("who isn't allowed starts nothing", r == (200, {"state": "not_offered", "files_done": None, "files_total": None, "data_since": None})
+              and rows(f"SELECT 1 FROM efforts_history WHERE cs_user_id = {OTHER}") == [], r)
         check("no track, and no session", rows(f"SELECT 1 FROM activity_tracks WHERE cs_user_id = {MAIN}") == [] and rows(f"SELECT 1 FROM fitsession WHERE file_id = {FILE}") == [])
 
         # --- a new user

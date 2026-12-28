@@ -691,7 +691,7 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     suite.check([tuple(k) for k in keys] == [("PRIMARY", "file_id"), ("PRIMARY", "session_index"), ("user_start", "cs_user_id"), ("user_start", "start_time")],
                 "upgrade from v19 creates activity_tracks with its keys", f"got {keys}")
 
-    # From the version before the best efforts for the app (v20, production's now): a table and a column
+    # From the version before the best efforts for the app (v20): a table and a column
     _db_execute(config, "DROP TABLE efforts_history")
     _db_execute(config, "ALTER TABLE mcp_history DROP COLUMN efforts_version")
     _db_execute(config, "DELETE FROM `schema`")
@@ -703,6 +703,17 @@ def _test_schema_upgrade(client: ConnectStatsClient, config: Config, suite: Test
     suite.start_test("upgrade from v20 creates efforts_history and extends mcp_history")
     suite.check([tuple(k) for k in keys] == [("PRIMARY", "cs_user_id"), ("state_requested", "history_state"), ("state_requested", "requested_at")] and [tuple(a) for a in added] == [("YES",)],
                 "upgrade from v20 creates efforts_history and extends mcp_history", f"keys={keys}, column={added}")
+
+    # From the version before the setting for who may ask (v21, production's now): a column, and rows that are there
+    _db_execute(config, "ALTER TABLE efforts_history DROP COLUMN by_hand")
+    _db_execute(config, "INSERT INTO efforts_history (cs_user_id, history_state, since_ts, efforts_version, created_at, requested_at, updated_at, used_at) VALUES (990229, 'ready', 1, 1, 1, 1, 1, 1)")
+    _db_execute(config, "DELETE FROM `schema`")
+    _db_execute(config, "INSERT INTO `schema` (version) VALUES (21)")
+    client.post_json("api/garmin/deregistration", {"deregistrations": []})
+    kept = _db_query(config, "SELECT history_state, by_hand FROM efforts_history WHERE cs_user_id = 990229")
+    _db_execute(config, "DELETE FROM efforts_history WHERE cs_user_id = 990229")
+    suite.start_test("upgrade from v21 adds efforts_history.by_hand")
+    suite.check([tuple(k) for k in kept] == [("ready", 0)], "upgrade from v21 adds efforts_history.by_hand", f"got {kept}")
 
     # From the version before the MCP sign-in (v14): the request that upgrades is a deregistration,
     # which also ends MCP access, on tables that didn't exist when it started
