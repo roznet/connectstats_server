@@ -97,3 +97,18 @@ WEATHER:0.655: source=openMeteo result=hit http=200 file_id=123 seconds=0.2
 `setup/test_weather_db.php` (part of `test.py full`) runs `fit_extract()` against `setup/mock/weather.php`, which
 answers for both services: the stored format, every way to fall back, both failing, the log without the key. The
 fixtures are invented. The dev stack has `sandbox` on, so nothing else in it asks for weather.
+
+## To measure: did it help?
+
+Not done yet (noted 2026-12-29). For the Mac, on production data, once a full week has run on the new sources: the table of issue
+#80 again, the share of recent GPS activities with weather by time between the end of the activity and the FIT extract.
+
+| Delay | Before (8-23 December 2026) |
+|---|---|
+| under 1 h | 29% |
+| 1-3 h | 86% |
+| 3-12 h | 91% |
+| 12-120 h | 96-98% |
+
+The goal of #80 is that most activities extracted within an hour get weather. Also count the `WEATHER:` lines of the task logs by
+`source`, `result` and `http`: many `http=429` mean that a limit is too low. Write the result here, in place of this section.
