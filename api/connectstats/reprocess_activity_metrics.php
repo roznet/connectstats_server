@@ -39,7 +39,7 @@
  *   --execute           Parse the files and write activity_metrics
  *   --user=N            Only this cs_user_id (repeatable: --user=1 --user=2)
  *   --all-users         Every user with activities. Default: users active in the last
- *                       'active_user_days' (180), the same users whose FIT files are downloaded
+ *                       'active_user_days' (180), the same users whose FIT files are extracted
  *   --limit=N           Max files to parse in this run (default: all). Files that give no row
  *                       don't count: they come back on every run, and would use up the limit
  *   --sleep-ms=N        Pause between files, to keep the load down on prod (default: 0)

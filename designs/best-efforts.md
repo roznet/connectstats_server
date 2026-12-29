@@ -219,7 +219,7 @@ Like `McpHistory`: short tasks, newest files first, the position moved before ea
 - **Five files in a row that the storage doesn't give** is a storage that is down: `failed`, not `ready` with nothing. A single missing or damaged file is passed.
 - **A task that was lost**: when nobody in the line has moved for 30 minutes, the next request of any waiting user, or the daily cleanup, queues another. That is also what finishes a request made while the queue didn't answer.
 - **A file that arrives meanwhile** is saved by its import, under the same key: never twice.
-- Files of a user who is inactive for the server aren't downloaded (issue #51), so they have no curve either.
+- Files that arrive while a user is inactive for the server are stored but not extracted (issue #51), so they have no curve unless this job reads them later.
 
 ### What the app may believe
 

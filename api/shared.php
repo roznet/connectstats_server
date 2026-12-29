@@ -964,8 +964,8 @@ class GarminProcess {
 
         // Here rather than at the first search, so the app knows right after the login if the
         // user's history is missing a permission; also restarts a backfill refused earlier
-        // First counted as use of the app: files of inactive users are skipped, and the backfill's
-        // can arrive before the first search
+        // First counted as use of the app: files of inactive users aren't extracted, and the
+        // backfill's can arrive before the first search
         $this->record_daily_use( $cs_user_id );
         $this->maybe_start_initial_backfill( $cs_user_id, true );
         $this->maybe_start_health_backfill( $cs_user_id );
@@ -1126,7 +1126,8 @@ class GarminProcess {
     
     /**
      *  'active_user_days' (default 180, was 45 until 2026-11-29): a user who hasn't used the app
-     *  for longer gets no FIT downloads, FIT extraction or push notifications. Their data is
+     *  for longer gets no FIT extraction (weather is a paid call) or push notifications. Their FIT
+     *  files are still downloaded, as Garmin's links expire. Their data is
      *  deleted after 180 days by cleanup_inactive_users.php and cleanup_orphan_s3.php.
      */
     function active_user_days(){
@@ -2316,6 +2317,8 @@ class GarminProcess {
     /**
      *   Run one callback on table (typically fitfiles) and cbid (file_id)
      *   Will download the file and if successfull save it in assets table
+     *   Also for a user who no longer opens the app: Garmin's link expires, so a file skipped now is lost.
+     *   A file left without an asset has its reason in error_fitfiles (skipped) or error_assets (failed)
      */
     function file_callback_one( $table, $cbid ){
         
@@ -2330,12 +2333,14 @@ class GarminProcess {
         
         if( $this->status->success() ){
             if( $this->account_deletion()->is_being_deleted( $row['userId'] ?? '' ) ){
+                // Not recorded: nothing new is kept about a user we are deleting
                 return;
             }
             if( isset( $row['startTimeInSeconds'] ) && $this->ignore_time_threshold( intval( $row['startTimeInSeconds'] ), NULL, 'ignore_activities_months_threshold' ) ){
                 // Except the history asked for a new user, whatever its age by now
                 $owner = $this->user_info_for_notification( $row );
                 if( ! isset( $owner['cs_user_id'] ) || ! $this->backfill()->in_initial_backfill( $owner['cs_user_id'], $row['startTimeInSeconds'] ) ){
+                    $this->record_file_skipped( $table, $cbid, sprintf( 'activity older than %d months', intval( $this->api_config['ignore_activities_months_threshold'] ) ) );
                     return;
                 }
             }
@@ -2355,11 +2360,6 @@ class GarminProcess {
             }
             // From the token row, as the file's row has no token after the OAuth 2.0 migration
             $userAccessToken = $user['userAccessToken'] ?? NULL;
-            if( isset( $user['cs_user_id'] ) && intval( $user['cs_user_id'] ) > 0 ){
-                if( ! $this->user_is_active( intval( $user['cs_user_id'] ) ) ){
-                    return;
-                }
-            }
 
             if( isset( $row['fileType'] ) ){
                 $fileType = strtolower( $row['fileType'] );
@@ -2428,6 +2428,8 @@ class GarminProcess {
                 }else{
                     $this->save_file_data( $table, $cbid, $path, $data );
                 }
+            }else if( $user ){
+                $this->record_file_skipped( $table, $cbid, 'no Garmin credentials for the user' );
             }
         }
         if( $this->status->hasError() ){
@@ -2435,6 +2437,32 @@ class GarminProcess {
         }
     }
 
+
+    /**
+     *  Why a file was not asked from Garmin, in error_<table>: one row per file, with its latest reason.
+     *  The table has no key on the file, but it is small (runmaintenance.php prunes it) and skips are rare.
+     */
+    private function record_file_skipped( $table, $cbid, $reason ){
+        $error_table = sprintf( 'error_%s', $table );
+        $message = sprintf( 'skipped: %s', $reason );
+        $json = json_encode( array( 'file_id' => intval( $cbid ) ) );
+
+        if( $this->sql->table_exists( $error_table ) ){
+            $where = sprintf( "json = '%s' AND message LIKE 'skipped: %%'", $this->sql->escape( $json ) );
+            $prev = $this->sql->query_first_row( sprintf( 'SELECT message FROM `%s` WHERE %s LIMIT 1', $error_table, $where ) );
+            if( $prev ){
+                if( $prev['message'] !== $message ){
+                    $this->sql->execute_query( sprintf( "UPDATE `%s` SET message = '%s' WHERE %s", $error_table, $this->sql->escape( $message ), $where ) );
+                }
+                return;
+            }
+        }
+        // Its own collector: a skip is not an error of the callback
+        $skipped = new StatusCollector();
+        $skipped->clear( $table );
+        $skipped->error( $message );
+        $skipped->record( $this->sql, $json );
+    }
 
     /**
      *  Store the content of a file: in S3 at $path, or in the database when there is no bucket or it refuses the write.

@@ -199,21 +199,39 @@ POST /api/garmin/file
 
 ### Callback URL Download
 
-The `callbackURL` requires OAuth 1.0 authentication:
+`runcallback.php` calls `GarminProcess::file_callback_one` for each file: it asks the `callbackURL` with the user's
+credentials (Bearer, or OAuth 1.0 for a login not yet migrated), checks the format and stores the file
+([storage](storage.md)). Three tries, one after the other.
 
-```php
-function file_callback_one($row) {
-    $url = $row['callbackURL'];
-    $token = $row['userAccessToken'];
-    $secret = $this->get_token_secret($token);
+**Every file is downloaded when it is notified, whether or not the user still opens the app** (issue #51). Until December 2026
+the files of inactive users were skipped, to be fetched later if needed. But the link expires: a file skipped 5 weeks
+earlier got HTTP 410 from Garmin on each try. Users who open the app every few months lost the track and laps of
+whole months. The inactive check (`user_is_active`, `active_user_days`, 180 days) only decides the extract
+(`should_fit_extract`: session, weather, efforts, light track) and the pushes.
 
-    // Make OAuth-signed request
-    $data = $this->get_url_data($url, $token, $secret);
+- **How long a link lasts** isn't known: Garmin's public pages don't say. What our own downloads show:
+  `php fitfiles_report.php --link-lifetime` (not run on production yet).
+- **Kept for at most 180 days without using the app, plus the time to the next cleanup**: `cleanup_inactive_users.php` and
+  `cleanup_orphan_s3.php` then delete the user's files along with their activities. So what is stored for users past the limit
+  is only what came since the last cleanup. A longer life for these files needs a longer `--days` there, not a change here.
+- **Storage**: about 136 KB per file (351 GB for 2.58M files on 2 November 2026), so 1.4 GB per 10,000 files.
+- **A returning user** has their files, but those that came while inactive have no `fitsession`, metrics or efforts.
+  `reprocess_activity_metrics.php --user=N --fitsession --execute` makes the first two from the stored files, and
+  the job of [best-efforts](best-efforts.md) the last if it runs after that. The weather isn't asked later.
 
-    // Store FIT file
-    $this->store_asset($row['file_id'], 'fitfiles', $data);
-}
-```
+**A file without an asset has its reason recorded**, until `runmaintenance.php` prunes the error tables:
+
+| Reason | Where |
+|---|---|
+| Activity older than `ignore_activities_months_threshold`, outside the initial backfill | `error_fitfiles`, `skipped: ...` |
+| No Garmin credentials for the user | `error_fitfiles`, `skipped: ...` |
+| Unknown user, URL not Garmin's, failed download (with the HTTP status for OAuth 2.0) | `error_assets`, one row or more per try |
+| Account being deleted | Not recorded: nothing new is written about that user |
+
+A skip has one row per file, with the latest reason, and holds only the `file_id`. It isn't an error of the callback.
+
+`php fitfiles_report.php` (from `api/connectstats`, read only) lists the active users with files missing;
+`--user=N` gives one user's files per month and the reasons.
 
 ## Deregistration Webhook
 
