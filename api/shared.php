@@ -871,7 +871,10 @@ class GarminProcess {
                     function() use ( $userId, $userAccessToken, $userAccessTokenSecret ){
                         $this->account_deletion()->add_oauth1_login( $userId, $userAccessToken, $userAccessTokenSecret );
                     } );
-                if( $signed_in !== AccountDeletion::ALLOWED ){
+                if( $signed_in !== AccountDeletion::ALLOWED || ! $cs_user_id ){
+                    if( $this->status->hasError() ){
+                        $this->status->record( $this->sql, $for_record );
+                    }
                     list( $http, $answer ) = self::login_not_allowed( $signed_in );
                     http_response_code( $http );
                     print( json_encode( $answer ) );
@@ -1021,14 +1024,17 @@ class GarminProcess {
                                                  : array( 503, array( 'error' => 'try again' ) );
     }
 
-    /** Store an OAuth 1.0 login that Garmin has confirmed, and its user if new. @return int cs_user_id */
+    /** Store an OAuth 1.0 login that Garmin has confirmed, and its user if new. @return int cs_user_id, 0 when the user could not be stored */
     private function store_login_oauth1( $userId, array $values ){
         $prev = $this->sql->query_first_row( sprintf( "SELECT cs_user_id FROM users WHERE userId = '%s'", $this->sql->escape( $userId ) ) );
         if( $prev ){
             $cs_user_id = $prev['cs_user_id'];
         }else{
-            $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) );
-            $cs_user_id = $this->sql->insert_id();
+            $cs_user_id = $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) ) ? intval( $this->sql->insert_id() ) : 0;
+            if( $cs_user_id <= 0 ){
+                $this->status->error( 'failed to store a new user' );
+                return 0;
+            }
             $this->efforts_history()->new_user( $cs_user_id );
         }
         $values['cs_user_id'] = $cs_user_id;
