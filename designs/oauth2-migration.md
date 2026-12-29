@@ -2,6 +2,8 @@
 
 > Garmin retires OAuth 1.0 on **31 Dec 2026**. This is the tracking doc: update the checklists as work lands. Rewritten 2026-11-02; replaces the February plan, which moved every app install to Bearer tokens.
 
+**Status (2026-12-29):** ready for 31 Dec. 4,859 Garmin users have OAuth 2.0 credentials, no refresh failures. Left: Garmin still sends the old token for the users exchanged on 22 Nov, so close the issue once some of them arrive without it (check in January); then the cleanup. Details in the 29 Dec check under Work 5.
+
 **Status (2026-12-14):** **Garmin told the migration is complete (14 Dec)**: from now on OAuth 1.0 can't connect new users. OAuth 2.0 login on for everyone since 1 Dec (`garmin_login` = `oauth2`): app 10.0 uses it; builds before 10.0 can no longer log in (Garmin refuses their OAuth 1.0 sign-in before our server sees it), while signed-in users on any version keep working. **4,826 Garmin users have OAuth 2.0 credentials** and downloads use Bearer. Last check 14 Dec (8 Dec 21:05 to 14 Dec 19:30 UTC): 71 OAuth 2.0 logins, all with credentials except one user who deregistered at Garmin on 14 Dec; 1 OAuth 1.0 login (13 Dec, old build), exchanged 14 Dec before the email; no refresh failures, refresh job OK every day, no refresh token expiring before 20 Feb; webhooks all 200 (8,836 activities, 6,198 files), no 5xx. Left: a check of the new-format activity and file webhooks around 23 Dec, then close the issue; January cleanup.
 
 ## Decisions
@@ -203,7 +205,12 @@ Versions without this only have OAuth 1.0 login. They keep working for anyone si
 - [x] Last run: not needed, the 2 Dec dry run found nothing new (106 left, same count as the dead and failed). If an OAuth 1.0 login still appears before Garmin closes it: `php exchange_oauth2_tokens.php --execute --max-dead=1000`
 - [x] 8 Dec check: dry run found 108 tokens for 105 users (106 on 2 Dec). One was a new OAuth 1.0 login (token 33392, 7 Dec 21:47 UTC, `ConnectStats/3 CFNetwork/1335.0.3.4 Darwin/21.6.0`, an app build before 10.0 on iOS 15.6+), exchanged with `--execute --cs-user-id=32158`: 200, credentials stored. Old builds can log in with OAuth 1.0 until Garmin is told the migration is complete
 - [x] 14 Dec check, before the email: dry run found 108 tokens for 105 users. One was a new OAuth 1.0 login (token 33453, 13 Dec 20:16 UTC, old build), exchanged with `--execute --cs-user-id=15735`: 200, credentials stored; dry run then 107 tokens for 104 users, only the known dead and "Invalid signature" ones. Also seen: since 4 Dec about 8 OAuth 2.0 logins got a 403 from `/user/permissions` (logged as "oauth2 permissions failed" in `error_users`); not fatal, login and credentials fine, probably users who didn't grant sharing. The "unregistered user" FIT download errors in `error_assets` (45 to 70 a day) predate the migration and are unrelated
-- [ ] Around 23 Dec: confirm new-format activity and file webhooks on real Garmin. So far only seen on the mock, plus real deregistration webhooks with `userId` only
+- [x] New-format activity and file webhooks on real Garmin (29 Dec): since 23 Dec all linked to a user, all FIT files downloaded. **All come from OAuth 2.0 logins**
+- [x] 29 Dec check, the last before the retirement:
+  - Dry run: 108 tokens, one more than on 14 Dec. It was an OAuth 1.0 login of 20 Dec (token 33501, very likely an app before 10.0), so Garmin still allowed them after we declared the migration complete. Exchanged with `--execute --cs-user-id=N`: 200, credentials stored
+  - Lookup by `userId` compared with the current link for the 3,626 users with recent token pushes: 2 active Garmin users would have moved to another account. Each had duplicate, never used accounts created in the same second in 2021, and `user_info_for_garmin_user_id()` takes the newest live row. Fixed by clearing the secrets of the 5 unused duplicate tokens; no user is linked differently now
+  - 4 tokens still get pushes but can't be exchanged ("Invalid signature" or dead); their users last used the app in 2021. Left alone
+- [ ] January: confirm that users exchanged on 22 Nov arrive without `userAccessToken`. None had after 37 days, although Garmin's guide says 30
 
 ## Cleanup (January 2027)
 
