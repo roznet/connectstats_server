@@ -287,28 +287,31 @@ class AccountDeletion {
             return 0;
         }
         $failed = 0;
-        foreach ($this->requests() as $row) {
-            $id = intval($row['cs_user_id']);
-            if (($only !== NULL && $id !== $only) || (!$now && intval($row['next_try_at']) > time())) {
-                continue;
+        try {
+            foreach ($this->requests() as $row) {
+                $id = intval($row['cs_user_id']);
+                if (($only !== NULL && $id !== $only) || (!$now && intval($row['next_try_at']) > time())) {
+                    continue;
+                }
+                $log("User $id: {$row['deletion_state']}, try " . (intval($row['attempts']) + 1));
+                // Before the work: a run that is killed counts as a try
+                $wait = min(self::MAX_RETRY_SECONDS, self::FIRST_RETRY_SECONDS * 2 ** min(10, intval($row['attempts'])));
+                $this->change(sprintf('UPDATE user_deletions SET attempts = attempts + 1, next_try_at = %d WHERE cs_user_id = %d', time() + $wait, $id));
+                try {
+                    $error = $this->run_one($id, $log);
+                } catch (RuntimeException $e) {
+                    $error = $e->getMessage();
+                }
+                if ($error !== NULL) {
+                    $failed++;
+                    $log("User $id: NOT complete, $error");
+                    $this->change(sprintf("UPDATE user_deletions SET last_error = '%s' WHERE cs_user_id = %d",
+                                          $this->sql->escape(mb_strcut(mb_scrub($error), 0, 250)), $id));
+                }
             }
-            $log("User $id: {$row['deletion_state']}, try " . (intval($row['attempts']) + 1));
-            // Before the work: a run that is killed counts as a try
-            $wait = min(self::MAX_RETRY_SECONDS, self::FIRST_RETRY_SECONDS * 2 ** min(10, intval($row['attempts'])));
-            $this->change(sprintf('UPDATE user_deletions SET attempts = attempts + 1, next_try_at = %d WHERE cs_user_id = %d', time() + $wait, $id));
-            try {
-                $error = $this->run_one($id, $log);
-            } catch (RuntimeException $e) {
-                $error = $e->getMessage();
-            }
-            if ($error !== NULL) {
-                $failed++;
-                $log("User $id: NOT complete, $error");
-                $this->change(sprintf("UPDATE user_deletions SET last_error = '%s' WHERE cs_user_id = %d",
-                                      $this->sql->escape(mb_strcut(mb_scrub($error), 0, 250)), $id));
-            }
+        } finally {
+            $this->sql->connection->query("SELECT RELEASE_LOCK('cs_account_deletion')");
         }
-        $this->rows("SELECT RELEASE_LOCK('cs_account_deletion')");
         return $failed;
     }
 

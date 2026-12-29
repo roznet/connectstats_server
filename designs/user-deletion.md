@@ -70,6 +70,7 @@ A row of `user_deletions` is a request that isn't finished:
 - **One lock per Garmin user** (`cs_login_*`) for a login being stored, a request, and the job talking to Garmin. Without it, a late retry could read the credentials of a new login and disconnect it. A login that can't get it in 5 seconds is a 503.
 - **A refused sign-in leaves Garmin's new credentials** with the request, as the user has just given their consent again: the job removes that one.
 - **Who is offered it**: config `account_deletion_allowed_users` (a list, or `'all'`; nobody by default). Set it once the line is in the crontab the worker runs: `docker/worker/crontab` has it, but a deployment that sets `CRONTAB` to its own file needs it there, and the worker restarted. Without the job a request is stored and nothing is deleted.
+- **Before the first real deletion**, look at the size of `error_garmin_oauth2` (`SELECT COUNT(*)`), if it exists: the user's rows there are found by reading the whole table, once per user, while the lock is held. Clean up a very large one first.
 
 When something is wrong, the status check (`check_status.sh`) fails: our data still there after 6 hours, or no confirmation from Garmin after 3 days. In the worker, from `api/connectstats`:
 
