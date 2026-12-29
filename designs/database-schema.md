@@ -252,6 +252,23 @@ CREATE TABLE efforts_history (
 );
 ```
 
+### user_deletions
+
+Schema v23. One row per user who deleted their account in the app, until it's done; then the row goes too. Usually empty. Rules in [user-deletion](user-deletion.md), "From the app", columns in `api/lib/AccountDeletion.php`.
+
+```sql
+CREATE TABLE user_deletions (
+    cs_user_id BIGINT(20) UNSIGNED NOT NULL PRIMARY KEY,
+    userId VARCHAR(128),                  -- Garmin's: what they still send about this user is dropped
+    deletion_state VARCHAR(16) NOT NULL DEFAULT 'deleting',  -- deleting | garmin
+    oauth1_logins TEXT,                   -- secret: [[token, secret], ...], until Garmin has confirmed
+    requested_at, next_try_at BIGINT(20) UNSIGNED NOT NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,  -- in this state
+    last_error VARCHAR(255),
+    UNIQUE KEY userId (userId)
+);
+```
+
 ### activity_tracks
 
 A light track, one row per session of a FIT file (schema v20), only for users with a row in `mcp_history`. Columns, keys and the format of `points`

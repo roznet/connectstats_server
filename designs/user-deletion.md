@@ -1,5 +1,7 @@
 # Deleting a User
 
+Two ways in, one deletion (`UserDeletion`): the operator's command below, and [from the app](#from-the-app).
+
 > `php delete_user.php <cs_user_id>` deletes everything we hold about one user and disconnects them from Garmin, when they ask for it (GDPR, issue #6). Command line only, for the operator. It can't be undone.
 
 The other cleanups aren't enough for this: `cleanup_inactive_users.php` keeps the account and its logins, and `user_disconnect` keeps the data.
@@ -46,6 +48,38 @@ Garmin isn't called. Needed when:
 - Garmin sends its deregistration webhook a few seconds later: it finds nothing and is answered 200.
 - If they come back they are a new user, with a new `cs_user_id` and the initial backfill.
 - The app gets a 401 and asks for a login. What it stored on the phone stays there.
+
+## From the app
+
+`POST /api/connectstats/delete_account` ([api-endpoints](api-endpoints.md), "Delete account") stores the request and signs the user out everywhere. The work is `connectstats/delete_requested.php --run`, every 5 minutes from the worker's crontab. All the rules are in `api/lib/AccountDeletion.php`.
+
+A row of `user_deletions` is a request that isn't finished:
+
+| State | Our data | Signing in | Goes on until |
+|---|---|---|---|
+| `deleting` | not all gone | refused, 409 `deletion_in_progress` | every table is empty of the user |
+| `garmin` | gone | allowed, and calls the rest off | Garmin has confirmed, or there are no credentials left |
+| no row | - | - | - |
+
+- **The crontab, not the queue**: the deletion reads the largest tables for minutes, and the queue stops a task after 60 seconds. The same line picks up a run that was stopped, and tries again after a failure, with pauses from 5 minutes to 6 hours.
+- **Our data goes whatever Garmin answers**, unlike in the command above. An operator can wait for Garmin; a user who asked shouldn't.
+- **The credentials for Garmin outlive the login.** `garmin_oauth2` stays until Garmin has confirmed. The secret of an OAuth 1.0 login *is* the app's login, so it moves to `user_deletions.oauth1_logins`.
+- **Every table is checked before the `users` row goes**, not after: rows that are left make the next run try again. A table that `UserDeletion::TABLES` doesn't know keeps the request open, and the status check reports it.
+- **The first run waits 5 minutes** (`QUIET_SECONDS`), so that a download that had begun is over. Tasks that start later skip the user.
+- **What Garmin still sends is dropped** at the webhook and in the queue (`without_deleted_users`), in both states. If the database can't tell who that is, everything is kept: losing everybody's activities would be worse.
+- **One lock per Garmin user** (`cs_login_*`) for a login being stored, a request, and the job talking to Garmin. Without it, a late retry could read the credentials of a new login and disconnect it. A login that can't get it in 5 seconds is a 503.
+- **A refused sign-in leaves Garmin's new credentials** with the request, as the user has just given their consent again: the job removes that one.
+- **Who is offered it**: config `account_deletion_allowed_users` (a list, or `'all'`; nobody by default). Set it once the crontab line is there. Without the job a request is stored and nothing is deleted.
+
+When something is wrong, the status check (`check_status.sh`) fails: our data still there after 6 hours, or no confirmation from Garmin after 3 days. In the worker, from `api/connectstats`:
+
+```bash
+php delete_requested.php                       # who is waiting, since when, the last error
+php delete_requested.php --run --now --user=N  # try again at once
+php delete_requested.php --give-up-garmin=N    # our data is gone and Garmin never confirms: stop asking
+```
+
+Known and accepted: a user who signs in at the very moment Garmin confirms an earlier retry can be disconnected by Garmin's deregistration webhook. They sign in again.
 
 ## Not covered
 

@@ -19,7 +19,9 @@ class sql_helper {
     // Columns whose values never go into a log line (verbose logs print the queries)
     var $secret_columns = array( 'userAccessToken', 'userAccessTokenSecret', 'server_token_hash', 'access_token', 'refresh_token',
                                  // mcp_* tables (lib/McpPairing.php)
-                                 'code_hash', 'token_hash', 'browser_hash', 'oauth_state', 'code_challenge' );
+                                 'code_hash', 'token_hash', 'browser_hash', 'oauth_state', 'code_challenge',
+                                 // user_deletions (lib/AccountDeletion.php)
+                                 'oauth1_logins' );
     // Values seen in those columns, to mask them in INSERT ... VALUES (...) too
     private $secret_values = array();
 	

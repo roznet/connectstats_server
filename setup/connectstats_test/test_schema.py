@@ -12,7 +12,7 @@ MAIN_TABLES = [
     "activities", "weather", "fitsession", "fitfiles",
     "assets", "assets_s3", "garmin_oauth2", "schema", "backfills",
     "activity_metrics", "activity_efforts", "activity_tracks", "health_settings", "health_summaries", "health_daily",
-    "mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens", "mcp_history", "efforts_history",
+    "mcp_pairings", "mcp_logins", "mcp_connections", "mcp_tokens", "mcp_history", "efforts_history", "user_deletions",
 ]
 
 # Tables in the queue database
@@ -39,6 +39,7 @@ KEY_COLUMNS = {
     "mcp_tokens": ["token_hash", "kind", "connection_id", "resource", "expires_at", "used_at"],
     "mcp_history": ["cs_user_id", "history_state", "next_file_id", "attempts", "updated_at", "efforts_version"],
     "efforts_history": ["cs_user_id", "history_state", "since_ts", "efforts_version", "next_file_id", "files_done", "files_total", "requested_at", "finished_at", "used_at", "by_hand"],
+    "user_deletions": ["cs_user_id", "userId", "deletion_state", "oauth1_logins", "requested_at", "next_try_at", "attempts", "last_error"],
 }
 
 # Composite keys, created with the table: table -> {index name: columns}
@@ -46,6 +47,7 @@ INDEXES = {
     "activity_metrics": {"PRIMARY": ["file_id", "session_index"], "user_start": ["cs_user_id", "start_time"]},
     "activity_efforts": {"PRIMARY": ["file_id", "session_index", "metric"], "user_metric_start": ["cs_user_id", "metric", "start_time"],
                          "user_ts": ["cs_user_id", "ts", "file_id"]},
+    "user_deletions": {"PRIMARY": ["cs_user_id"], "userId": ["userId"]},
     "efforts_history": {"PRIMARY": ["cs_user_id"], "state_requested": ["history_state", "requested_at"]},
     "activity_tracks": {"PRIMARY": ["file_id", "session_index"], "user_start": ["cs_user_id", "start_time"]},
     "health_settings": {"PRIMARY": ["cs_user_id"], "userId": ["userId"]},

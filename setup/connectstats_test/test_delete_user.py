@@ -11,6 +11,7 @@ import tempfile
 from .client import ConnectStatsClient
 from .config import Config
 from .runner import TestSuite
+from . import test_account_deletion
 
 STORE = "/var/www/data/assets"  # save_to_s3_bucket of docker/dev/config.php
 SCRIPT = "delete_user.php"
@@ -203,6 +204,9 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite, api_dir: s
     rows = rows_of(busy, "limited-erase")
     rc, out = script(busy, "--execute", f"--confirm={code(busy)}")
     check("Garmin doesn't confirm: nothing is deleted", rc == 1 and "429" in out and "No data was deleted" in out and rows_of(busy, "limited-erase") == rows, out)
+
+    # The same, asked in the app
+    test_account_deletion.run(client, config, suite, api_dir, sql, seed, rows_of)
 
     for name in ("erase-stays", "limited-erase", "erase-gone"):
         for (user,) in sql("SELECT cs_user_id FROM users WHERE userId = %s", (name,)):

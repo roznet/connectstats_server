@@ -86,6 +86,9 @@ try {
     if ($process->sandbox() && !$process->sql->table_exists('dev')) {
         throw new RuntimeException('sandbox mode: this is a copy of real data');
     }
+    if ($process->account_deletion()->row($ids[0])) {
+        throw new RuntimeException('this user deleted their account in the app: delete_requested.php does it, and says what is wrong');
+    }
     $deletion = new UserDeletion($process, $ids[0], 'say');
     foreach ($deletion->summary() as $name => $value) {
         printf("%-20s %s\n", $name, $value);
