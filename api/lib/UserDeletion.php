@@ -27,6 +27,7 @@
 /**
  *  Deletes everything we hold about one user, and disconnects them from Garmin
  *  (api/connectstats/delete_user.php, designs/user-deletion.md). It can't be undone.
+ *  AccountDeletion uses it for a user who asked in the app.
  *
  *  Any failed query throws: sql_helper's reads answer an empty list when they fail, and "no files"
  *  because of a database error would delete the rows and leave the files behind.
@@ -139,14 +140,20 @@ class UserDeletion {
     /**
      * Rows of the user per table, wherever a table has a user column: also one that this class
      * doesn't know, added later or left from a removed feature. Scans tables of millions of rows.
+     * Not `user_deletions`: that is the request itself (AccountDeletion), removed last.
+     * @param string[] $ignore tables that may still have some
      * @return array table => count, only those with rows
      */
-    function count_rows() {
+    function count_rows(array $ignore = []) {
+        $ignore[] = 'user_deletions';
         $counts = [];
         $columns = $this->rows("SELECT c.table_name AS t, GROUP_CONCAT(c.column_name) AS cols FROM information_schema.columns c "
                                . "JOIN information_schema.tables b ON b.table_schema = c.table_schema AND b.table_name = c.table_name AND b.table_type = 'BASE TABLE' "
                                . "WHERE c.table_schema = DATABASE() AND c.column_name IN ('cs_user_id', 'userId') GROUP BY c.table_name ORDER BY c.table_name");
         foreach ($columns as $c) {
+            if (in_array($c['t'], $ignore, true)) {
+                continue;
+            }
             $where = $this->where(explode(',', $c['cols']));
             $counts[$c['t']] = $where ? $this->count("FROM `{$c['t']}` WHERE $where") : 0;
         }
@@ -185,31 +192,40 @@ class UserDeletion {
         if ($method === 'none') {
             throw new RuntimeException('no Garmin credentials for this user, so we cannot disconnect them there');
         }
-        if ($method === 'oauth2') {
-            list($http, $body) = $this->process->oauth2->delete_registration($this->userId);
-            $this->check_garmin($http, $body);
+        self::tell_garmin($this->process, $this->userId, array_map('array_values', $this->oauth1_logins()), $this->log);
+    }
+
+    /**
+     * Disconnect a user at Garmin with their OAuth 2.0 credentials, which stand for the whole Garmin user, or else with
+     * each of their OAuth 1.0 logins.
+     * @param array $oauth1_logins [[userAccessToken, userAccessTokenSecret], ...]
+     * @throws RuntimeException if Garmin didn't confirm
+     */
+    static function tell_garmin($process, $userId, array $oauth1_logins, callable $log) {
+        $check = function ($http, $body) use ($log) {
+            if ($http < 200 || $http >= 300) {
+                throw new RuntimeException(sprintf('Garmin did not confirm the disconnection (http %d %s)', $http, substr((string)$body, 0, 200)));
+            }
+            $log("Garmin: disconnected (http $http)");
+        };
+        if ($process->oauth2->has_credentials($userId)) {
+            list($http, $body) = $process->oauth2->delete_registration($userId);
+            $check($http, $body);
             return;
         }
-        $url = $this->process->api_config['url_user_registration'] ?? NULL;
+        $url = $process->api_config['url_user_registration'] ?? NULL;
         if (!$url) {
             throw new RuntimeException('url_user_registration is missing from the config');
         }
-        foreach ($this->oauth1_logins() as $login) {
-            $header = $this->process->auth->authorization_header($url, $login['userAccessToken'], $login['userAccessTokenSecret'], NULL, NULL, 'DELETE');
-            list($http, $body) = $this->process->oauth2->http('DELETE', $url, [$header]);
+        foreach ($oauth1_logins as list($token, $secret)) {
+            $header = $process->auth->authorization_header($url, $token, $secret, NULL, NULL, 'DELETE');
+            list($http, $body) = $process->oauth2->http('DELETE', $url, [$header]);
             if ($http == 401 && stripos((string)$body, 'OAuthToken is invalid') !== false) {
-                $this->say('Garmin: a login was already disconnected');
+                $log('Garmin: a login was already disconnected');
                 continue;
             }
-            $this->check_garmin($http, $body);
+            $check($http, $body);
         }
-    }
-
-    private function check_garmin($http, $body) {
-        if ($http < 200 || $http >= 300) {
-            throw new RuntimeException(sprintf('Garmin did not confirm the disconnection (http %d %s)', $http, substr((string)$body, 0, 200)));
-        }
-        $this->say("Garmin: disconnected (http $http)");
     }
 
     /**
@@ -227,7 +243,25 @@ class UserDeletion {
             throw new RuntimeException('could not end the logins');
         }
         $this->say('Logins and MCP connections ended');
+        $this->delete_data();
+        $this->delete_user();
+    }
 
+    /**
+     * The same for a user who asked in the app: AccountDeletion has ended the logins, and keeps what is needed to tell
+     * Garmin. The check of every table comes before the user's row goes, so that a later run can finish what is left.
+     * @throws RuntimeException at the first failure, or when rows are left: run it again
+     */
+    function delete_requested() {
+        $this->delete_data();
+        $left = $this->count_rows(['tokens', 'users', 'garmin_oauth2']);
+        if (count($left)) {
+            throw new RuntimeException('rows are left in ' . implode(', ', array_keys($left)));
+        }
+        $this->delete_user();
+    }
+
+    private function delete_data() {
         $this->clean_raw_tables();
 
         // Before the files' rows, which are how they are found
@@ -254,7 +288,6 @@ class UserDeletion {
                 $this->delete_by_key($table, $key, $this->column("SELECT DISTINCT `$key` FROM `$table` WHERE $where"));
             }
         }
-        $this->delete_user();
     }
 
     /** The FIT files, then their rows. A file that can't be deleted keeps its row, and stops everything */

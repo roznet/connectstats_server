@@ -14,6 +14,7 @@
  *    auth code     code.<base64url userId>            ("bad..." gets a 400)
  *  userIds starting with "revoked" can't refresh (400), "flaky" get a 503 on refresh,
  *  "noexport" don't have the ACTIVITY_EXPORT permission, with "nohistory" HISTORICAL_DATA_EXPORT.
+ *  "busy" get a 429 on registration.
  *  OAuth 1.0 token -> userId as in user_id.php; exchange signatures are checked with the
  *  test secrets (testtoken/testsecret...) or "secret-" + token; tokens starting "dead" get a 401.
  */
@@ -153,7 +154,6 @@ if ($op === 'permissions') {
 }
 if ($op === 'registration') {
     if ($_SERVER['REQUEST_METHOD'] !== 'DELETE') reply(405);
-    bearer_user();
-    reply(204);
+    reply(strpos(bearer_user(), 'busy') === 0 ? 429 : 204);
 }
 reply(404);

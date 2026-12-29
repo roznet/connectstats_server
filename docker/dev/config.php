@@ -51,6 +51,8 @@ $api_config = array(
     // Who may ask for the best efforts of their last 12 months: one of the two users of
     // setup/connectstats_test/test_efforts_app.py, and the first user test.py full registers, to try it by hand
     'efforts_history_allowed_users' => array( 990227, 990207 ),
+    // Everybody may delete their account (setup/connectstats_test/test_account_deletion.py)
+    'account_deletion_allowed_users' => 'all',
     'mcp_url' => 'http://localhost:8090/mcp',
 
     'tmp' => '/var/www/tmp',

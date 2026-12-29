@@ -64,7 +64,7 @@ Login with Garmin OAuth 2.0 (PKCE). The app gets the authorization code from Gar
 
 `"health"` is added for a user who is offered Garmin health: see "Garmin health" below. This login starts the health history if it grants it.
 
-Errors: 400 bad fields, 401 Garmin refused the code, 405 not POST, 502 no Garmin user id.
+Errors: 400 bad fields, 401 Garmin refused the code, 405 not POST, 502 no Garmin user id, 503 try again. 409 `{"error": "deletion_in_progress"}`: this user deleted their account and it isn't finished, minutes as a rule ("Delete account" below). `user_register` answers the same.
 
 Afterwards the app authenticates with `Authorization: Bearer <server_token>` and `token_id`, on every endpoint that takes `token_id`.
 
@@ -77,6 +77,26 @@ Afterwards the app authenticates with `Authorization: Bearer <server_token>` and
 **Not called by the app** (its logout leaves Garmin alone; decided 22 Nov. `mcp_logout` below is the call for a logout). Kept for a possible explicit "disconnect from Garmin" action. Removes the user's consent at Garmin (DELETE user/registration: Bearer for OAuth 2.0 users, which disconnects the whole Garmin user, OAuth 1.0 otherwise) and clears the credentials, so `token_id` stops working. Local credentials are cleared even if Garmin's call fails.
 
 **Response:** `{"status": 1, "garmin": "oauth2"|"oauth1"|"none", "garmin_http": 204}`. All the user's MCP connections end too, even when they are still signed in on another device. If our database fails: 503 with `"status": 0` and `error`. The login may still work, so the app must ask again and not treat it as logged out.
+
+---
+
+### Delete Account
+
+**Endpoint:** `POST /api/connectstats/delete_account` (authenticated, OAuth 1.0 or Bearer)
+
+The user deletes their account: everything we hold about them, and the connection with Garmin. It can't be undone. Offer it only when `validateuser` has `"account_deletion": "available"`. How it works: [user-deletion](user-deletion.md), "From the app".
+
+**Form fields:** `token_id`, `confirm=delete`. For the caller's own user only.
+
+**Response:** `{"state": "deleting", "garmin": "automatic"}`. The request is stored and will be carried out, without the app. Every login of the user has ended, on all devices and this one included, and so have their AI connections: no `mcp_logout` needed.
+- `garmin`: `automatic`, we disconnect them at Garmin. `by_user`, we can't: tell the user to remove ConnectStats in Garmin Connect.
+
+**Errors**, `{"error": "<value>"}`. After any of these but 401, nothing has changed:
+- 400 `bad_request`, 400 `confirmation_needed`, 403 `not_allowed`, 405 `method_not_allowed`.
+- 503 `database`: ask again.
+- 401, empty body: this login has ended. When an earlier answer was lost, that is what a deletion that was accepted looks like, on this device or another one.
+
+Signing in again is refused (409, above) until our data is gone, then makes a new user, with a new `cs_user_id`.
 
 ---
 
@@ -113,6 +133,8 @@ Authorization: OAuth oauth_consumer_key="...", oauth_token="...",
 - `"status": "available"`: `scopes` are the permissions this user can choose, in this order (`health:read` only with the user's health flag on), `connections` the number of connections that aren't ended.
 - `{"status": "login_needed"}` alone: the user may, but this login is an OAuth 1.0 one. Offer a new login.
 - Absent: not available for this user, or the database failed. Show nothing, or what was last known. A user taken off the allow-list has no field but may still have connections, so **always call `mcp_logout` at logout**, whatever this says.
+
+`"account_deletion": "available"` is there when the app can offer to delete the account ("Delete account" above). Treat any other value as absent.
 
 `health` is there for a user who is offered Garmin health: see "Garmin health" below.
 

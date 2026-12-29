@@ -480,6 +480,11 @@ class Backfill {
         if ($row['status'] !== self::QUEUED) {
             return $row['status'];
         }
+        if ($this->process->account_deletion()->is_being_deleted($row['userId'])) {
+            // They deleted their account: Garmin's credentials are only kept to disconnect them
+            $this->update($row['backfill_id'], self::FAILED, 0, intval($row['attempts']), 'account being deleted');
+            return self::FAILED;
+        }
         $attempts = intval($row['attempts']) + 1;
         $url = sprintf('%s%ssummaryStartTimeInSeconds=%d&summaryEndTimeInSeconds=%d',
                        $this->url_for_kind($row['kind']), strpos($this->url_for_kind($row['kind']), '?') === false ? '?' : '&', intval($row['start_ts']), intval($row['end_ts']));

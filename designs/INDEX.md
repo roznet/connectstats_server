@@ -56,8 +56,8 @@ Key exports: `HistoryImport` (`api/lib/HistoryImport.php`)
 → Full doc: garmin-history.md
 
 ### user-deletion
-Deleting everything about one user on request, and disconnecting them from Garmin: `connectstats/delete_user.php`, command line only, with its gates, order, and what it doesn't cover.
-Key exports: `UserDeletion` (`api/lib/UserDeletion.php`)
+Deleting everything about one user on request, and disconnecting them from Garmin: `connectstats/delete_user.php`, for the operator, with its gates, order, and what it doesn't cover. And from the app: `connectstats/delete_account`, done by `connectstats/delete_requested.php` from the crontab.
+Key exports: `UserDeletion` (`api/lib/UserDeletion.php`), `AccountDeletion` (`api/lib/AccountDeletion.php`)
 → Full doc: user-deletion.md
 
 ### bugreport

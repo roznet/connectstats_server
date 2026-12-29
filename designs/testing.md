@@ -113,6 +113,7 @@ setup/
     test_mcp.py            # MCP sign-in, with the MCP service running
     test_mcp_app.py        # The app's MCP endpoints, part of full
     test_delete_user.py    # Deleting one user, part of full
+    test_account_deletion.py # The same from the app, called by test_delete_user.py
     test_bugreport.py      # Bug report uploads and their limits, part of full
 ```
 
@@ -170,7 +171,7 @@ Destructive — resets the database, then:
 9e2. **The app's health endpoints** (`test_health_app.py`, over HTTP): the `health` field in `search`, `validateuser` and the login, answers unchanged without it, who gets in, off as an answer of its own, the confirmation, off deleting only the user's rows, 503 when the database fails, no health value in `usage` or `error_*`
 9e3. **Best efforts for the app**: `php setup/test_efforts_app_db.php` (own rows, tasks recorded): new user, asked once and twice, two users in order, the lock, a file that arrives meanwhile, failed writes, a storage that gives nothing, a lost task, the cursor's pages and overlap, a file linked later, a new version of the calculation, a user with an AI client, the cleanup and its dry run. Then `test_efforts_app.py` over HTTP, with the stack's worker: who gets in, 503 when the database fails, from asking to `ready`, a sign-up
 9f. **Bug report uploads** (`test_bugreport.py`): what is kept, the form's token, one notification per report, the limit per address (`X-Forwarded-For`, believed from the Docker network), the day's and total space (sizes written in the table). Not covered: the free disk floor, the email itself
-9g. **Deleting a user** (`test_delete_user.py`): the gates of `delete_user.php` (confirmation code, one user, not over the web, not the smoke account), a stored file or a table that fails, then nothing left in any table with a user column while another user keeps every row, a notification shared by both, OAuth 1.0, Garmin not confirming ([user-deletion](user-deletion.md))
+9g. **Deleting a user** (`test_delete_user.py`): the gates of `delete_user.php` (confirmation code, one user, not over the web, not the smoke account), a stored file or a table that fails, then nothing left in any table with a user column while another user keeps every row, a notification shared by both, OAuth 1.0, Garmin not confirming ([user-deletion](user-deletion.md)). **From the app** (`test_account_deletion.py`): who may ask, 503 with nothing changed, every login ended, sign-in refused then allowed, Garmin's pushes dropped, a run stopped halfway, Garmin failing then confirming, a new login meanwhile, two devices at once
 10. **Schema**: Runs all schema checks to confirm tables are correct after rebuild
 
 ### `mcp`: MCP Sign-in, Both Real Sides (91 tests)

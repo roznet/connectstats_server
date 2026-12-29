@@ -7,7 +7,9 @@
 #      search, file and json, unsigned and wrong-token requests rejected): the whole
 #      request path, TLS, auth, both databases, the queue. Until 2026-11-29 this was a
 #      signed search as the owner's token 1.
-#   3. with CHECK_MCP_URL, the public MCP service answers and has written no alert.
+#   3. no user who deleted their account in the app is still waiting for it, which also tells that
+#      the job isn't in the crontab (api/connectstats/delete_requested.php).
+#   4. with CHECK_MCP_URL, the public MCP service answers and has written no alert.
 #
 # Goes through the public URL on purpose (DNS, TLS, Caddy), not the container.
 set -u
@@ -24,6 +26,10 @@ if [ "$(jq -r '.status' <<<"$status" 2>/dev/null)" != "1" ]; then
 fi
 
 if ! (cd "${code_dir}/api/connectstats" && timeout 90 php smoke_test.php --base="$base"); then
+    problems=1
+fi
+
+if ! (cd "${code_dir}/api/connectstats" && timeout 60 php delete_requested.php --check); then
     problems=1
 fi
 

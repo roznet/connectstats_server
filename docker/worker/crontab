@@ -14,6 +14,11 @@
 # (api/connectstats/health.php, designs/health-mcp.md). Only touches the health tables.
 47 3 * * *  cronjob health_cleanup 'cd /var/www/html/prod/api/connectstats && php health.php --cleanup --execute'
 
+# Every 5 minutes: users who deleted their account in the app (api/connectstats/delete_requested.php,
+# designs/user-deletion.md). Prints nothing when nobody did. Without `cronjob`, which would write a log file and ping
+# each time: the status check (check_status.sh) fails when a request isn't finished.
+*/5 * * * *  cd /var/www/html/prod/api/connectstats && php delete_requested.php --run
+
 # Daily: old rows of the MCP sign-in (api/connectstats/mcp_pair.php, designs/mcp-auth.md): codes, sign-ins
 # and access tokens a day after they expire, connections 90 days after they ended. Only the mcp_* tables.
 57 3 * * *  cronjob mcp_cleanup 'cd /var/www/html/prod/api/connectstats && php mcp_pair.php --cleanup'

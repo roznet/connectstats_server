@@ -139,6 +139,10 @@ $api_config = array(
     // ask"): a list of cs_user_id, as numbers, or 'all'. Default: nobody. New files have theirs for every user
     // whatever this says. It is an off switch too: without a user, their request waits until they are back.
     //'efforts_history_allowed_users' => array( ),
+    // Who is offered to delete their account in the app (designs/user-deletion.md, "From the app"): a list of
+    // cs_user_id, as numbers, or 'all'. Default: nobody. First add `delete_requested.php --run` to the worker's
+    // crontab (docker/worker/crontab): without it a request is stored, and nothing is deleted.
+    //'account_deletion_allowed_users' => array( ),
     // Garmin's health backfill endpoint, the type's name is appended (default below)
     //'url_oauth2_backfill_health' => 'https://apis.garmin.com/wellness-api/rest/backfill/',
 

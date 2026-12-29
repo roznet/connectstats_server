@@ -20,6 +20,8 @@ if( isset( $_GET['token_id'] ) ){
         $rv += $process->mcp_for_app( $token_id );
         // Garmin health: off, on, or on without Garmin's permission. Absent: not offered
         $rv += $process->health_for_app( $rv['cs_user_id'] ?? 0 );
+        // Deleting the account from the app. Absent: not offered
+        $rv += $process->account_deletion_for_app( $rv );
     }
 
     print( json_encode( $rv ) );

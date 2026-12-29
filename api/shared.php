@@ -98,6 +98,7 @@ include_once( 'lib/HealthApp.php' );
 include_once( 'lib/HealthEndpoint.php' );
 include_once( 'lib/Weather.php' );
 include_once( 'lib/UserDeletion.php' );
+include_once( 'lib/AccountDeletion.php' );
 
 class garmin_sql extends sql_helper{
 	function __construct() {
@@ -538,7 +539,7 @@ class GarminProcess {
                 'activities', 'weather', 'fitsession', 'fitfiles', 'activity_metrics', 'activity_efforts', 'activity_tracks',
                 'assets', 'assets_s3', 'garmin_oauth2', 'schema',
                 'health_settings', 'health_summaries', 'health_daily',
-                'mcp_pairings', 'mcp_logins', 'mcp_connections', 'mcp_tokens', 'mcp_history', 'efforts_history',
+                'mcp_pairings', 'mcp_logins', 'mcp_connections', 'mcp_tokens', 'mcp_history', 'efforts_history', 'user_deletions',
                 // dynamic tables
                 'notifications', 'notifications_devices', 'notifications_activities',
                 'users_active', 'backfills',
@@ -571,7 +572,7 @@ class GarminProcess {
     /**
      */
     function ensure_schema() {
-        $schema_version = 22;
+        $schema_version = 23;
         $schema = array(
             "usage" => array(
                 'usage_id' => 'BIGINT(20) UNSIGNED AUTO_INCREMENT PRIMARY KEY',
@@ -729,6 +730,8 @@ class GarminProcess {
             'mcp_history' => McpHistory::COLUMNS,
             // The best efforts of a user for the app: who asked, how far the job is (v21, lib/EffortsHistory.php)
             'efforts_history' => EffortsHistory::COLUMNS,
+            // Users who asked in the app to be deleted, until it's done (v23, lib/AccountDeletion.php)
+            'user_deletions' => AccountDeletion::COLUMNS,
         );
         // Composite keys, set when the table is created
         $keys = array(
@@ -743,6 +746,7 @@ class GarminProcess {
             'mcp_connections' => McpPairing::CONNECTION_KEYS,
             'mcp_tokens' => McpPairing::TOKEN_KEYS,
             'efforts_history' => EffortsHistory::KEYS,
+            'user_deletions' => AccountDeletion::KEYS,
         );
         $create = false;
         if( ! $this->sql->table_exists('schema') ){
@@ -861,14 +865,17 @@ class GarminProcess {
                 $userId = $userjson['userId'];
                 $values['userId'] = $userId;
                 
-                $prev = $this->sql->query_first_row( sprintf( "SELECT * FROM users WHERE userId = '%s'", $this->sql->escape( $userId ) ) );
-                
-                if( $prev ){
-                    $cs_user_id = $prev['cs_user_id'];
-                }else{
-                    $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) );
-                    $cs_user_id = $this->sql->insert_id();
-                    $this->efforts_history()->new_user( $cs_user_id );
+                // Not while the data of an account they deleted is still there (designs/user-deletion.md)
+                list( $signed_in, $cs_user_id ) = $this->account_deletion()->sign_in( $userId,
+                    function() use ( $userId, $values ){ return $this->store_login_oauth1( $userId, $values ); },
+                    function() use ( $userId, $userAccessToken, $userAccessTokenSecret ){
+                        $this->account_deletion()->add_oauth1_login( $userId, $userAccessToken, $userAccessTokenSecret );
+                    } );
+                if( $signed_in !== AccountDeletion::ALLOWED ){
+                    list( $http, $answer ) = self::login_not_allowed( $signed_in );
+                    http_response_code( $http );
+                    print( json_encode( $answer ) );
+                    die;
                 }
             }else{
                 # Garmin answered without a userId: nothing is stored, the app has to log in again
@@ -879,7 +886,6 @@ class GarminProcess {
                 header('HTTP/1.1 401 Unauthorized error');
                 die;
             }
-            $values['cs_user_id'] = $cs_user_id;
         }else{
             $this->status->error( sprintf( 'failed to get url data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
             // Garmin can't be reached: a login we have is answered only to who already knows its secret,
@@ -891,11 +897,6 @@ class GarminProcess {
             }
         }
 
-        if( !$this->sql->insert_or_update( 'tokens', $values, array( 'userAccessToken' ) ) ){
-            $this->status->error( sprintf( 'failed to get save data for %s', substr( $userAccessToken, 0, 4 ).'...' ) );
-        }
-        $token_id = $this->sql->insert_id();
-        
         $query = sprintf( "SELECT userAccessToken,userId,token_id,cs_user_id FROM tokens WHERE userAccessToken = '%s'", $this->sql->escape( $userAccessToken ) );
 
         $rv = $this->sql->query_first_row( $query );
@@ -942,10 +943,49 @@ class GarminProcess {
             $this->status->error( sprintf( 'oauth2 permissions failed http=%d', $status ) );
         }
 
-        if( ! $this->oauth2->store( $userId, $json, 'login', $permissions ) ){
-            $this->status->error( 'failed to store oauth2 credentials: '.$this->oauth2->last_error );
+        // Not while the data of an account they deleted is still there (designs/user-deletion.md)
+        list( $signed_in, $login ) = $this->account_deletion()->sign_in( $userId,
+            function() use ( $userId, $json, $permissions ){ return $this->store_login_oauth2( $userId, $json, $permissions ); },
+            function() use ( $userId, $json, $permissions ){ $this->oauth2->store( $userId, $json, 'login', $permissions ); } );
+        if( $signed_in !== AccountDeletion::ALLOWED ){
+            return self::login_not_allowed( $signed_in );
+        }
+        if( ! $login ){
             $this->status->record( $this->sql, array( 'userId' => $userId ) );
             return array( 500, array( 'error' => 'Failed to register' ) );
+        }
+        list( $cs_user_id, $token_id, $server_token ) = $login;
+        if( $this->status->hasError() ){
+            $this->status->record( $this->sql, array( 'userId' => $userId ) );
+        }
+
+        // Here rather than at the first search, so the app knows right after the login if the
+        // user's history is missing a permission; also restarts a backfill refused earlier
+        // First counted as use of the app: files of inactive users are skipped, and the backfill's
+        // can arrive before the first search
+        $this->record_daily_use( $cs_user_id );
+        $this->maybe_start_initial_backfill( $cs_user_id, true );
+        $this->maybe_start_health_backfill( $cs_user_id );
+
+        return array( 200, array(
+            'token_id' => $token_id,
+            'cs_user_id' => $cs_user_id,
+            'userId' => $userId,
+            'server_token' => $server_token,
+            'permissions' => $permissions,
+            // Unknown permissions: don't warn the user about something we couldn't check
+            'activity_export' => $permissions === NULL || in_array( 'ACTIVITY_EXPORT', $permissions ),
+        ) + $this->backfill_for_app( $cs_user_id ) + $this->health_for_app( $cs_user_id ) );
+    }
+
+    /**
+     *  Store a new OAuth 2.0 login: Garmin's credentials, the user if new, and the app's token.
+     *  @return array|null [cs_user_id, token_id, server_token], NULL with the reason in $this->status
+     */
+    private function store_login_oauth2( $userId, $json, $permissions ){
+        if( ! $this->oauth2->store( $userId, $json, 'login', $permissions ) ){
+            $this->status->error( 'failed to store oauth2 credentials: '.$this->oauth2->last_error );
+            return NULL;
         }
 
         $prev = $this->sql->query_first_row( sprintf( "SELECT cs_user_id FROM users WHERE userId = '%s'", $this->sql->escape( $userId ) ) );
@@ -969,30 +1009,33 @@ class GarminProcess {
         }
         if( $cs_user_id <= 0 || $token_id <= 0 ){
             $this->status->error( sprintf( 'failed to save user %d / token %d: %s', $cs_user_id, $token_id, $this->sql->connection->error ) );
-            $this->status->record( $this->sql, array( 'userId' => $userId ) );
-            return array( 500, array( 'error' => 'Failed to register' ) );
+            return NULL;
         }
-        if( $this->status->hasError() ){
-            $this->status->record( $this->sql, array( 'userId' => $userId ) );
+        return array( $cs_user_id, $token_id, $server_token );
+    }
+
+    /** What a login gets that AccountDeletion didn't let in: [http status, response]. Every app build shows a failed login */
+    private static function login_not_allowed( $why ){
+        header( 'Retry-After: 300' );
+        return $why === AccountDeletion::REFUSED ? array( 409, array( 'error' => 'deletion_in_progress' ) )
+                                                 : array( 503, array( 'error' => 'try again' ) );
+    }
+
+    /** Store an OAuth 1.0 login that Garmin has confirmed, and its user if new. @return int cs_user_id */
+    private function store_login_oauth1( $userId, array $values ){
+        $prev = $this->sql->query_first_row( sprintf( "SELECT cs_user_id FROM users WHERE userId = '%s'", $this->sql->escape( $userId ) ) );
+        if( $prev ){
+            $cs_user_id = $prev['cs_user_id'];
+        }else{
+            $this->sql->insert_or_update( 'users', array( 'userId' => $userId ) );
+            $cs_user_id = $this->sql->insert_id();
+            $this->efforts_history()->new_user( $cs_user_id );
         }
-
-        // Here rather than at the first search, so the app knows right after the login if the
-        // user's history is missing a permission; also restarts a backfill refused earlier
-        // First counted as use of the app: files of inactive users are skipped, and the backfill's
-        // can arrive before the first search
-        $this->record_daily_use( $cs_user_id );
-        $this->maybe_start_initial_backfill( $cs_user_id, true );
-        $this->maybe_start_health_backfill( $cs_user_id );
-
-        return array( 200, array(
-            'token_id' => $token_id,
-            'cs_user_id' => $cs_user_id,
-            'userId' => $userId,
-            'server_token' => $server_token,
-            'permissions' => $permissions,
-            // Unknown permissions: don't warn the user about something we couldn't check
-            'activity_export' => $permissions === NULL || in_array( 'ACTIVITY_EXPORT', $permissions ),
-        ) + $this->backfill_for_app( $cs_user_id ) + $this->health_for_app( $cs_user_id ) );
+        $values['cs_user_id'] = $cs_user_id;
+        if( !$this->sql->insert_or_update( 'tokens', $values, array( 'userAccessToken' ) ) ){
+            $this->status->error( sprintf( 'failed to get save data for %s', substr( $values['userAccessToken'], 0, 4 ).'...' ) );
+        }
+        return $cs_user_id;
     }
 
     /**
@@ -1219,6 +1262,13 @@ class GarminProcess {
                 $this->status->error( 'Failed to decode json' );
             }else{
                 $data = $this->add_user_id_from_headers( $data, $cachetable );
+                if( is_array( $data ) ){
+                    $data = $this->account_deletion()->without_deleted_users( $data );
+                    if( count( $data ) == 0 ){
+                        // Only about users who deleted their account: received, and not kept
+                        return true;
+                    }
+                }
                 $query = sprintf( 'INSERT INTO %s (started_ts,json) VALUES (FROM_UNIXTIME(%d),?)', $cachetable, $start_time);
 
                 $stmt = $this->sql->connection->prepare($query);
@@ -1288,6 +1338,8 @@ class GarminProcess {
                 $this->status->error( 'Failed to decode json' );
             }
             if( $this->status->success() ){
+                // Received before the user asked for the deletion of their account
+                $data = $this->account_deletion()->without_deleted_users( $data );
                 $command_ids = array();
                 $notification_ids = array();
                 foreach( $data as $summary_type => $activities){
@@ -2271,6 +2323,9 @@ class GarminProcess {
         }
         
         if( $this->status->success() ){
+            if( $this->account_deletion()->is_being_deleted( $row['userId'] ?? '' ) ){
+                return;
+            }
             if( isset( $row['startTimeInSeconds'] ) && $this->ignore_time_threshold( intval( $row['startTimeInSeconds'] ), NULL, 'ignore_activities_months_threshold' ) ){
                 // Except the history asked for a new user, whatever its age by now
                 $owner = $this->user_info_for_notification( $row );
@@ -3533,6 +3588,7 @@ class GarminProcess {
     private $mcp_notices = NULL;
     private $efforts_history = NULL;
     private $efforts_app = NULL;
+    private $account_deletion = NULL;
 
     /**
      *  A setting that says who gets a feature: a list of cs_user_id, or 'all'.
@@ -3598,6 +3654,23 @@ class GarminProcess {
             $this->efforts_app = new EffortsApp( $this );
         }
         return $this->efforts_app;
+    }
+
+    /** Users who delete their account from the app (lib/AccountDeletion.php) */
+    function account_deletion(){
+        if( $this->account_deletion === NULL ){
+            $this->account_deletion = new AccountDeletion( $this );
+        }
+        return $this->account_deletion;
+    }
+
+    /**
+     *  Extra field of the validateuser answer, only there when the app can offer to delete the account:
+     *  array( 'account_deletion' => 'available' )
+     */
+    function account_deletion_for_app( array $user ){
+        $offered = $this->account_deletion()->is_offered( $user['cs_user_id'] ?? 0, $user['userId'] ?? '' );
+        return $offered ? array( 'account_deletion' => 'available' ) : array();
     }
 
     /** Pushes about pairings and new connections (lib/McpNotices.php) */
