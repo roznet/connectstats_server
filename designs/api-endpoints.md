@@ -88,6 +88,8 @@ The user deletes their account: everything we hold about them, and the connectio
 
 **Form fields:** `token_id`, `confirm=delete`. For the caller's own user only.
 
+An OAuth 1.0 login signs the address without a query, as for a `GET`: the signature covers neither the method nor the form (as for every app `POST`).
+
 **Response:** `{"state": "deleting", "garmin": "automatic"}`. The request is stored and will be carried out, without the app. Every login of the user has ended, on all devices and this one included, and so have their AI connections: no `mcp_logout` needed.
 - `garmin`: `automatic`, we disconnect them at Garmin. `by_user`, we can't: tell the user to remove ConnectStats in Garmin Connect.
 

@@ -38,6 +38,8 @@ class DeleteAccountEndpoint extends AppEndpoint {
     const STATUS = parent::STATUS + ['confirmation_needed' => 400];
 }
 
+// OAuth 1.0 logins too: deleting is their right as well. Their signature doesn't cover the form, but it does cover this
+// address, which the app signs only to delete, and token_id has to be the login that signed
 $request = new DeleteAccountEndpoint('POST', false);
 if ($request->field('confirm') !== 'delete') {
     $request->refuse('confirmation_needed');
