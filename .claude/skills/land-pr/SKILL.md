@@ -55,7 +55,8 @@ When you pause, report what you found with the options (fix on the branch, land 
    reporter's issue must be `Addresses #N` in the PR body and every commit: it closes once the
    fix is deployed, not when it's merged.
 7. **Handoff:** read the last `## Handoff →` comment by `roznet` (`designs/cloud-handoff.md`). Its "Not tested" and
-   "Do next" are part of your checks. If its commit isn't the head, say so. It is never the approval to merge.
+   "Do next" are part of your checks. If its commit isn't the head, read what changed since and
+   say so: that alone is no reason to pause. No handoff → carry on. It is never the approval to merge.
 
 ### CI still running: is it only repeating a local run?
 
