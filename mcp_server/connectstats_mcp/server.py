@@ -48,8 +48,8 @@ Read only. Every answer is the signed-in user's data only.
   null with `detail_missing` means they couldn't be read: say so, never that there were none.
 - `get_streams` gives what the watch recorded over time, and `get_interval_stats` averages between two times or
   distances: use that one for the numbers of an interval, never the mean of the points of a stream.
-- `get_best_efforts` gives the best power, heart rate, pace or climb rate, of a period or one activity: never look for
-  them in streams. `top` adds the next best activities, for "your 3rd best 20 min". Two periods are two calls.
+- `get_best_efforts` gives the best power, foot pod power (`developer_power`, never to compare with `power`), heart rate, pace or
+  climb rate, of a period or one activity: never look for them in streams. `top` adds the next best activities, for "your 3rd best 20 min". Two periods are two calls.
   Compare how many activities had the metric too.
 - `find_section_efforts` gives every time the user passed a point, or rode or ran a section, over their whole history: for "every time
   I climbed this road". Never look for it in the streams of one activity after the other. Say it when the pass has no power data.
@@ -400,8 +400,8 @@ def build_server(store: ActivityStore, current_user: Callable[[], int] | None = 
     @access.tool(ACTIVITIES)
     def get_best_efforts(
         user: int,
-        metric: Annotated[Literal["power", "hr", "pace", "climb_rate"], Field(
-            description="power: 5 s to 3 h. hr: 1 min to 3 h. pace, on foot: 400 m to marathon. climb_rate: 10 min to 2 h")],
+        metric: Annotated[Literal["power", "developer_power", "hr", "pace", "climb_rate"], Field(
+            description="power, of the watch or a power meter: 5 s to 3 h. developer_power, of a foot pod (Stryd), runs only: the same, but another measure, never to compare with power. hr: 1 min to 3 h. pace, on foot: 400 m to marathon. climb_rate: 10 min to 2 h")],
         sport: Annotated[str | None, Field(description="Garmin activity type, matched as a substring, e.g. CYCLING")] = None,
         start_date: Annotated[str | None, Field(description="First local date, YYYY-MM-DD (inclusive). Default: everything")] = None,
         end_date: Annotated[str | None, Field(description="Last local date, YYYY-MM-DD (inclusive)")] = None,

@@ -204,7 +204,7 @@ which strict mode rejects for DECIMAL columns.
 
 ### activity_efforts
 
-Best power, heart rate, pace and climb rate, one row per session of a FIT file and metric (schema v19).
+Best power, foot pod power, heart rate, pace and climb rate, one row per session of a FIT file and metric (schema v19).
 For every user since v21, before that only with a row in `mcp_history`. Columns and keys are in `api/lib/ActivityEfforts.php`; what the
 values mean, who fills and deletes them: designs/best-efforts.md.
 
@@ -212,7 +212,7 @@ values mean, who fills and deletes them: designs/best-efforts.md.
 CREATE TABLE activity_efforts (
     file_id BIGINT(20) UNSIGNED NOT NULL,
     session_index SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-    metric VARCHAR(16) NOT NULL,        -- power | hr | pace | climb_rate
+    metric VARCHAR(16) NOT NULL,        -- power | developer_power | hr | pace | climb_rate
     cs_user_id BIGINT(20) UNSIGNED NOT NULL,
     start_time BIGINT(20) UNSIGNED,     -- session start, UTC epoch seconds
     efforts_version SMALLINT UNSIGNED NOT NULL,  -- ActivityEfforts::VERSION that wrote the row

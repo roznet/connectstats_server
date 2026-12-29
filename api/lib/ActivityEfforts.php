@@ -39,9 +39,10 @@ class ActivityEfforts {
      * the version of fitjson in docker/Dockerfile, in one commit. Then the history job refills older rows
      * (McpHistory::again()) and, for the app, EffortsHistory does when a user opens it.
      */
-    const VERSION = 5;
+    const VERSION = 6;
 
-    const METRICS = [ 'power', 'hr', 'pace', 'climb_rate' ];
+    /** developer_power: a foot pod's (Stryd), on runs. Never mixed with `power`, the watch's or the power meter's */
+    const METRICS = [ 'power', 'developer_power', 'hr', 'pace', 'climb_rate' ];
 
     /** W. A sensor error above this, for the tracks (ActivityTracks) as for the best efforts */
     const MAX_POWER = 2500;

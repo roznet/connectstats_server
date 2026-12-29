@@ -251,8 +251,12 @@ function reference_curves( array $session, array $columns, array $events, bool $
     };
     $nothing = [ 'points' => [], 'joined' => null ];
     $lifts = $session['sport'] == 'alpine_skiing' && ( $session['sub_sport'] ?? '' ) != 'backcountry';
+    $watts = function( string $column ) use ( $columns, $curve, $adds, $nothing ){
+        return max( $columns[$column] ?? [ 0 ] ) > 0 ? $curve( $adds( $column, function( $v ){ return $v <= 2500; }, false ), REFERENCE_SECONDS['power'], false, 1 ) : $nothing;
+    };
     return [
-        'power' => max( $columns['power'] ?? [ 0 ] ) > 0 ? $curve( $adds( 'power', function( $v ){ return $v <= 2500; }, false ), REFERENCE_SECONDS['power'], false, 1 ) : $nothing,
+        'power' => $watts( 'power' ),
+        'developer_power' => $session['sport'] == 'running' ? $watts( isset( $columns['developer_power'] ) ? 'developer_power' : 'developer_Power' ) : $nothing,
         'hr' => $curve( $beats( $adds( 'heart_rate', function( $v ){ return $v > 0; }, false ) ), REFERENCE_SECONDS['hr'], false, 1 ),
         'pace' => in_array( $session['sport'], [ 'running', 'walking', 'hiking' ] ) ? $curve( $without( $believable( $adds( 'distance', function( $v ){ return true; }, true ) ), $vehicle ), REFERENCE_METRES, true, 1 ) : $nothing,
         'climb_rate' => $lifts ? $nothing : $curve( $without( $without( $adds( 'altitude', function( $v ){ return true; }, true, true ), $vehicle ), $lift ), REFERENCE_SECONDS['climb_rate'], false, 3600 ),
@@ -262,16 +266,16 @@ function reference_curves( array $session, array $columns, array $events, bool $
 const CASE_START = 1700000000;
 
 /**
- * An activity from what it does each second. $second( $t ) gives [power, heart_rate, speed, metres climbed], NULL
- * for what isn't recorded. $gap( $t ): seconds until the next record. $pauses: [[from, to], ...]
+ * An activity from what it does each second. $second( $t ) gives [power, heart_rate, speed, metres climbed], and if need
+ * be [4 => metres that the watch's speed doesn't show, 5 => power of a foot pod], NULL for what isn't recorded. $gap( $t ): seconds until the next record. $pauses: [[from, to], ...]
  */
 function invented( string $sport, int $length, callable $second, callable $gap, array $pauses = [], array $session = [] ) : array {
-    $columns = array_fill_keys( [ 'timestamp', 'power', 'heart_rate', 'speed', 'distance', 'altitude' ], [] );
+    $columns = array_fill_keys( [ 'timestamp', 'power', 'heart_rate', 'speed', 'distance', 'altitude', 'developer_power' ], [] );
     $distance = 0;
     $altitude = 500;
     $next = 0;
     for( $t = 0; $t <= $length; $t++ ){
-        [ $power, $hr, $speed, $climbed, $ahead ] = $second( $t ) + [ 4 => 0 ]; // metres that the watch's speed doesn't show
+        [ $power, $hr, $speed, $climbed, $ahead, $pod ] = $second( $t ) + [ 4 => 0, 5 => null ];
         $paused = false;
         foreach( $pauses as [ $from, $to ] ){
             $paused = $paused || ( $t > $from && $t <= $to );
@@ -284,7 +288,7 @@ function invented( string $sport, int $length, callable $second, callable $gap, 
             continue;
         }
         $next = $t + $gap( $t );
-        foreach( [ CASE_START + $t, $power, $hr, $speed, $speed === null ? null : round( $distance, 2 ), $climbed === null ? null : round( $altitude, 1 ) ] as $c => $v ){
+        foreach( [ CASE_START + $t, $power, $hr, $speed, $speed === null ? null : round( $distance, 2 ), $climbed === null ? null : round( $altitude, 1 ), $pod ] as $c => $v ){
             $columns[array_keys( $columns )[$c]][] = $v;
         }
     }
@@ -348,6 +352,16 @@ function reference_cases() : array {
     $cases['multisport'] = [ 'A ride, then a run: each its own points, from its own start', $both ];
     $cases['marathon'] = [ 'Over 3 h, uphill for the first 2 h 30, with a stop of 60 s before a faster end: the longest points, unbroken and joined', invented( 'running', 12660, function( $t ){
         return [ $t <= 11000 ? 250 : 290, $t <= 11000 ? 150 : 165, $t <= 11000 ? 3.9 : 4.4, $t <= 9000 ? 0.1 : -0.05 ]; }, $every( 20 ), [ [ 11000, 11060 ] ] ) ];
+    $pod = invented( 'running', 1500, function( $t ){ // no power field, and the other spelling of the foot pod's
+        return [ null, 150, 3.0, 0, 5 => $t == 300 ? 3000 : ( $t > 400 && $t <= 700 ? 310 : 220 ) ]; }, $every( 2 ) );
+    $pod['columns']['developer_Power'] = $pod['columns']['developer_power'];
+    unset( $pod['columns']['developer_power'] );
+    $cases['foot_pod_only'] = [ 'A run with a foot pod and no power from the watch: its own curve, nothing for power. One record at 3000 W is ignored', $pod ];
+    $cases['foot_pod_and_watch'] = [ 'A run with both, whose best parts differ, and a pause in that of the foot pod: two curves, each from its own field', invented( 'running', 1500, function( $t ){
+        return [ $t > 1000 && $t <= 1300 ? 400 : 300, 150, 3.0, 0, 5 => $t > 200 && $t <= 700 ? 280 : 210 ]; }, $every( 4 ), [ [ 402, 502 ] ] ) ];
+    $duathlon = invented( 'cycling', 1400, function( $t ){ return $t <= 800 ? [ 210, 150, 9.0, 0, 5 => 350 ] : [ null, 165, 4.0, 0, 5 => 260 ]; }, $every( 5 ) );
+    $duathlon['sessions'] = $both['sessions'];
+    $cases['foot_pod_on_a_ride'] = [ 'A ride, then a run, with a power from another app in both: only the run has a curve of it', $duathlon ];
     $out = [];
     foreach( $cases as $name => [ $about, $input ] ){
         $expected = [];

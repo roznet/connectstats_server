@@ -256,8 +256,9 @@ check( $history->run( A ) && $row()['history_state'] == 'done' && $row()['effort
 
 // Best efforts (api/lib/ActivityEfforts.php)
 $efforts = function( $n ) use ( $sql ){ return array_column( $sql->query_as_array( 'SELECT metric, points FROM activity_efforts WHERE file_id = ' . ( FILE0 + $n ) . ' ORDER BY metric' ), 'points', 'metric' ); };
+$all = count( ActivityEfforts::METRICS ); // rows per session
 $full = $efforts( 4 );
-check( array_keys( $full ) == [ 'climb_rate', 'hr', 'pace', 'power' ] && $full['power'] === '[]' && json_decode( $full['hr'] )[0][0] == 60 && $efforts( 1 ) == $full && $efforts( 2 ) == [],
+check( array_keys( $full ) == [ 'climb_rate', 'developer_power', 'hr', 'pace', 'power' ] && $full['power'] === '[]' && json_decode( $full['hr'] )[0][0] == 60 && $efforts( 1 ) == $full && $efforts( 2 ) == [],
        'with the best efforts of each file', $full );
 // Tracks (api/lib/ActivityTracks.php): the same rules. Without its file, a row says when its session began
 $track = function( $n ) use ( $sql ){ return $sql->query_as_array( 'SELECT session_index, start_time, min_lat, max_lat, min_lon, max_lon, HEX(points) AS points FROM activity_tracks WHERE file_id = ' . ( FILE0 + $n ) . ' ORDER BY session_index' ); };
@@ -312,16 +313,16 @@ check( $r === [ false, 'errors', 'cycling' ], 'a track that can not be saved is 
 check( $p->save_activity_efforts( FILE0 + 4, $summary ) === 0 && $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full, 'without records, or damaged: the curves of a good copy stay' );
 $x( 'UPDATE activity_efforts SET efforts_version = 0 WHERE file_id = ' . ( FILE0 + 4 ) );
 check( $p->save_activity_efforts( FILE0 + 4, $doc, NULL, true ) === 0 && $efforts( 4 ) == $full && ! $p->fit_file_is_current( FILE0 + 4, true, true ), 'also those of an older version, still to be calculated again', $efforts( 4 ) );
-check( $p->save_activity_efforts( FILE0 + 4, $doc ) === 4 && $efforts( 4 ) == $full && $p->fit_file_is_current( FILE0 + 4, true, true ), 'and a good copy brings them up to date' );
+check( $p->save_activity_efforts( FILE0 + 4, $doc ) === $all && $efforts( 4 ) == $full && $p->fit_file_is_current( FILE0 + 4, true, true ), 'and a good copy brings them up to date' );
 $x( 'DELETE FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) );
 $nothing = array_fill_keys( array_keys( $full ), NULL );
-check( $p->save_activity_efforts( FILE0 + 3, $summary ) === 4 && $efforts( 3 ) === $nothing && $p->fit_file_is_current( FILE0 + 3, true, true ), 'else: NULL, not empty, and not tried again', $efforts( 3 ) );
-check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full, 'until a good copy comes' );
+check( $p->save_activity_efforts( FILE0 + 3, $summary ) === $all && $efforts( 3 ) === $nothing && $p->fit_file_is_current( FILE0 + 3, true, true ), 'else: NULL, not empty, and not tried again', $efforts( 3 ) );
+check( $p->save_activity_efforts( FILE0 + 3, $doc ) === $all && $efforts( 3 ) == $full, 'until a good copy comes' );
 $two = $doc;
 $two['messages']['session'][] = [ 'start_time' => 1 ] + $doc['messages']['session'][0];
 $two['efforts']['sessions'][] = $doc['efforts']['sessions'][0];
-check( $p->save_activity_efforts( FILE0 + 3, $two ) === 8 && $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full
-       && $one( 'SELECT COUNT(*) FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) ) == 4, 'a session that the file has no more goes' );
+check( $p->save_activity_efforts( FILE0 + 3, $two ) === 2 * $all && $p->save_activity_efforts( FILE0 + 3, $doc ) === $all && $efforts( 3 ) == $full
+       && $one( 'SELECT COUNT(*) FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) ) == $all, 'a session that the file has no more goes' );
 check( $p->save_activity_efforts( FILE0 + 3, [ 'messages' => [ 'session' => [ 'broken' ] ], 'records' => [] ] ) === 0 && $efforts( 3 ) == $full, 'a broken document never throws, and changes nothing' );
 $x( 'RENAME TABLE activity_efforts TO activity_efforts_gone' );
 $r = [ $p->save_activity_efforts( FILE0 + 3, $doc ), $p->reprocess_fit_file( FILE0 + 3, true )['status'], $sport( 3 ) ];
@@ -333,13 +334,13 @@ check( $p->save_activity_efforts( FILE0 + 3, $other ) === false && $p->save_acti
 $x( 'DELETE FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) );
 check( $p->save_activity_efforts( FILE0 + 3, $other ) === false && $p->save_activity_efforts( FILE0 + 3, $old ) === false && $efforts( 3 ) == []
        && ! $p->fit_file_is_current( FILE0 + 3, false, [ 'activity_efforts' ] ), 'nor is anything stored, so the file is still to be done', $efforts( 3 ) );
-check( $p->save_activity_efforts( FILE0 + 3, [ 'efforts' => NULL, 'efforts_failed' => 'fitjson exit 132: a trap' ] + $doc ) === 4 && $efforts( 3 ) === $nothing,
+check( $p->save_activity_efforts( FILE0 + 3, [ 'efforts' => NULL, 'efforts_failed' => 'fitjson exit 132: a trap' ] + $doc ) === $all && $efforts( 3 ) === $nothing,
        'curves that fail for this file: NULL, and not tried again', $efforts( 3 ) );
 $x( 'DELETE FROM activity_efforts WHERE cs_user_id = ' . A );
 $x( 'DELETE FROM activity_tracks WHERE cs_user_id = ' . A );
 $x( 'UPDATE fitfiles SET cs_user_id = ' . B . ' WHERE file_id = ' . ( FILE0 + 3 ) );
 check( $p->reprocess_fit_file( FILE0 + 3, false )['status'] == 'parsed' && $efforts( 3 ) == [] && $track( 3 ) == [] && $p->has_ai_client( A ) === true && $p->has_ai_client( B ) === false, 'the past of a user who never connected a client, nor asked: nothing' );
-check( $p->save_activity_efforts( FILE0 + 3, $doc ) === 4 && $efforts( 3 ) == $full && $p->save_activity_tracks( FILE0 + 3, $doc ) === 0 && $track( 3 ) == [], 'a new file of theirs: best efforts, never a track' );
+check( $p->save_activity_efforts( FILE0 + 3, $doc ) === $all && $efforts( 3 ) == $full && $p->save_activity_tracks( FILE0 + 3, $doc ) === 0 && $track( 3 ) == [], 'a new file of theirs: best efforts, never a track' );
 $x( 'UPDATE activity_efforts SET efforts_version = 0 WHERE file_id = ' . ( FILE0 + 3 ) );
 check( $p->reprocess_fit_file( FILE0 + 3, false )['status'] == 'parsed' && $p->fit_file_is_current( FILE0 + 3, false, [ 'activity_efforts' ] ) && $track( 3 ) == [], 'once there, they are brought up to date with the rest' );
 $x( 'DELETE FROM activity_efforts WHERE file_id = ' . ( FILE0 + 3 ) );

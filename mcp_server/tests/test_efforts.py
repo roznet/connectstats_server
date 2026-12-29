@@ -84,6 +84,21 @@ async def test_skiing_filed_as_another_sport_by_the_watch(store, add):
     assert (await call(store, metric="hr", start_date="2026-05-01"))["best_efforts"][0]["activity_id"] == resort
 
 
+async def test_the_power_of_a_foot_pod_is_its_own_metric(store, add):
+    a = add(1, MAY, {"power": ([[300, 300, 0, 0]], None), "developer_power": ([[300, 250, 60, 0]], [[300, 260, 90, 0, 45]])}, "RUNNING")
+    b = add(2, MAY + DAY, {"power": ([], None), "developer_power": ([[300, 255, 0, 0]], None)}, "TRAIL_RUNNING")
+    add(3, MAY + 2 * DAY, {"power": ([[300, 310, 0, 0]], None), "developer_power": ([], None)}, "RUNNING")  # no foot pod
+    add(4, MAY + 3 * DAY, {"power": ([[300, 290, 0, 0]], None)}, "RUNNING")  # calculated before there was such a metric
+    add(5, MAY + 4 * DAY, {"developer_power": ([[300, 400, 0, 0]], None)}, "CYCLING")  # the watch said running, the user corrected it
+    pod = await call(store, metric="developer_power", start_date="2026-05-01")
+    best, = pod["best_efforts"]
+    assert (best["avg_power_w"], best["activity_id"], best["across_pauses"]["avg_power_w"]) == (255, b, 260)
+    assert pod["activities"] == {"in_range": 5, "with_metric": 2, "not_calculated": 1} and "never compare" in pod["metric_note"]
+    watch = await call(store, metric="power", sport="RUNNING")
+    assert watch["best_efforts"][0]["avg_power_w"] == 310 and watch["activities"]["with_metric"] == 3
+    assert (await call(store, metric="developer_power", activity_id=a))["best_efforts"][0]["avg_power_w"] == 250
+
+
 async def test_the_best_three(store, add):
     a, b, c, d = (add(i + 1, MAY + i * DAY, {"power": ([[1200, w, 0, 0]], None)}) for i, w in enumerate((250, 270, 250, 260)))
     one, = (await call(store, metric="power"))["best_efforts"]
