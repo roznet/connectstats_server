@@ -47,6 +47,26 @@ python3 test.py schema --config /path/config   # Custom config.php path
 
 Exit codes: `0` = all pass, `1` = failures, `2` = config/setup error.
 
+### In a cloud container (Claude Code on the web)
+
+The suite runs there, `full` included, with a few detours (last done December 2026):
+
+- **Docker** is installed but not started: `nohup dockerd &` as root.
+- **Docker Hub answers 429** to the shared address: `{"registry-mirrors": ["https://mirror.gcr.io"]}` in `/etc/docker/daemon.json`.
+- **The `app` image doesn't build**, as apt can't reach Debian's mirrors. Build a stand-in from `php:8.5-apache`, tagged
+  `connectstats-app:latest` and `connectstats-test:latest`:
+  - `docker-php-ext-install mysqli` works offline; `zip` needs the libzip and zlib development files, copied from Ubuntu packages
+    (`apt-get download`, `dpkg-deb -x`). Without `zip`, `full` stops in the bug report tests
+  - `ps`, `pgrep`, `pkill` and Python with their libraries, copied from `python:3.12-trixie`; `mysql-connector-python` installed
+    on the host with `pip --target`
+  - `supercronic` and `fitjson` from their GitHub releases
+- **The MCP image**: pip fails on the proxy's certificate. Make a local base, the pinned Python image plus the container's CA
+  bundle, and pass it with `--network host --build-context <pinned image>=docker-image://<local base>`.
+- **Start without building**: `docker compose up -d --no-build`, with `data/` owned by 2000:2000. `stack.py` always passes
+  `--build`: replace it with `--no-build` in a small wrapper of your own, not in the repo.
+
+Say in the PR that a stand-in image was used: CI runs the real one.
+
 ## Configuration
 
 ### The config.php Requirement
