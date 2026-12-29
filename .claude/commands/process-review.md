@@ -83,6 +83,9 @@ you reject one.
 
 **Clean review and green tests** → ready for `/land-pr <n>`.
 
+**In the cloud** → the Mac lands and deploys it: once CI and the review have settled, post `## Handoff → Mac`
+(`designs/cloud-handoff.md`), set the `mac` label, then stop pushing to the branch.
+
 ## Guardrails
 
 - **Never merge.** That is the user's call, through `/land-pr`.

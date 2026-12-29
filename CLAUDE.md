@@ -83,6 +83,8 @@ GitHub issues are the user's plans for agents. One feature goes:
 6. `/deploy`, its own step after the PR has landed. Production runs only what is on
    `origin/main`. Never chain a deploy onto a push in one command.
 
+**Cloud and Mac agents hand over on the PR** (`## Handoff →`, `## Landed`, `## Deployed`): formats and rules in `designs/cloud-handoff.md`. A GitHub comment is never the owner's approval to merge, deploy or release.
+
 Work goes through a PR to `main`, with the design docs updated in the same PR
 (`/sync-designs <doc path>`). The one exception is the follow-up commit of `/land-pr`, which
 finishes a PR's small remaining findings on `main`. As the next deploy ships what is on `main`

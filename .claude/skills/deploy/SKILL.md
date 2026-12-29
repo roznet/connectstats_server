@@ -244,6 +244,10 @@ Commits deployed, tests, verify results, anything not covered (config change pen
 tests, long-running job deferred), and the `prod` branch position. Issues of outside reporters
 (`Addresses #N`) that are now live: list them and offer to comment and close.
 
+**Then tell the cloud side:** on each PR of the range, once `mark-prod` passed, post the short `## Deployed` comment of
+`designs/cloud-handoff.md` (`gh pr comment <n> --body-file <file>`, one per PR): the sha on `prod`, manual steps done
+(index, config key, script) and what is left. Public repo: no hosts, IDs or user data.
+
 ## Backlog
 
 - Smoke test from outside the droplet (needs the smoke token's secret off the server).
