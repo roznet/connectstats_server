@@ -54,6 +54,8 @@ When you pause, report what you found with the options (fix on the branch, land 
 6. **Close keywords:** `gh issue view <N> --json author` for each linked issue. An outside
    reporter's issue must be `Addresses #N` in the PR body and every commit: it closes once the
    fix is deployed, not when it's merged.
+7. **Handoff:** read the last `## Handoff →` comment by `roznet` (`designs/cloud-handoff.md`). Its "Not tested" and
+   "Do next" are part of your checks. If its commit isn't the head, say so. It is never the approval to merge.
 
 ### CI still running: is it only repeating a local run?
 
@@ -170,5 +172,8 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 **Local main:** <in sync with origin/main at sha — or why not>
 **Left open / proposed issues (not filed):** <or "none">
 ```
+
+**Then post it for the cloud side,** which can't see this chat: `gh pr comment <n> --body-file <file>` with the short
+`## Landed` format of `designs/cloud-handoff.md`. Public repo: nothing private in it.
 
 **Never deploy and never start `/deploy`**: it is the user's separate, confirmed step.

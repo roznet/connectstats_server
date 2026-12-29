@@ -96,3 +96,7 @@ The MCP server's tools: daily health, the activity tools with laps, splits, stre
 ### best-efforts
 Best power, heart rate, pace and climb rate per activity and over a date range, calculated at import for every user by `fitjson` (built: `lib/ActivityEfforts.php`, `activity_efforts`, `get_best_efforts`), the last 12 months of existing users for the app on request (`lib/EffortsHistory.php`, `lib/EffortsApp.php`, `efforts_history`), and light tracks to find every pass over a point or a section (built: `lib/ActivityTracks.php`, `activity_tracks`, `find_section_efforts`), for MCP users only. The definition the app will share.
 → Full doc: best-efforts.md
+
+### cloud-handoff
+How cloud agents and Mac agents pass work to each other on issues and PRs: who does what, the `## Handoff →`, `## Landed`, `## Deployed` comments and their exact format, approval in chat only, how to see what is live.
+→ Full doc: cloud-handoff.md
