@@ -108,21 +108,38 @@ def parse_ts(s: str) -> datetime | None:
 
 # --- what the code says, read from git ----------------------------------------------------
 
-_KEY = re.compile(r"api_config\s*(?:\[|,)\s*['\"](\w+)['\"]|config_int\(\s*['\"](\w+)['\"]")
+_KEY = re.compile(r"api_config\s*(?:\[|,)\s*['\"](\w+)['\"]|(?:config_int|_in_setting)\(\s*['\"](\w+)['\"]")
+_SAMPLE_KEY = re.compile(r"^\s*(?://\s*)?'(\w+)'\s*=>", re.M)
 
 
 def config_keys(text: str) -> set[str]:
     return {a or b for a, b in _KEY.findall(text)}
 
 
+def sample_keys(text: str) -> set[str]:
+    """The keys config.sample.php documents, commented out or not."""
+    return set(_SAMPLE_KEY.findall(text))
+
+
 def config_keys_at(sha: str) -> set[str]:
-    out = git("grep", "-hE", r"api_config|config_int\(", sha, "--", "api/*.php", "bugreport/*.php")
-    return config_keys(out.stdout)
+    """Read by the code, or documented in the sample: a key read through a constant or a variable is only seen there."""
+    out = git("grep", "-hE", r"api_config|config_int\(|_in_setting\(", sha, "--", "api/*.php", "bugreport/*.php")
+    return config_keys(out.stdout) | sample_keys(git("show", f"{sha}:api/config.sample.php").stdout)
 
 
 def schema_version_at(sha: str, path: str) -> int | None:
     m = re.search(r"\$schema_version\s*=\s*(\d+)", git("show", f"{sha}:{path}").stdout)
     return int(m.group(1)) if m else None
+
+
+def schema_check(got, old, want) -> tuple[str, str, str]:
+    """Status, value and note for the schema version of the server, `old` being what the code before the deploy expects."""
+    if got == want:
+        return OK, got, ""
+    if got is not None and old is not None and want is not None and got == old < want:
+        return UNKNOWN, got, (f"{want} not applied yet: a Garmin push or a login does it, not the status or smoke test "
+                              "requests. Run verify again; still so after a push: the upgrade fails")
+    return PROBLEM, got, f"the code expects {want}"
 
 
 def areas(changed: list[str]) -> set[str]:
@@ -481,7 +498,7 @@ def cmd_preflight(a) -> Report:
         old, new = schema_version_at(server, path), schema_version_at(target, path)
         if old != new:
             rep.add("schema version", WARN, f"{path} v{old} -> v{new}",
-                    "applied by the first request after the deploy")
+                    "applied by the first Garmin push or login after the deploy")
 
     try:
         conf = json.loads(s["config"])
@@ -618,9 +635,6 @@ def cmd_verify(a) -> Report:
                 "; ".join(bad))
         rep.add("revision", OK if h["revision"] == a.target_sha else PROBLEM, h["revision"][:7],
                 "" if h["revision"] == a.target_sha else "the new image is not the one answering")
-        want, got = schema_version_at(a.target_sha, "api/shared.php"), h["checks"]["db"]["schema_version"]
-        rep.add("schema version", OK if got == want else PROBLEM, got,
-                "" if got == want else f"the code expects {want}")
         alive, expected = queue.get("workers_alive"), queue.get("workers_expected")
         rep.add("queue workers", OK if alive and alive >= expected else PROBLEM, f"{alive}/{expected}")
     api = get_json(f"{a.base_url}/api/status/api")
@@ -638,6 +652,10 @@ def cmd_verify(a) -> Report:
     if "end" not in s:
         rep.add("server", UNKNOWN, a.host, (r.stderr or r.stdout).strip()[-200:])
         return rep
+    # Read again, after the rest: traffic since the first answer may have applied the upgrade
+    db = get_json(f"{a.base_url}/api/status/health").get("checks", {}).get("db", {})
+    rep.add("schema version", *schema_check(db.get("schema_version"), schema_version_at(a.server_sha, "api/shared.php"),
+                                            schema_version_at(a.target_sha, "api/shared.php")))
     rep.add("server HEAD", OK if s["head"] == a.target_sha else PROBLEM, s["head"][:7])
 
     seen = set()

@@ -17,6 +17,22 @@ class Deploy(unittest.TestCase):
         php = """$this->api_config['a'] ?? 1; $api_config[ "b" ]; $this->config_int('c', 90);
                  new sql_helper( $api_config, 'db_queue' ); $other['d'];"""
         self.assertEqual(deploy.config_keys(php), {"a", "b", "c", "db_queue"})
+        self.assertEqual(deploy.config_keys("$this->process->is_user_in_setting('e', $id); users_in_setting(self::SETTING)"), {"e"})
+
+    def test_sample_keys(self):
+        sample = """    'database' => '',
+    's3_secret_key'=> '',
+    // Who may ask, a list or 'all'. Default: nobody
+    //'efforts_history_allowed_users' => array( ),
+    // 'spaced' => 1,"""
+        self.assertEqual(deploy.sample_keys(sample), {"database", "s3_secret_key", "efforts_history_allowed_users", "spaced"})
+
+    def test_schema_check(self):
+        self.assertEqual(deploy.schema_check(22, 21, 22)[0], deploy.OK)
+        self.assertEqual(deploy.schema_check(21, 21, 22)[0], deploy.UNKNOWN)  # not applied yet: mark-prod must wait
+        self.assertEqual(deploy.schema_check(20, 21, 22)[0], deploy.PROBLEM)
+        self.assertEqual(deploy.schema_check(22, 22, 21)[0], deploy.PROBLEM)  # rolled back
+        self.assertEqual(deploy.schema_check(None, 21, 22)[0], deploy.PROBLEM)
 
     def test_long_running(self):
         ps = """  PID  PPID ELAPSED COMMAND

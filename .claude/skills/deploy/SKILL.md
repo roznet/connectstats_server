@@ -113,8 +113,10 @@ One command per tool call, read each result before the next.
    whose base has a newer build (`~/scripts/bin/security_audit.py`, `images`).
    If the output mentions recreating `db` or `caddy`, stop and find out why.
 3. `mcp` and `fit-reader`, only where preflight said `running` (for `off`, only the build). `fit-reader` has no build of
-   its own: it takes the image of `app`, so every deploy recreates it. After `app`, whose first
-   request updates the schema: `curl -fsS https://connectstats.app/prod/api/status/health`.
+   its own: it takes the image of `app`, so every deploy recreates it. After `app`. A new schema is
+   applied by the first Garmin push, login or script, not by a status request. If the range has one, apply it now:
+   `docker compose exec -T worker sh -c "cd /var/www/html/prod/api/connectstats && php efforts_history.php --status"`
+   on the server, then `schema_version` in `curl -fsS https://connectstats.app/prod/api/status/health`.
    ```bash
    ssh brice@connectstats.app 'cd ~/connectstats_server && docker compose build -q mcp'
    ```
