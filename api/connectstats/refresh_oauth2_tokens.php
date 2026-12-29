@@ -29,9 +29,9 @@
  *
  * Usage: php refresh_oauth2_tokens.php [--days=N] [--dry-run]   (from api/connectstats)
  *
- * Access tokens are refreshed on demand when a download needs one, but downloads are skipped
- * for users idle over 45 days, so their refresh token (3 months) would expire unused and they
- * would have to log in again. This refreshes every user whose refresh token expires within
+ * Access tokens are refreshed on demand when a download needs one, but a user can go without a
+ * new activity for longer than their refresh token lasts (3 months): it would expire unused and
+ * they would have to log in again. This refreshes every user whose refresh token expires within
  * --days (default 30). Every refresh returns a new refresh token with a new expiry.
  *
  * A refresh Garmin rejects for good removes that user's credentials (GarminOAuth2::refresh_user):

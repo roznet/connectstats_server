@@ -1,7 +1,8 @@
 <?php
 /**
  *  A downloaded FIT file whose write to S3 fails is stored in the database, and read from there
- *  (GarminProcess::file_callback_one, data_from_asset_row).
+ *  (GarminProcess::file_callback_one, data_from_asset_row). Files of inactive users are downloaded too,
+ *  a skipped file has its reason in error_fitfiles, and fitfiles_report.php shows it.
  *
  *      php setup/test_storage_db.php   # exit code 0 when all pass
  *
@@ -23,14 +24,22 @@ function check( $cond, $name, $detail = '' ){
 /** Garmin's answer, without Garmin */
 class StubAuth {
     public $data;
+    public $calls = 0;
     function get_url_data_for_user( $url, $user ){
+        $this->calls++;
         return $this->data;
     }
 }
 
 function cleanup( $sql ){
+    foreach( [ 'error_fitfiles', 'error_assets' ] as $table ){
+        if( $sql->table_exists( $table ) ){
+            $sql->execute_query( sprintf( "DELETE FROM %s WHERE JSON_EXTRACT(json, '$.file_id') IN (SELECT file_id FROM fitfiles WHERE cs_user_id = %d)", $table, USER ) );
+        }
+    }
+    $sql->execute_query( "DELETE FROM user_deletions WHERE userId = 'storage-test'" );
     $sql->execute_query( sprintf( "DELETE FROM assets WHERE tablename = 'fitfiles' AND file_id IN (SELECT file_id FROM fitfiles WHERE cs_user_id = %d)", USER ) );
-    foreach( [ 'fitfiles', 'tokens', 'users_usage', 'users' ] as $table ){
+    foreach( [ 'activities', 'fitfiles', 'tokens', 'users_usage', 'users' ] as $table ){
         $sql->execute_query( sprintf( 'DELETE FROM %s WHERE cs_user_id = %d', $table, USER ) );
     }
 }
@@ -48,9 +57,9 @@ $p->auth = new StubAuth();
 $p->auth->data = "\x0e\x10\x00\x00\x00\x00\x00\x00.FIT\x00\x00" . implode( '', array_map( 'chr', range( 0, 255 ) ) );
 $p->api_config['garmin_callback_origins'] = [ 'https://apis.garmin.com' ];
 
-function callback( $p, $sql, $summary ){
+function callback( $p, $sql, $summary, $start = NULL ){
     $sql->insert_or_update( 'fitfiles', [ 'cs_user_id' => USER, 'userId' => 'storage-test', 'summaryId' => $summary, 'fileType' => 'FIT',
-                                          'startTimeInSeconds' => time(), 'callbackURL' => 'https://apis.garmin.com/wellness-api/rest/activityFile?id=1' ] );
+                                          'startTimeInSeconds' => $start ?? time(), 'callbackURL' => 'https://apis.garmin.com/wellness-api/rest/activityFile?id=1' ] );
     $file_id = $sql->insert_id();
     ob_start();
     @$p->file_callback_one( 'fitfiles', $file_id );
@@ -77,6 +86,58 @@ $p->api_config['save_to_s3_bucket'] = "localhost:$dir";
 check( ! empty( $row['path'] ) && $row['data'] === null, 'storage works: a path, no data in the database', $row['path'] ?? null );
 check( $p->data_from_asset_row( $row ) === $p->auth->data, 'storage works: the file reads back' );
 check( strpos( $log, 'S3 write failed' ) === false, 'storage works: nothing logged as failed', $log );
+
+// A user who hasn't opened the app for a year: Garmin's link expires, so their file is downloaded now or never
+$sql->execute_query( sprintf( "UPDATE users_usage SET last_ts = NOW() - INTERVAL 365 DAY WHERE cs_user_id = %d", USER ) );
+[ $row, $log, $file_id ] = callback( $p, $sql, 990401003 );
+check( ! $p->user_is_active( USER ) && ! empty( $row['asset_id'] ), 'inactive user: downloaded', $row );
+check( ! $p->should_fit_extract( $file_id ), 'inactive user: not extracted' );
+
+// Files that are not downloaded say why, once per file
+$skips = function( $file_id ) use ( $sql ){
+    return array_column( $sql->table_exists( 'error_fitfiles' ) ? $sql->query_as_array( sprintf( "SELECT message FROM error_fitfiles WHERE json = '{\"file_id\":%d}'", $file_id ) ) : [], 'message' );
+};
+check( $skips( $file_id ) === [], 'downloaded: no reason recorded' );
+$p->api_config['ignore_activities_months_threshold'] = 12;
+$calls = $p->auth->calls;
+[ $row, $log, $old_file ] = callback( $p, $sql, 990401004, time() - 500 * 86400 );
+check( empty( $row['asset_id'] ) && $p->auth->calls == $calls && $p->status->success(), 'old activity: skipped, not an error', $p->status->messages );
+@$p->file_callback_one( 'fitfiles', $old_file );
+check( $skips( $old_file ) === [ 'skipped: activity older than 12 months' ], 'old activity: one reason after two tries', $skips( $old_file ) );
+
+$sql->execute_query( sprintf( 'UPDATE tokens SET userAccessTokenSecret = NULL WHERE cs_user_id = %d', USER ) );
+[ $row, $log, $no_login ] = callback( $p, $sql, 990401005 );
+check( empty( $row['asset_id'] ) && $skips( $no_login ) === [ 'skipped: no Garmin credentials for the user' ], 'no credentials: reason recorded', $skips( $no_login ) );
+$sql->execute_query( sprintf( "UPDATE fitfiles SET startTimeInSeconds = %d WHERE file_id = %d", time() - 500 * 86400, $no_login ) );
+@$p->file_callback_one( 'fitfiles', $no_login );
+check( $skips( $no_login ) === [ 'skipped: activity older than 12 months' ], 'another reason later: the latest is kept', $skips( $no_login ) );
+$sql->execute_query( sprintf( "UPDATE tokens SET userAccessTokenSecret = 'x' WHERE cs_user_id = %d", USER ) );
+
+// Someone who asked to be deleted: nothing comes back, and nothing is written about them
+$sql->insert_or_update( 'user_deletions', [ 'cs_user_id' => USER, 'userId' => 'storage-test', 'requested_at' => time(), 'next_try_at' => time() + 300 ] );
+$calls = $p->auth->calls;
+[ $row, $log, $deleted ] = callback( $p, $sql, 990401006 );
+check( empty( $row['asset_id'] ) && $p->auth->calls == $calls && $skips( $deleted ) === [], 'user being deleted: not downloaded, not recorded', $skips( $deleted ) );
+$sql->execute_query( "DELETE FROM user_deletions WHERE userId = 'storage-test'" );
+
+// The report
+$sql->execute_query( sprintf( 'UPDATE users_usage SET last_ts = NOW() WHERE cs_user_id = %d', USER ) );
+$sql->execute_query( sprintf( 'INSERT INTO activities (cs_user_id, file_id, summaryId, startTimeInSeconds) SELECT cs_user_id, file_id, summaryId, startTimeInSeconds FROM fitfiles WHERE cs_user_id = %d', USER ) );
+$sql->execute_query( sprintf( "UPDATE fitfiles SET created_ts = NOW() - INTERVAL 40 DAY WHERE file_id = %d", $deleted ) );
+$p->status->clear( 'assets' );
+$p->status->error( 'Bearer call failed http=410' );
+$p->status->error( 'Bearer call failed http=410' );
+$p->status->record( $sql, [ 'tablename' => 'fitfiles', 'file_id' => $deleted ] );
+$report = function( $args ){
+    exec( 'cd ../connectstats && php fitfiles_report.php ' . $args . ' 2>&1', $out, $code );
+    return $code == 0 ? implode( "\n", $out ) : "exit $code: " . implode( "\n", $out );
+};
+$out = $report( sprintf( '--months=24 --user=%d', USER ) );
+check( preg_match( '/^total +6 +3$/m', $out ) && preg_match( '/^ +2  skipped: activity older than 12 months$/m', $out )
+       && preg_match( '/^ +1  Bearer call failed http=410$/m', $out ), 'report of a user: files, missing, reasons', $out );
+check( preg_match( sprintf( '/^ +%d +4 +1 /m', USER ), $report( '--limit=1000' ) ), 'report of all users', $report( '--limit=1000' ) );
+$out = $report( '--link-lifetime' );
+check( preg_match( '/^later +0 +1 +0$/m', $out ) && preg_match( '/^up to 1 hour +[1-9]/m', $out ), 'report of link lifetime', $out );
 
 cleanup( $sql );
 if( is_dir( $dir ) ){

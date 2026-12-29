@@ -39,7 +39,7 @@ Health data uses the same windows and tasks (see "Health backfill" below).
 
 **Trigger.** `register_user_oauth2` calls `maybe_start_initial_backfill` at each login, so the
 login answer can already say that a permission is missing. The login is first recorded as use of
-the app (`record_daily_use`, `users_usage`): files of inactive users are skipped, and the
+the app (`record_daily_use`, `users_usage`): files of inactive users aren't extracted, and the
 backfill's can arrive before the first search. Also, `record_usage` (called by `search`, `json` and `file` after a successful,
 authenticated request) already writes `users_usage` once a day per user. That branch, which
 also runs on the user's very first request, calls `maybe_start_initial_backfill`. So the check

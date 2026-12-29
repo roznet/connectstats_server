@@ -75,7 +75,8 @@ $api_config = array(
     //'garmin_callback_origins' => array( 'https://apis.garmin.com', 'https://healthapi.garmin.com' ),
 
     // OPTIONAL Config
-    // Days without using the app after which FIT files are no longer downloaded (default 180)
+    // Days without using the app after which FIT files are no longer extracted (no session, weather or
+    // efforts) and no push is sent (default 180). The files themselves are always downloaded
     //'active_user_days' => 180,
     // A path to a tmp directory to use, in case the default directory can't be used
     // For permissions issues. by default save in 'tmp'  in current dir

@@ -178,43 +178,10 @@ $data = $row['data'];
 
 Location: `api/shared.php` (`GarminProcess` class)
 
-The storage selection logic is primarily managed within the `GarminProcess::file_callback_one($table, $cbid)` method:
-
-```php
-function file_callback_one($table, $cbid) {
-    // ... (retrieve file metadata and callbackURL)
-
-    if (isset($this->api_config['save_to_s3_bucket'])) {
-        $bucket = $this->api_config['save_to_s3_bucket'];
-        // Download data from Garmin's callbackURL using OAuth
-        $data = $this->get_url_data($url, $userAccessToken, $userAccessTokenSecret);
-
-        if ($data) {
-            // This method handles both 'localhost:' (local filesystem) and actual S3 buckets
-            $this->save_to_s3_bucket($bucket, $s3_path_generated, $data);
-
-            // Insert reference into assets_s3 table
-            $this->sql->insert_or_update('assets_s3', array(
-                'file_id' => $cbid,
-                'tablename' => $table,
-                'path' => sprintf('s3:%s', $s3_path_generated) // Stored path prefix indicates S3/local
-            ));
-        }
-    } else {
-        // If 'save_to_s3_bucket' is NOT configured, store directly in MySQL 'assets' table
-        $data = $this->get_url_data($url, $userAccessToken, $userAccessTokenSecret);
-        if ($data) {
-            $this->sql->insert_or_update('assets', array(
-                'file_id' => $cbid,
-                'tablename' => $table,
-                'filename' => $generated_filename,
-                'data' => $data // Binary data stored here
-            ));
-        }
-    }
-    // ...
-}
-```
+`GarminProcess::file_callback_one($table, $cbid)` downloads a file ([garmin-integration](garmin-integration.md), "Callback URL
+Download") and `save_file_data($table, $cbid, $path, $data)` stores it: at `$path` in `save_to_s3_bucket` when that is set, else
+(or when the bucket refuses the write, as Garmin's link expires) in `assets.data`. Either way the file has a row in `assets`,
+and `fitfiles.asset_id` points to it.
 
 The actual `GarminProcess::save_to_s3_bucket($bucket, $path, $data)` method then handles the distinction between `localhost:` (local filesystem) and S3 for writing the file and potentially caching locally.
 
