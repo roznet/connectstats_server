@@ -23,6 +23,7 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 | Metric | Points |
 |---|---|
 | `power` | 5, 15, 30 s, 1, 2, 3, 5, 8, 10, 12, 20, 30, 45, 60, 90 min, 2, 3 h |
+| `developer_power` (running) | the same as `power` |
 | `hr` | the same, from 1 min |
 | `pace` (on foot) | 400 m, 1 km, 1 mile, 5 km, 10 km, half marathon, 30 km, marathon |
 | `climb_rate` | 10, 20, 30, 60, 90 min, 2 h |
@@ -34,6 +35,7 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 - **Standing still without a pause counts**, as 0 W: many riders don't pause at a red light. Each point says how many of its seconds were standing still. So rides in traffic say more about 1 to 5 min than about 20 min.
 - A hole of more than 30 s in the recording ends a window, like a pause (`MAX_WEIGHT_S` of the streams).
 - **Power above 2,500 W is ignored** as a sensor error. To check on real rides.
+- **The power of a foot pod has its own curve**, `developer_power`: below.
 - **Heart rate is calculated for every source**, and each point says `strap`, `wrist` or `unknown`. The tool can filter: a wrist sensor can jump and set false bests.
 - **A heart rate above 220 bpm is a sensor error**, and so are the readings next to it, one after the other, as long as they are above 185: a hole (version 5). A strap that reads 235 also reads 210 in the same minute, and either would be a best. On 6,253 activities of one account it changes 13, and the best minute goes from 228 to 210 bpm. What stays under 220 all along can't be told from a hard effort.
 - No smoothing, no monotonic correction, no cap at the activity's maximum: an exact curve can rise slightly in places.
@@ -44,6 +46,15 @@ Answer "is my 5 min power better than six weeks ago?" and "every time I climbed 
 - **Time spent too fast to be on foot is a hole**, for pace and climb rate: below.
 - A missing value is bridged for up to 30 s. **Power of 0 in every record is a device without a meter**, not an effort of 0 W.
 - Of equal windows, the earliest. Values to 0.1 (W, bpm, s, m/h).
+
+### Foot pod power
+
+A foot pod (Stryd) and a watch that estimates running power are two measures, and don't compare: in one curve, changing from one to the other would look like fitness gained or lost. So they are two metrics (issue #109, version 6), with the same durations, limit and rules. A file with both gives both curves, each from its own field, and one never fills in for the other.
+
+- **Any developer power field counts**, not only Stryd's (decided 2026-12-28 and 29). `fitjson` calls it `developer_power` when the field says that it is FIT's power, whatever its own name, else `developer_Power` when that is its name. The first one that has a value is read. **So a Garmin Connect IQ running power field and a Stryd share this curve**: a runner who changed between those two still has both in it. The files tell them apart (the application id), the stored curves don't.
+- **Runs only**: FIT's sport `running`, trail and treadmill included. A power of another app on a ride has no curve, nor one on a walk or a hike.
+- 0 W in every record is a foot pod that wasn't there, as for `power`.
+- **Not in the streams**: `get_streams` and `get_interval_stats` read the field `power` only, so the numbers of a foot pod effort can't be looked at with them. The tool says so.
 
 ### Too fast to be on foot
 
@@ -91,7 +102,7 @@ When a watch finds the GPS again, the distance catches up: a few hundred metres 
 
 ### How it is proved
 
-`setup/efforts_cases/*.json`: 22 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a cable car, a jump of the altitude, a wrong heart rate, a marathon). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` runs these and random activities through the binary (`fitjson efforts`, which takes columns instead of a FIT file), and checks some values worked out by hand. FitFileParser has a copy of the files and runs them too.
+`setup/efforts_cases/*.json`: 25 invented activities, each with its input columns and the expected curves (pauses, holes, multisport, sensor errors, no power meter, a drive in a hike, the distance that jumps, runs ahead or catches up, a cable car, a jump of the altitude, a wrong heart rate, a marathon, a foot pod alone, next to the watch's power, and on a ride). `setup/efforts_reference.php` calculates the expected values second by second, trying every window, and shares nothing with the real code; `--write` makes the files again. `setup/test_activity_efforts.php` runs these and random activities through the binary (`fitjson efforts`, which takes columns instead of a FIT file), and checks some values worked out by hand. FitFileParser has a copy of the files and runs them too.
 
 ### Why not the app's algorithm
 
@@ -260,6 +271,7 @@ Tracks, in the cloud: 0.16 s for a 12-hour file. A search over 3,000 tracks of 6
 - A better value across pauses is next to the unbroken one, in `across_pauses`.
 - Dates and sport are the activity's (`activities`), as in the other tools. Rows are found by the index, then by `file_id` for the few activities whose Garmin start time isn't the file's.
 - Without a sport, power on foot and on a bike are mixed: the answer says to ask for one sport.
+- `developer_power` is asked for by name, and the answer says not to compare it with `power`. An activity that Garmin's type doesn't call a run has none, as for pace.
 - **`top`** (1 to 10): `next_best` adds rank 2 and on. One effort per activity, as only its best window is stored; overlapping windows of one ride would fill the list anyway. It never goes over a pause, so marathons with a stop are missing from it: `next_best_across_pauses` is the ranking that allows them, shown when it differs. Not with `activity_id`.
 - Two periods are two calls.
 - A higher heart rate curve isn't better fitness, only a harder effort. The tool's description says so.

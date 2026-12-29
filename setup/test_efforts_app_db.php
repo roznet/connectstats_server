@@ -152,17 +152,17 @@ $run = [ EffortsHistory::TASK, NULL ];
 
 fwrite( STDOUT, "Import\n" );
 $file( 1, QUIET, 1, $fit );
-check( $p->save_activity_efforts( FILE0 + 1, $doc ) === 4 && $p->save_activity_tracks( FILE0 + 1, $doc ) === 0 && $have( QUIET ) == [ 1 ] && $have( QUIET, 'activity_tracks' ) == [], 'without an AI client: curves, no track' );
+check( $p->save_activity_efforts( FILE0 + 1, $doc ) === count( ActivityEfforts::METRICS ) && $p->save_activity_tracks( FILE0 + 1, $doc ) === 0 && $have( QUIET ) == [ 1 ] && $have( QUIET, 'activity_tracks' ) == [], 'without an AI client: curves, no track' );
 $a = $app->curves( QUIET, '' );
 check( $a['state'] == 'none' && $a['data_since'] === NULL && $a['files_total'] === NULL && count( $a['curves'] ) == 1 && $row( QUIET ) === NULL, 'never asked: none, with the curves of new files, and reading is not asking', $a );
 $c = $a['curves'][0];
 check( array_keys( $a ) == [ 'state', 'files_done', 'files_total', 'data_since', 'efforts_version', 'reset', 'curves', 'cursor', 'more' ] && $a['reset'] === true
        && array_keys( $c ) == [ 'file_id', 'activity_id', 'efforts_version', 'sessions' ] && $c['activity_id'] === $activity[1] && $c['efforts_version'] === ActivityEfforts::VERSION
-       && array_keys( $c['sessions'][0] ) == [ 'session', 'start_ts', 'power', 'hr', 'pace' ] && $c['sessions'][0]['start_ts'] === 1646136217, 'the shape of an answer', $a );
-check( $c['sessions'][0]['power'] === [ 'points' => [], 'joined' => [] ] && $c['sessions'][0]['hr']['points'][0][0] === 60, 'not recorded is an empty list', $c );
+       && array_keys( $c['sessions'][0] ) == [ 'session', 'start_ts', 'power', 'developer_power', 'hr', 'pace' ] && $c['sessions'][0]['start_ts'] === 1646136217, 'the shape of an answer', $a );
+check( $c['sessions'][0]['power'] === [ 'points' => [], 'joined' => [] ] && $c['sessions'][0]['developer_power'] === [ 'points' => [], 'joined' => [] ] && $c['sessions'][0]['hr']['points'][0][0] === 60, 'not recorded is an empty list', $c );
 $x( 'UPDATE activity_efforts SET points = NULL, joined = NULL WHERE file_id = ' . ( FILE0 + 1 ) );
 $s = $app->curves( QUIET, '' )['curves'][0]['sessions'][0];
-check( $s['power'] === NULL && $s['hr'] === NULL && $s['pace'] === NULL, 'not calculated is null', $s );
+check( $s['power'] === NULL && $s['developer_power'] === NULL && $s['hr'] === NULL && $s['pace'] === NULL, 'not calculated is null', $s );
 
 check( $history->new_user( FRESH ) && $app->curves( FRESH, '' )['state'] == 'ready' && $p->taken() == [], 'a new user is ready from the start' );
 $a = $app->curves( FRESH, '' );
@@ -328,7 +328,7 @@ check( $a['state'] === 'not_offered' && $a['files_total'] === NULL && $a['data_s
 check( $app->start( QUIET ) === [ 'state' => 'not_offered', 'files_done' => NULL, 'files_total' => NULL, 'data_since' => NULL ] && $row( QUIET ) === NULL && $p->taken() == [], 'asking anyway starts nothing', $row( QUIET ) );
 $file( 2, QUIET, 0, $fit );
 $new_curves = $p->save_activity_efforts( FILE0 + 2, $doc );
-check( $new_curves === 4 && $have( QUIET ) == [ 1, 2 ], 'and new files still get theirs', $new_curves );
+check( $new_curves === count( ActivityEfforts::METRICS ) && $have( QUIET ) == [ 1, 2 ], 'and new files still get theirs', $new_curves );
 foreach( [ NULL, [], '', 'ALL', (string)QUIET, QUIET, true, [ 'all' ], [ true, [ QUIET ] ], [ OLD ] ] as $value ){
     $setting( $value );
     check( $state( QUIET ) === 'not_offered', 'not with ' . json_encode( $value ) );

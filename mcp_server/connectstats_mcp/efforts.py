@@ -20,7 +20,7 @@ class Metric:
     better: int = 1  # -1: less is better
 
 
-METRICS = {"power": Metric("avg_power_w"), "hr": Metric("avg_hr_bpm"), "pace": Metric("time_s", -1), "climb_rate": Metric("climb_rate_m_per_h")}
+METRICS = {"power": Metric("avg_power_w"), "developer_power": Metric("avg_power_w"), "hr": Metric("avg_hr_bpm"), "pace": Metric("time_s", -1), "climb_rate": Metric("climb_rate_m_per_h")}
 DISTANCES = {400: "400 m", 1000: "1 km", 1609.344: "1 mile", 5000: "5 km", 10000: "10 km", 21097.5: "half marathon", 30000: "30 km", 42195: "marathon"}
 SOURCES = {m.key: COMPUTED for m in METRICS.values()} | {"avg_pace": COMPUTED, "standing_still_s": COMPUTED, "paused_s": MEASURED, "hr_source": COMPUTED}
 
@@ -33,15 +33,19 @@ TOP_NOTE = ("next_best: rank 2 and on, one effort per activity, its best one. Ne
 METRIC_NOTES = {
     "hr": "A higher heart rate isn't better fitness, only a harder effort. A wrist sensor can jump and give a false best: see hr_source",
     "climb_rate": "net climb: the difference in altitude between start and end, per hour",
-    "power": "power on foot and on a bike don't compare: ask for one sport",
+    "power": "power on foot and on a bike don't compare: ask for one sport. The watch's or the power meter's, never a foot pod's: that is developer_power",
+    "developer_power": ("power of a foot pod (Stryd) or another Connect IQ app, on runs. Another measure than power: never compare the two, nor "
+                        "present a change from one to the other as progress. get_streams and get_interval_stats don't have it"),
 }
 
 
 def makes_sense(metric: str, activity_type: str) -> bool:
     """An older watch has no mode for skiing: its file says cycling or running, and only Garmin's type, which the user can
-    correct, knows better. The lifts of a resort are no climb, and only what is on foot has a pace."""
+    correct, knows better. The lifts of a resort are no climb, only what is on foot has a pace, and only a run the power of a foot pod."""
     if metric == "climb_rate":
         return not activity_type.upper().startswith("RESORT_")
+    if metric == "developer_power":
+        return "RUN" in activity_type.upper()
     return metric != "pace" or has_pace(activity_type)
 
 

@@ -80,11 +80,11 @@ function same( ?array $got, ?array $expected ) : bool {
 }
 
 $files = glob( __DIR__ . '/efforts_cases/*.json' );
-check( 'the shared cases are there', count( $files ) == 22, count( $files ) );
+check( 'the shared cases are there', count( $files ) == 25, count( $files ) );
 foreach( $files as $file ){
     $case = json_decode( file_get_contents( $file ), true );
     $rows = efforts( $case );
-    check( basename( $file ) . ': one row per session and metric', count( $rows ) == count( $case['expected'] ) && count( $rows[0] ) == 4 );
+    check( basename( $file ) . ': one row per session and metric', count( $rows ) == count( $case['expected'] ) && count( $rows[0] ) == count( ActivityEfforts::METRICS ) );
     foreach( $case['expected'] as $index => $curves ){
         foreach( $curves as $metric => $curve ){
             foreach( $curve as $kind => $points ){
@@ -135,6 +135,17 @@ check( 'marathon: before the stop, at 3.9 m/s', $point( $long['pace']['points'],
 check( 'marathon: joined, with 1600 s at 4.4 m/s', abs( $point( $long['pace']['joined'], 42195 )[1] - ( 1600 + ( 42195 - 1600 * 4.4 ) / 3.9 ) ) < 0.11 && $point( $long['pace']['joined'], 42195 )[4] == 60, $long['pace'] );
 check( '3 h: 250 W, and joined with 1600 s at 290 W', $point( $long['power']['points'], 10800 )[1] == 250 && $point( $long['power']['joined'], 10800 )[1] == round( 250 + 40 * 1600 / 10800, 1 ), $long['power'] );
 check( '2 h of climb at 360 m/h', $point( $long['climb_rate']['points'], 7200 )[1] == 360, $long['climb_rate'] );
+$nothing = [ [], null ];
+$curve = function( array $row ){ return [ $row['points'], $row['joined'] ]; };
+$pod = $case( 'foot_pod_only' )[0];
+check( 'a foot pod alone: its 5 min at 310 W, and no power', $point( $pod['developer_power']['points'], 300 ) == [ 300, 310, 400, 0 ] && $curve( $pod['power'] ) === $nothing, $pod['developer_power'] );
+$two = $case( 'foot_pod_and_watch' )[0];
+check( 'both: the watch has its own 5 min', $point( $two['power']['points'], 300 ) == [ 300, 400, 1000, 0 ], $two['power'] );
+check( 'both: and the foot pod its own, joined over the pause', $point( $two['developer_power']['joined'], 300 ) == [ 300, 280, 200, 0, 100 ] && $point( $two['developer_power']['points'], 300 )[1] < 280, $two['developer_power'] );
+$ride = $case( 'foot_pod_on_a_ride' );
+check( 'on a ride: none, only on the run after it', $curve( $ride[0]['developer_power'] ) === $nothing && $point( $ride[0]['power']['points'], 300 )[1] == 210
+    && $point( $ride[1]['developer_power']['points'], 300 )[1] == 260 && $curve( $ride[1]['power'] ) === $nothing, $ride );
+check( 'no foot pod: empty, not NULL', $curve( $case( 'steady_effort' )[0]['developer_power'] ) === $nothing );
 
 // No record at all isn't a metric that wasn't recorded
 $session = [ 'sport' => 'cycling', 'start_time' => 1000, 'total_elapsed_time' => 900 ];
@@ -160,7 +171,7 @@ $refused = function( array $change ) use ( $made ){
     }
     return null;
 };
-check( 'without its efforts: NULL', array_column( ActivityEfforts::from_fit( [ 'efforts' => null ] + $made ), 'points' ) === [ null, null, null, null ] );
+check( 'without its efforts: NULL', array_column( ActivityEfforts::from_fit( [ 'efforts' => null ] + $made ), 'points' ) === array_fill( 0, count( ActivityEfforts::METRICS ), null ) );
 check( 'another version of the definition', $refused( [ 'efforts' => [ 'version' => 4 ] + $made['efforts'] ] ) === 'UnexpectedValueException'
     && $refused( [ 'efforts' => [ 'sessions' => $made['efforts']['sessions'] ] ] ) === 'UnexpectedValueException' );
 check( 'a fitjson that does not know the option', $refused( [ 'efforts' => null, 'efforts_failed' => 'fitjson exit 1: fitjson: unknown option --efforts' ] ) === 'UnexpectedValueException' );
@@ -180,7 +191,7 @@ for( $r = 0; $r < 12; $r++ ){
         if( mt_rand( 0, 20 ) == 0 ){
             $level = [ mt_rand( 0, 5 ) ? mt_rand( 0, 500 ) : 2600, mt_rand( 0, 5 ) ? mt_rand( 90, 180 ) : mt_rand( 180, 240 ), mt_rand( 0, 4 ) ? mt_rand( 31, 60 ) / 10 : 0.0, mt_rand( -3, 6 ) / 10 ];
         }
-        return $level;
+        return $level + [ 5 => $level[1] * 13 % 600 ]; // a foot pod, which counts on the runs only
     }, function() use ( $r ){ return mt_rand( 0, 150 ) ? mt_rand( 1, $r % 2 ? 1 : 8 ) : mt_rand( 20, 50 ); }, $pauses );
     foreach( [ 'power', 'heart_rate', 'distance' ] as $c ){ // values missing here and there
         for( $n = 0; $n < 15; $n++ ){

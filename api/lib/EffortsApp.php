@@ -53,7 +53,7 @@ class EffortsApp {
     const CURSOR_VERSION = 1;
 
     /** Not climb_rate: the app doesn't show it */
-    const METRICS = ['power', 'hr', 'pace'];
+    const METRICS = ['power', 'developer_power', 'hr', 'pace'];
 
     private $process;
     private $sql;
