@@ -71,13 +71,15 @@ pending with what already passed locally:
      `git merge-base --is-ancestor origin/main <head-sha>`): CI tests the branch merged with `main`.
      It doesn't → the run of Step 2, on the rebased head, is the one that counts.
 2. **Same tests?** Read `.github/workflows/tests.yml`, it is the list of what CI runs. The table is
-   from 2026-12-27: where the two differ, the workflow is right, and the table gets fixed in Step 4.
+   from 2026-12-30: where the two differ, the workflow is right, and the table gets fixed in Step 4.
 
    | CI | Local equivalent |
    |---|---|
    | `lint` | `php -l` on the PHP files, `bash -n` on the scripts, `python3 scripts/ops/test_ops.py`, `setup/garmin_history/test_garmin_history.py` in a venv with its `requirements.txt` |
    | `mcp` | the two `docker` commands of the job (`pytest` in a venv is close, not the same) |
-   | `full` | `stack.py test` with **each** of `full`, `all`, `mcp` and `mcp-public` |
+   | `full` | `stack.py test full` and `stack.py test all` |
+   | `stack-mcp` | `stack.py test mcp` |
+   | `stack-mcp-public` | `stack.py test mcp-public` |
 
    Evidence is a result with its count, seen in this session or in the PR's brief with its commit. An
    exit code alone isn't: a pipe or `; echo` hides a failure.
