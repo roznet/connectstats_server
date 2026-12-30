@@ -31,7 +31,7 @@
  *
  * Options:
  *   --dry-run           Show what would be deleted without actually deleting
- *   --days=N            Inactive threshold in days (default: 90)
+ *   --days=N            Inactive threshold in days (default: 365, GarminProcess::INACTIVE_DATA_DAYS)
  *   --batch=N           Process N users per batch (default: 100)
  *   --skip-s3           Skip S3 cleanup (only clean database)
  *   --skip-optimize     Skip OPTIMIZE TABLE at the end
@@ -64,7 +64,7 @@ if (isset($options['help'])) {
     echo "Usage: php cleanup_inactive_users.php [options]\n\n";
     echo "Options:\n";
     echo "  --dry-run           Show what would be deleted without actually deleting\n";
-    echo "  --days=N            Inactive threshold in days (default: 90)\n";
+    echo "  --days=N            Inactive threshold in days (default: " . GarminProcess::INACTIVE_DATA_DAYS . ")\n";
     echo "  --batch=N           Process N users per batch (default: 100)\n";
     echo "  --skip-s3           Skip S3 cleanup (only clean database)\n";
     echo "  --skip-optimize     Skip OPTIMIZE TABLE at the end\n";
@@ -77,7 +77,7 @@ if (isset($options['help'])) {
 }
 
 $dry_run = isset($options['dry-run']);
-$inactive_days = isset($options['days']) ? intval($options['days']) : 90;
+$inactive_days = isset($options['days']) ? intval($options['days']) : GarminProcess::INACTIVE_DATA_DAYS;
 $batch_size = isset($options['batch']) ? intval($options['batch']) : 100;
 $skip_s3 = isset($options['skip-s3']);
 $skip_optimize = isset($options['skip-optimize']);

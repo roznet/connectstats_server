@@ -31,7 +31,7 @@
  *
  * Options:
  *   --dry-run       Show what would be deleted without actually deleting
- *   --days=N        Inactive threshold in days (default: 180)
+ *   --days=N        Inactive threshold in days (default: 365, GarminProcess::INACTIVE_DATA_DAYS)
  *   --max-seconds=N Stop after N seconds (default: 10800)
  *   --verbose       Show detailed progress
  *
@@ -51,14 +51,14 @@ if (isset($options['help'])) {
     echo "Usage: php cleanup_orphan_s3.php [options]\n\n";
     echo "Options:\n";
     echo "  --dry-run       Show what would be deleted without actually deleting\n";
-    echo "  --days=N        Inactive threshold in days (default: 180)\n";
+    echo "  --days=N        Inactive threshold in days (default: " . GarminProcess::INACTIVE_DATA_DAYS . ")\n";
     echo "  --max-seconds=N Stop after N seconds (default: 10800)\n";
     echo "  --verbose       Show detailed progress\n";
     exit(0);
 }
 
 $dry_run = isset($options['dry-run']);
-$inactive_days = isset($options['days']) ? intval($options['days']) : 180;
+$inactive_days = isset($options['days']) ? intval($options['days']) : GarminProcess::INACTIVE_DATA_DAYS;
 // A full pass lists ~29k user prefixes (~75 min); the cap stops a runaway job, not a normal one
 $max_seconds = isset($options['max-seconds']) ? intval($options['max-seconds']) : 10800;
 $verbose = isset($options['verbose']);

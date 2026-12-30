@@ -211,9 +211,9 @@ whole months. The inactive check (`user_is_active`, `active_user_days`, 180 days
 
 - **How long a link lasts** isn't known: Garmin's public pages don't say. What our own downloads show:
   `php fitfiles_report.php --link-lifetime` (not run on production yet).
-- **Kept for at most 180 days without using the app, plus the time to the next cleanup**: `cleanup_inactive_users.php` and
-  `cleanup_orphan_s3.php` then delete the user's files along with their activities. So what is stored for users past the limit
-  is only what came since the last cleanup. A longer life for these files needs a longer `--days` there, not a change here.
+- **Kept until 365 days without using the app** (`GarminProcess::INACTIVE_DATA_DAYS`, 180 until December 2026), plus the time to
+  the next cleanup: `cleanup_inactive_users.php` and `cleanup_orphan_s3.php` then delete the user's files along with their
+  activities. A `--days` in the crontab overrides it, and must be the same for both.
 - **Storage**: about 136 KB per file (351 GB for 2.58M files on 2 November 2026), so 1.4 GB per 10,000 files.
 - **A returning user** has their files, but those that came while inactive have no `fitsession`, metrics or efforts.
   `reprocess_activity_metrics.php --user=N --fitsession --execute` makes the first two from the stored files, and
