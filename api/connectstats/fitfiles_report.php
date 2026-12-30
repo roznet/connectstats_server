@@ -36,6 +36,8 @@
  *   --months=N          Activities of the last N months (default: 3)
  *   --limit=N           Users listed (default: 50)
  *
+ * Without --user it can read all of fitfiles (no index on the start time in the schema): run it at a quiet time.
+ *
  * A file is missing when its fitfiles row has no asset. The reasons are in error_fitfiles
  * (skipped) and error_assets (failed), which runmaintenance.php prunes: older files have none left.
  */
@@ -45,6 +47,7 @@ include_once('../shared.php');
 $options = getopt('', ['user:', 'months:', 'limit:', 'link-lifetime', 'help']);
 if (isset($options['help'])) {
     echo "Usage: php fitfiles_report.php [--user=N | --link-lifetime] [--months=N] [--limit=N]\n";
+    echo "Without --user it is a heavy read on production: run it at a quiet time.\n";
     exit(0);
 }
 $months = max(1, intval($options['months'] ?? 3));
