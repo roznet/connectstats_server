@@ -1125,10 +1125,17 @@ class GarminProcess {
     }        
     
     /**
+     *  Days without using the app after which cleanup_inactive_users.php and cleanup_orphan_s3.php delete a
+     *  user's data and FIT files, unless run with another --days. Both must use the same number: each deletes
+     *  files. 365 since 2026-12-30 (owner's decision), so that someone back within a year finds everything.
+     */
+    const INACTIVE_DATA_DAYS = 365;
+
+    /**
      *  'active_user_days' (default 180, was 45 until 2026-11-29): a user who hasn't used the app
      *  for longer gets no FIT extraction (weather is a paid call) or push notifications. Their FIT
      *  files are still downloaded, as Garmin's links expire. Their data is
-     *  deleted after 180 days by cleanup_inactive_users.php and cleanup_orphan_s3.php.
+     *  deleted later, after INACTIVE_DATA_DAYS.
      */
     function active_user_days(){
         return max( 1, intval( $this->api_config['active_user_days'] ?? 180 ) );

@@ -134,7 +134,7 @@ Scopes: `activities:read` and `health:read`. All read only, no scope that covers
 A connection only answers while the app is in use: after **90 days** without a call from the app (`users_usage.last_ts`), every tool answers "open ConnectStats on your phone to continue". The next sync ends the pause, without pairing again.
 
 - What is measured is the app asking for data: `search`, `file` and `json` write `users_usage` (at most once a day), `validateuser` doesn't. A background sync after an activity counts too, so this means "installed, signed in and syncing", not "opened".
-- **MCP calls never write `users_usage`**, or a connection would keep itself alive. As 90 days is shorter than the inactive limit (`active_user_days`, 180), nobody can be using MCP while their data is cleaned up as inactive.
+- **MCP calls never write `users_usage`**, or a connection would keep itself alive. As 90 days is shorter than the limit of the inactive-users cleanup (`INACTIVE_DATA_DAYS`, 365), nobody can be using MCP while their data is cleaned up as inactive.
 - A paused connection can still refresh its tokens, and its other limits keep running.
 
 ### Revoked
