@@ -40,9 +40,9 @@ RUN case "${TARGETARCH:-amd64}" in \
 # fitjson (github.com/roznet/FitFileParser): FIT file to JSON, a static binary with no
 # runtime dependency. Release assets are the CI builds of the tag; bump version and
 # checksums together (sha256sum of each asset).
-ARG FITJSON_VERSION=2.4.0
-ARG FITJSON_SHA256_AMD64=c6824a7a078fb6ff4743ccefcd7a5564f7873e883997efd0a1779c741fe2dc5c
-ARG FITJSON_SHA256_ARM64=1fe6924e2ddc2f6b9376f1765df474f3217a6c8bcdc79c3ca6e99fd75e103d57
+ARG FITJSON_VERSION=2.5.0
+ARG FITJSON_SHA256_AMD64=2864c14bca96df0db91cd6b236ee5d28a43956887041e47a86e29ebff9f0d140
+ARG FITJSON_SHA256_ARM64=de1233d0136d6a3864eb4d4b455cf3ffd38e9432aa17d5a4457189fe01dfba64
 RUN case "${TARGETARCH:-amd64}" in \
         amd64) ARCH=x86_64; SHA="${FITJSON_SHA256_AMD64}" ;; \
         arm64) ARCH=aarch64; SHA="${FITJSON_SHA256_ARM64}" ;; \
