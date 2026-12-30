@@ -42,8 +42,8 @@ When you pause, report what you found with the options (fix on the branch, land 
 1. **State:** `gh pr view <n> --json state,isDraft,mergeStateStatus,headRefOid,headRefName,body,commits,files,comments`.
    Draft → offer `gh pr ready`.
 2. **CI on the head commit:** `gh pr checks <n>`. The `Tests` workflow skips PRs that only touch
-   docs or skills: not missing. Failed → pause. Pending → start waiting in the background (~10 min
-   max), never call it green, and see "CI still running" below: the user may not need to wait.
+   docs or skills: not missing. Failed → pause. Pending → watch it in the background, never
+   call it green, and see "CI still running" below: what passed locally isn't waited for.
 3. **Review bot:** read **every** comment by `claude` whose first line contains "Code Review",
    not just the last. None on the head commit → note it and carry on.
 4. **Triage every open finding:** pause (above) / fix on `main` (docs, comments, tests, small
@@ -69,6 +69,7 @@ pending with what already passed locally:
      between the start of the run and the commit. Not sure → it doesn't count.
    - the head contains all of `origin/main` (`git fetch origin`, then
      `git merge-base --is-ancestor origin/main <head-sha>`): CI tests the branch merged with `main`.
+     It doesn't → the run of Step 2, on the rebased head, is the one that counts.
 2. **Same tests?** Read `.github/workflows/tests.yml`, it is the list of what CI runs. The table is
    from 2026-12-27: where the two differ, the workflow is right, and the table gets fixed in Step 4.
 
@@ -80,17 +81,18 @@ pending with what already passed locally:
 
    Evidence is a result with its count, seen in this session or in the PR's brief with its commit. An
    exit code alone isn't: a pipe or `; echo` hides a failure.
-3. **Tell the user**, and ask, while the wait goes on:
-   - Everything pending already passed locally on the same code → say that CI only repeats it, with
-     the counts and about how long is left (`gh run list --workflow tests.yml`), and offer to merge now.
-   - A part didn't run locally → name it, and what the PR touches that it would test. Offer: wait, or
-     merge now without it. Recommend waiting if the PR touches that part. Running the missing part
-     locally is an option only when it's faster than what is left.
+3. **Then act:**
+   - Everything pending already passed locally on the same code → **merge at once, without asking**
+     (the user decided this on 2026-12-30), and say that CI only repeats it, with the counts.
+   - A part didn't run locally → run it now if that's faster than what is left
+     (`gh run list --workflow tests.yml`), and merge on whichever passes first. If it can't run here,
+     name it and what the PR touches that it would test, and ask: wait, or merge now without it.
+     Recommend waiting if the PR touches that part. No answer → keep waiting.
 
-**Merge before CI is green only when the user says so in answer to this**; running `/land-pr` isn't
-that answer. No answer → keep waiting, and merge when it's green. CI is a clean machine, so a local
-pass is strong evidence, not proof: after an early merge, read `tests.yml` on `main` before the
-summary, and say so at once if it fails. The deploy waits for it.
+A check that has **failed** is never skipped this way, whatever passed locally: pause. CI is a clean
+machine, so a local pass is strong evidence, not proof: after an early merge, watch `tests.yml` on
+`main` in the background, don't hold the summary for it, and say so at once if it fails. The deploy
+waits for it.
 
 ## Step 2 — Test what will be on main
 
@@ -124,8 +126,8 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 - Before pushing: a server file in the commit → `python3 scripts/ops/stack.py test full` on that
   worktree, and a bug the suite can show gets a check that fails without the fix. Only
   docs, comments or tests → run the tests you changed. Show `git diff --stat`, then
-  `git push origin HEAD:main`. Never force. `tests.yml` runs again on the push: read it before the
-  summary.
+  `git push origin HEAD:main`. Never force. `tests.yml` runs again on the push: watch it in the
+  background as above, without holding the summary, and speak up if it fails.
 - Findings on the "not on `main`" list → one follow-up PR, opened now if small. It goes through
   the review bot like any other; don't land it in the same run.
 - Needs design → **propose** an issue (cause, places in the code, acceptance criteria). File it
@@ -163,8 +165,8 @@ doesn't apply, pause: no merge commits here. Confirm the linked issues closed, o
 **What it does:** <one line, user terms>
 **Fixed on main after merge:** <sha — what, and which server files it touches; or "none">
 **Follow-up PR:** <#, what; or "none">
-**Verified:** CI <green on sha | still running at the merge, user's choice: what had passed locally; on main <result>> · local <test.py full N/N on the rebased branch | not needed> ·
-  follow-up <test.py full N/N, CI on main green | tests changed only | none>
+**Verified:** CI <green on sha | still running at the merge: what had passed locally; on main <green | still running>> · local <test.py full N/N on the rebased branch | not needed> ·
+  follow-up <test.py full N/N, CI on main <green | still running> | tests changed only | none>
 **Deploy will need:** <config key first · schema vX→vY, tables and size · index by hand ·
   command after · worker script to run by hand — or "nothing special">
 **App:** <needs an app release, or before/after which — or "no app dependency">

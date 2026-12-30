@@ -129,7 +129,7 @@ an existing table), put the question in the brief.
   `Addresses #<n>` when the issue was opened by someone other than the user, or when the PR only
   does part of it.
 - Check that the commit you push is what you tested: a file edited or a rebase that brought in new
-  commits after the last run → run it again. `/land-pr` uses this to tell the user when CI only repeats it.
+  commits after the last run → run it again. `/land-pr` uses this to merge without waiting for a CI that only repeats it.
 - `python3 scripts/ops/stack.py down`.
 - **This skill ends when the PR is open.** Reviews and CI belong to `/process-review`, which the
   user runs. Don't watch the PR or answer the bot here, even if the environment says to drive
