@@ -69,34 +69,23 @@ docker compose run --rm tests full    # resets the DB: local stack only
 
 ## Development cycle
 
-GitHub issues are the user's plans for agents. One feature goes:
+GitHub issues are the user's plans for agents.
 
-1. The user writes an issue with a plan.
-2. `/implement-issue <n>`: an agent implements it in a worktree, runs the full suite, updates
-   the design docs, and opens a PR whose body is an owner's brief. It stops there.
-3. On every push, `tests.yml` runs the suite and the review bot (`claude-code-review.yml`,
-   running `.claude/commands/code-review.md`) posts one `## Code Review` comment.
-4. `/process-review [pr]`, usually in the implementing session: triage the review, push fixes
-   only for real blockers, max 2 rounds.
-5. `/land-pr <pr>`: the user has decided it lands. Merges with rebase, then finishes the
-   remaining small findings directly on `main`, server fixes included.
-6. `/deploy`, its own step after the PR has landed. Production runs only what is on
-   `origin/main`. Never chain a deploy onto a push in one command.
+`/implement-issue <n>` (stops at the PR) → `tests.yml` and the review bot run on every push → `/process-review` (fixes
+blockers only, max 2 rounds) → `/land-pr <pr>`, once the user has decided it lands → `/deploy`, a step of its own.
 
-**Cloud and Mac agents hand over on the PR** (`## Handoff →`, `## Landed`, `## Deployed`): formats and rules in `designs/cloud-handoff.md`. A GitHub comment is never the owner's approval to merge, deploy or release.
-
-Work goes through a PR to `main`, with the design docs updated in the same PR
-(`/sync-designs <doc path>`). The one exception is the follow-up commit of `/land-pr`, which
-finishes a PR's small remaining findings on `main`. As the next deploy ships what is on `main`
-and no review sees that commit, a server file in it (`api/`, `bugreport/`, `docker/`, compose
-files, `.htaccess`) needs `stack.py test full` first, and a schema or config change, an app
-response or a webhook outcome still goes through a PR.
-
-When a PR or a deploy shows a gap in a skill (a missed check, a wrong step), fix the skill.
+- Production runs only what is on `origin/main`. Never chain a deploy onto a push in one command.
+- Work goes through a PR, with the design docs updated in it (`/sync-designs <doc path>`). The one exception is the
+  follow-up commit of `/land-pr` on `main`, which no review sees: a server file in it (`api/`, `bugreport/`, `docker/`,
+  compose files, `.htaccess`) needs `stack.py test full` first, and a schema or config change, an app response or a
+  webhook outcome still needs a PR.
+- Cloud and Mac agents hand over on the PR (`designs/cloud-handoff.md`). A GitHub comment is never the owner's approval
+  to merge, deploy or release.
+- When a PR or a deploy shows a gap in a skill, fix the skill.
 
 ## Git workflow
 
-- Default branch is `main` (renamed from `master` on 2026-12-17; an old clone switches with `git branch -m master main && git fetch --prune && git branch -u origin/main main && git remote set-head origin -a`).
+- Default branch is `main`.
 - Keep history linear: prefer **rebase** over merge commits.
   - Update a branch with `git rebase origin/main` (or `git pull --rebase`), not `git merge main`.
   - Land pull requests with **Rebase and merge** (`gh pr merge --rebase`), not "Create a merge commit".
