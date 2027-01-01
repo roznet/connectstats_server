@@ -94,9 +94,9 @@ Nobody else, unless the law requires it. Some of these companies work outside yo
 | Garmin's messages as received | About 2 weeks |
 | Details of the requests your app made | About 6 weeks, then only how many per day |
 | Technical logs, notifications sent, and records of errors | About 3 months |
-| Bug reports | No fixed limit: until you ask for their deletion. The files of a report sent without a description or email address are removed from the server within a day or so |
-| Backups of the database (everything above except the recorded activity files) | Up to about 2 years |
-| Backups of bug report files | No fixed limit: until you ask for their deletion |
+| Bug reports | 1 year, or until you ask for their deletion. The files of a report sent without a description or email address are removed from the server within a day or so |
+| Backups of the database (everything above except the recorded files) | About 6 months more |
+| Backups of bug report files | Until about 1 year after the report |
 
 ## Deleting your data
 
