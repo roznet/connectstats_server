@@ -19,7 +19,7 @@ This is a self-contained subsystem in `bugreport/` with its own database config 
 | `list.php` | Admin dashboard for browsing/viewing reports | Admin |
 | `export.php` | A report by `id`: JSON, `&zip` its zip, `&review=<code>` its reviewed text (409 if the code isn't the text's) | Admin |
 | `review.php` | Library: `ReportReview`, the reviewed text and the hidden characters | No output |
-| `clean.php` | Delete orphaned files (no description/email) | CLI only |
+| `clean.php` | Daily: delete files without description/email, and reports after a year | CLI only |
 
 ### Core Class: `BugReport` (bugreport.php)
 
@@ -65,7 +65,7 @@ Anyone can upload, and the files are on the same disk as the database, so a full
 - Addresses aren't stored: `gc_bug_uploads` holds a keyed hash, for an hour.
 - `description` and `email` are ignored at upload (the app never sends them there): `clean.php` deletes files of reports without them, so an upload alone can't escape the nightly cleanup.
 - PHP has received the whole file (64 MB at most) in its temporary folder before any of this runs.
-- When the total is full it stays full until old reports are deleted: nothing removes a described report's file.
+- When the total is full it stays full until old reports are deleted: a described report's file goes after a year only.
 
 ### Gatekeeping (checked before showing the form)
 
@@ -154,6 +154,7 @@ The admin can also extract `.db` files from the zip into `bug_data_directory/sql
 - **Manual ID assignment**: `id = max(id) + 1` rather than auto-increment, under a MySQL lock (`GET_LOCK('bugreport_upload')`) so that two uploads can't get the same id. It also makes the limits exact, without rewriting an old table. The `commonid` field links related reports.
 - **Separate BugReport classes**: The submission and admin classes are in different files with different responsibilities. They share the same class name but are never loaded together.
 - **CLI-only cleanup**: `clean.php` guards against web access and only runs from command line.
+- **A report is deleted after a year** (`MAX_DAYS`, promised in `privacy/PRIVACY.md`): its row, its zip, and databases extracted from it. Files go by the date in their name. The newest row is emptied, not deleted, whatever its age: the next id is the highest plus 1. `php clean.php --dry-run` counts first.
 
 ## Gotchas
 

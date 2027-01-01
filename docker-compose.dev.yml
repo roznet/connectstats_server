@@ -49,6 +49,7 @@ services:
       - ${CONFIG_DIR}:/etc/connectstats:ro
       - ${LOG_DIR}:/var/www/log
       - ${DATA_DIR}/assets:/var/www/data/assets
+      - ${DATA_DIR}/bugs:/var/www/bugs
     # For `test.py mcp`, the same as the MCP service's (docker-compose.mcp.yml)
     environment:
       CS_MCP_PUBLIC_URL: ${CS_MCP_PUBLIC_URL:-http://localhost:${MCP_PORT:-8090}}

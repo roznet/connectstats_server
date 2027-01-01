@@ -4,15 +4,21 @@ report is hidden from the admin or differs from what an agent gets (review.php, 
 import base64
 import html
 import io
+import os
 import re
+import subprocess
 import warnings
 import zipfile
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from .client import ConnectStatsClient
 from .config import Config
 from .runner import TestSuite
 
 DATABASE = "connectstats_bugs"  # docker/dev/config_bugreport.php
+BUGS_DIR = Path("/var/www/bugs")  # the same, mounted in the tests container (docker-compose.dev.yml)
+BUGREPORT_DIR = Path(__file__).resolve().parents[2] / "bugreport"
 MB = 1024 * 1024
 ADMIN = {"Authorization": "Basic " + base64.b64encode(b"dev:dev").decode()}  # docker/dev/htpasswd
 
@@ -171,5 +177,52 @@ def run(client: ConnectStatsClient, config: Config, suite: TestSuite) -> None:
     sql(f"UPDATE gc_bugreports SET filesize = {2000 * MB}, updatetime = '2020-01-01' WHERE filesize IS NOT NULL")
     check("over the whole space too", not_kept("is full"))
 
+    _retention(check, sql)
     sql("DELETE FROM gc_bugreports")
     sql("DROP TABLE gc_bug_uploads")
+
+
+def _retention(check, sql) -> None:
+    """bugreport/clean.php: a report goes after a year, with its file."""
+    now = datetime.now()
+
+    def clean(*options: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["php", "clean.php", *options], cwd=BUGREPORT_DIR, capture_output=True, text=True)
+
+    def add(report_id: int, days: int | None, description: str | None = "text") -> Path:
+        sent = now - timedelta(days=days or 4000)
+        name = f"{sent:%Y/%m}/bugreport_{sent:%Y%m%d}_{report_id}.zip"
+        file = BUGS_DIR / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"zip")
+        sql("INSERT INTO gc_bugreports (id, filename, filesize, description, updatetime) VALUES "
+            f"({report_id}, '{name}', 3, {'NULL' if description is None else repr(description)}, "
+            f"{'NULL' if days is None else repr(f'{sent:%Y-%m-%d %H:%M:%S}')})")
+        return file
+
+    def ids() -> list[int]:
+        return sorted(r[0] for r in sql("SELECT id FROM gc_bugreports"))
+
+    sql("DELETE FROM gc_bugreports")
+    old, undated, recent, blank = add(9001, 367), add(9002, None), add(9003, 363), add(9004, 1, None)
+    orphan = old.with_name(old.name.replace("9001", "9000"))
+    orphan.write_bytes(b"zip")
+    extracted = BUGS_DIR / "sqlite" / "9001_old.db"
+    extracted.parent.mkdir(exist_ok=True)
+    extracted.write_bytes(b"db")
+    os.utime(extracted, (now.timestamp() - 367 * 86400,) * 2)
+    files = [old, undated, recent, blank, orphan, extracted]
+
+    r = clean("--dry-run")
+    check("the clean-up can say what it would delete", r.returncode == 0 and "Would delete older than 365 days: 2 reports, 4 files" in r.stdout
+          and ids() == [9001, 9002, 9003, 9004] and all(f.exists() for f in files), r.stdout + r.stderr)
+    check("an unknown option deletes nothing", clean("--dryrun").returncode == 2 and ids() == [9001, 9002, 9003, 9004])
+    r = clean()
+    check("a report goes after a year, with its file", r.returncode == 0 and ids() == [9003, 9004]
+          and [f.exists() for f in files] == [False, False, True, False, False, False], r.stdout + r.stderr)
+
+    sql("UPDATE gc_bugreports SET updatetime = '2020-01-01', email = 'a@example.com'")
+    r = clean()
+    check("the newest row stays for its id, without its content", r.returncode == 0
+          and sql("SELECT id, description, email, filename FROM gc_bugreports") == [(9004, None, None, None)], r.stdout + r.stderr)
+    recent.unlink(missing_ok=True)

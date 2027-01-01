@@ -27,8 +27,8 @@ Change the code and the policy together.
 | Deleted after a year without use | `GarminProcess::INACTIVE_DATA_DAYS`, `cleanup_inactive_users.php`, run monthly; keeps `users`, `tokens`, `users_usage` |
 | Garmin's messages 2 weeks, requests 6 weeks, notifications and errors 3 months | `runmaintenance.php`: `$cache_max_days`, `$max_days`, `$log_max_days` |
 | Technical logs 3 months | The host's journal, 90 days, and Caddy's filter: no query strings or headers. They have the IP address, and so do the `error_*` tables (`remote_addr`) |
-| Bug reports without a description or address are removed | `bugreport/clean.php`, daily |
-| Backups 2 years, files of bug reports without limit | The deployment's own backup, not in this repo |
+| Bug reports 1 year; files without a description or address the next day | `bugreport/clean.php` (`MAX_DAYS`), daily |
+| Backups 6 months, files of bug reports 1 year | The deployment's own backup, not in this repo |
 | Weather: 100 m, start time only | `api/lib/Weather.php` |
 | Apple's weather: 1 km | `GCWeatherFallback.swift` in the app |
 | Deletion on request | `delete_user.php` ([user-deletion](user-deletion.md)), and by hand for bug reports |
