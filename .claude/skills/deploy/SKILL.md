@@ -57,6 +57,8 @@ How to read it:
   `fit-reader` out of step 3: the MCP tools then say that laps, splits and sets aren't available.
 - `caddy` → its files changed: it keeps the old ones until recreated (a few seconds without the
   site). Say so in the report and do it after Verify, `up -d --no-deps --force-recreate caddy`.
+- `privacy/` in the range → the `git pull` alone publishes the new policy: say so, and check
+  `https://connectstats.app/privacy` in Verify. If it describes something this deploy turns on, pull and switch together.
 - `docker-compose.mcp-public.yml` in the range → the networks of `db` or `caddy` may change: where
   it is in use, treat it like a database deploy (`docker/README.md`, "The public MCP service").
 - `worker script` → cron runs the new version next time without anyone watching: run it by hand
