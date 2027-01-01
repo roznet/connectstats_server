@@ -35,6 +35,8 @@ services:
       UPSTREAM: ${UPSTREAM:-app:80}
     volumes:
       - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The privacy policy. A folder, so a `git pull` publishes a new text at once.
+      - ./privacy:/srv/privacy:ro
       # Static site outside /prod (redirects, apple-app-site-association, favicons):
       # deployment-specific, see the Caddyfile. Empty dir = 404 for those paths.
       - ${SITE_DIR:-${DATA_DIR}/site}:/srv/site:ro

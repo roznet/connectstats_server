@@ -16,6 +16,7 @@ Start with `designs/INDEX.md`. It maps the modules to their design docs.
 | `docker/` | Images, Caddy/Apache/PHP/MySQL config, worker cron scripts, dev mocks; `docker/README.md` covers running and deploying |
 | `setup/` | `test.py` + `connectstats_test/` (Python test suite), `query.py` (CLI client), maintenance scripts |
 | `scripts/ops/` | `stack.py` (a Docker stack per worktree), `deploy.py` (preflight, verify, mark-prod) |
+| `privacy/` | The public privacy policy of ConnectStats and FIT File Explorer, served at `connectstats.app/privacy` |
 | `designs/` | Design docs |
 | `.claude/` | `skills/`: `/implement-issue`, `/land-pr`, `/deploy`; `commands/`: `/code-review`, `/process-review` |
 | `.github/workflows/` | `tests.yml` (lint, `test.py full`), `claude-code-review.yml` (review bot) |
@@ -64,6 +65,8 @@ docker compose run --rm tests full    # resets the DB: local stack only
 - **The `db` container must not restart on a routine deploy.** The MySQL base image is
   pinned by digest; a MySQL change is a deploy of its own. Code deploys recreate only
   `app` and `worker`.
+- **The privacy policy is a promise.** A change in what is stored, for how long, or who receives it changes
+  `privacy/PRIVACY.md` in the same PR (`designs/privacy.md` says where each claim comes from).
 - **Never commit real user data** (FIT files, bug-report databases, logs): they hold GPS
   tracks and health data. Fixtures in `setup/` are invented or anonymised.
 

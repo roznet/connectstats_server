@@ -140,6 +140,8 @@ fresh database with mocks, so a green run says nothing about most of them.
   (`cs_user_id` / `token_id`): another user's activity, file or weather is **Critical**.
 - SQL built with `sprintf`: values escaped or cast (`%d`, `escape()`, `validate_*`).
 - URLs fetched with credentials only go to allowed origins; stored paths stay in their dir.
+- New data stored, a longer retention, a new recipient or a new kind of log: `privacy/PRIVACY.md` is updated in the
+  PR and still true (`designs/privacy.md`). Missing → **Important**.
 - No token, secret, health data or position in logs; new secret columns are added to
   `sql_helper`'s `secret_columns`.
 - New scripts that aren't endpoints call `ensure_commandline()`; nothing new is served by

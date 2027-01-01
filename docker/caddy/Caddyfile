@@ -43,6 +43,18 @@ import /etc/caddy/sites/*.caddy
 		}
 	}
 
+	# The privacy policy, which the App Store links to: privacy/PRIVACY.md in privacy/index.html.
+	# No PHP, so it stays up when the app is down.
+	@privacy path /privacy /privacy/ /privacy.html
+	handle @privacy {
+		root * /srv/privacy
+		rewrite * /index.html
+		templates
+		header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+
 	# Everything else: the deployment's own static site, mounted at /srv/site
 	# (SITE_DIR in docker-compose.prod.yml): `*.caddy` snippets with its
 	# redirects and headers, files under `www/`. Not part of this repo. Without

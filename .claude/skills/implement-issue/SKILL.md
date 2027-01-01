@@ -46,7 +46,8 @@ Adapted from the app repo's `implement-issue`. When a PR shows a gap, fix the sk
    - **Garmin intake**: webhooks, callbacks, backfill, tokens.
    - **Queue / processing**: tasks, workers, FIT extract, weather, pushes.
    - **Schema / user data**: tables, columns, deletes, rewrites of stored rows.
-   - **Security / privacy**: auth, tokens, who can read what, logs.
+   - **Security / privacy**: auth, tokens, who can read what, logs. What is stored, how long and who receives it
+     is promised in `privacy/PRIVACY.md`: update it in the PR (`designs/privacy.md`).
    - **Config / Docker**: keys, images, cron, compose.
    Another kind of risk (cost, Garmin's terms, S3) → name it rather than folding it into plumbing.
 5. **A real product choice the plan leaves open, attended:** give a 5-line plan with your

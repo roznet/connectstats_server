@@ -100,3 +100,7 @@ Best power, foot pod power, heart rate, pace and climb rate per activity and ove
 ### cloud-handoff
 How cloud agents and Mac agents pass work to each other on issues and PRs: who does what, the `## Handoff →`, `## Landed`, `## Deployed` comments and their exact format, approval in chat only, how to see what is live.
 → Full doc: cloud-handoff.md
+
+### privacy
+The public privacy policy (`privacy/PRIVACY.md`, `connectstats.app/privacy`): how it is served, what each claim rests on, and the sections to add when health, AI assistants and deletion in the app open to users.
+→ Full doc: privacy.md
